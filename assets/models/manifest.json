@@ -1,0 +1,36 @@
+{
+  "license": "CC0 1.0 Universal (derived from MakeHuman / MPFB2 HM08 base mesh and game_engine rig)",
+  "models": {
+    "male": {
+      "file": "male.glb",
+      "vertices": 15087,
+      "triangles": 27692,
+      "bones": 53,
+      "heightMeters": 1.7639,
+      "shoulderWidth": 0.3998,
+      "hipWidth": 0.219
+    },
+    "female": {
+      "file": "female.glb",
+      "vertices": 15087,
+      "triangles": 27692,
+      "bones": 53,
+      "heightMeters": 1.645,
+      "shoulderWidth": 0.3171,
+      "hipWidth": 0.1887
+    }
+  },
+  "cameraDefault": {
+    "fov": 38,
+    "position": [
+      0.0,
+      1.04,
+      3.35
+    ],
+    "target": [
+      0.0,
+      0.92,
+      0.0
+    ]
+  }
+}

@@ -1,0 +1,635 @@
+import { LIGHTING_PRESETS } from './lighting.js';
+import { HANDLE_DEFS } from './joints.js';
+import { POSE_PRESETS, HAND_PRESETS, FINGER_LABELS, applyPosePreset, applyHandState } from './presets.js';
+
+export class StudioUI {
+  constructor({
+    studioScene,
+    lighting,
+    mannequinMgr,
+    joints,
+    history,
+    captureSnapshot,
+    applySnapshot,
+  }) {
+    this.studioScene = studioScene;
+    this.lighting = lighting;
+    this.mannequinMgr = mannequinMgr;
+    this.joints = joints;
+    this.history = history;
+    this.captureSnapshot = captureSnapshot;
+    this.applySnapshot = applySnapshot;
+
+    this.handTarget = 'both';
+    this.fingerCurls = [14, 16, 22, 28, 34];
+    this.handSpread = 15;
+
+    this._cacheElements();
+    this._buildDynamicPresets();
+    this._bindTopHUD();
+    this._bindBottomHUD();
+    this._bindJointBar();
+    this._bindDrawerTabs();
+    this._bindModelsTab();
+    this._bindPosesTab();
+    this._bindHandsTab();
+    this._bindLightingTab();
+    this._bindMaterialTab();
+    this._bindHistory();
+  }
+
+  _cacheElements() {
+    this.hudLayer = document.getElementById('hud-layer');
+    this.btnMenu = document.getElementById('btn-menu');
+    this.menuPopover = document.getElementById('menu-popover');
+    this.btnUndo = document.getElementById('btn-undo');
+    this.btnRedo = document.getElementById('btn-redo');
+    this.btnOrtho = document.getElementById('btn-ortho-toggle');
+    this.btnCamera = document.getElementById('btn-camera');
+    this.cameraPopover = document.getElementById('camera-popover');
+    this.btnLibrary = document.getElementById('btn-library');
+    this.studioDrawer = document.getElementById('studio-drawer');
+    this.btnRestoreUi = document.getElementById('btn-restore-ui');
+    this.toastEl = document.getElementById('toast');
+
+    this.jointBar = document.getElementById('joint-bar');
+    this.jointBarName = document.getElementById('joint-bar-name');
+    this.btnPelvisMode = document.getElementById('btn-pelvis-mode');
+    this.rngJx = document.getElementById('rng-jx');
+    this.rngJy = document.getElementById('rng-jy');
+    this.rngJz = document.getElementById('rng-jz');
+    this.valJx = document.getElementById('val-jx');
+    this.valJy = document.getElementById('val-jy');
+    this.valJz = document.getElementById('val-jz');
+    this.ikPoleRow = document.getElementById('ik-pole-row');
+    this.rngPole = document.getElementById('rng-pole');
+    this.valPole = document.getElementById('val-pole');
+  }
+
+  showToast(msg) {
+    this.toastEl.textContent = msg;
+    this.toastEl.classList.add('show');
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => this.toastEl.classList.remove('show'), 2100);
+  }
+
+  _closePopovers(except = null) {
+    if (except !== this.menuPopover) this.menuPopover.classList.remove('open');
+    if (except !== this.cameraPopover) this.cameraPopover.classList.remove('open');
+    if (except !== this.studioDrawer) this.studioDrawer.classList.remove('open');
+  }
+
+  _buildDynamicPresets() {
+    const poseGrid = document.getElementById('pose-preset-grid');
+    poseGrid.innerHTML = '';
+    for (const p of POSE_PRESETS) {
+      const btn = document.createElement('button');
+      btn.className = 'card-btn';
+      btn.dataset.poseId = p.id;
+      btn.innerHTML = `<span>${p.name}</span><span class="card-sub">${p.sub}</span>`;
+      btn.addEventListener('click', () => {
+        const fig = this.mannequinMgr.getActiveFigure();
+        if (!fig) return;
+        applyPosePreset(this.mannequinMgr, fig, p.id);
+        this.joints.deselectJoint();
+        this.history.push(this.captureSnapshot());
+        this.showToast(`已应用姿势：${p.name}`);
+      });
+      poseGrid.appendChild(btn);
+    }
+
+    const handGrid = document.getElementById('hand-preset-grid');
+    handGrid.innerHTML = '';
+    for (const h of HAND_PRESETS) {
+      const btn = document.createElement('button');
+      btn.className = 'mini-btn';
+      btn.style.padding = '7px 4px';
+      btn.textContent = h.name;
+      btn.addEventListener('click', () => {
+        this.fingerCurls = [...h.fingers];
+        this.handSpread = h.spread;
+        document.getElementById('rng-hand-curl').value = h.curl;
+        document.getElementById('val-hand-curl').textContent = `${h.curl}%`;
+        document.getElementById('rng-hand-spread').value = h.spread;
+        document.getElementById('val-hand-spread').textContent = `${h.spread}%`;
+        this._syncFingerSliders();
+        const fig = this.mannequinMgr.getActiveFigure();
+        if (fig) {
+          applyHandState(fig, this.handTarget, this.fingerCurls, this.handSpread);
+          this.history.push(this.captureSnapshot());
+        }
+      });
+      handGrid.appendChild(btn);
+    }
+
+    const fingerBox = document.getElementById('per-finger-sliders');
+    fingerBox.innerHTML = '';
+    this.fingerRangeEls = [];
+    FINGER_LABELS.forEach((fl, idx) => {
+      const row = document.createElement('div');
+      row.className = 'slider-row';
+      row.innerHTML = `
+        <div class="slider-head"><span>${fl.name}</span><span id="val-finger-${idx}">${this.fingerCurls[idx]}%</span></div>
+        <input type="range" id="rng-finger-${idx}" min="0" max="100" step="1" value="${this.fingerCurls[idx]}" />
+      `;
+      fingerBox.appendChild(row);
+      const rng = row.querySelector('input');
+      const val = row.querySelector(`#val-finger-${idx}`);
+      this.fingerRangeEls.push({ rng, val });
+      rng.addEventListener('input', () => {
+        this.fingerCurls[idx] = Number(rng.value);
+        val.textContent = `${rng.value}%`;
+        const fig = this.mannequinMgr.getActiveFigure();
+        if (fig) applyHandState(fig, this.handTarget, this.fingerCurls, this.handSpread);
+      });
+      rng.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+    });
+
+    const lightGrid = document.getElementById('light-preset-grid');
+    lightGrid.innerHTML = '';
+    for (const lp of LIGHTING_PRESETS) {
+      const btn = document.createElement('button');
+      btn.className = 'card-btn';
+      btn.dataset.lightId = lp.id;
+      btn.innerHTML = `<span>${lp.name}</span><span class="card-sub">${lp.sub}</span>`;
+      btn.addEventListener('click', () => {
+        this.lighting.applyPreset(lp.id);
+        this.syncLightingControls();
+        this.history.push(this.captureSnapshot());
+        this.showToast(`已切换光影：${lp.name}`);
+      });
+      lightGrid.appendChild(btn);
+    }
+  }
+
+  _syncFingerSliders() {
+    this.fingerRangeEls.forEach(({ rng, val }, idx) => {
+      rng.value = this.fingerCurls[idx];
+      val.textContent = `${this.fingerCurls[idx]}%`;
+    });
+  }
+
+  _bindTopHUD() {
+    this.btnMenu.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = !this.menuPopover.classList.contains('open');
+      this._closePopovers(this.menuPopover);
+      this.menuPopover.classList.toggle('open', willOpen);
+    });
+
+    document.getElementById('chk-joints').addEventListener('change', (e) => {
+      this.joints.setHandlesVisible(e.target.checked);
+    });
+    document.getElementById('chk-detail-joints').addEventListener('change', (e) => {
+      this.joints.setDetailVisible(e.target.checked);
+    });
+    document.getElementById('chk-gizmo').addEventListener('change', (e) => {
+      this.joints.setGizmoVisible(e.target.checked);
+    });
+    document.getElementById('chk-light-gizmo').addEventListener('change', (e) => {
+      this.lighting.setGizmoVisible(e.target.checked);
+    });
+    document.getElementById('chk-grid').addEventListener('change', (e) => {
+      this.studioScene.setGridVisible(e.target.checked);
+    });
+    document.getElementById('chk-ik').addEventListener('change', (e) => {
+      this.joints.ikEnabled = e.target.checked;
+    });
+    document.getElementById('chk-limits').addEventListener('change', (e) => {
+      this.joints.limitsEnabled = e.target.checked;
+    });
+
+    const rngFov = document.getElementById('rng-fov');
+    const valFov = document.getElementById('val-fov');
+    rngFov.addEventListener('input', () => {
+      const fov = Number(rngFov.value);
+      valFov.textContent = `${fov}°`;
+      this.studioScene.setFov(fov);
+    });
+
+    document.getElementById('btn-snap-ground').addEventListener('click', () => {
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (fig) {
+        this.mannequinMgr.snapFeetToGround(fig);
+        this.history.push(this.captureSnapshot());
+        this.showToast('已完成双脚贴地校准');
+      }
+    });
+
+    document.getElementById('btn-reset-pose').addEventListener('click', () => {
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (fig) {
+        this.mannequinMgr.resetFigurePose(fig);
+        this.joints.deselectJoint();
+        this.history.push(this.captureSnapshot());
+        this.showToast('已恢复初始 A-Pose');
+      }
+    });
+
+    this.btnOrtho.addEventListener('click', () => {
+      const isOrtho = this.studioScene.toggleProjection();
+      this.joints.updateCameraReference();
+      this.btnOrtho.textContent = isOrtho ? '正交' : '透视';
+      this.showToast(isOrtho ? '已切换至正交投影' : '已切换至透视投影');
+    });
+  }
+
+  _bindBottomHUD() {
+    this.btnCamera.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = !this.cameraPopover.classList.contains('open');
+      this._closePopovers(this.cameraPopover);
+      this.cameraPopover.classList.toggle('open', willOpen);
+    });
+
+    this.btnLibrary.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = !this.studioDrawer.classList.contains('open');
+      this._closePopovers(this.studioDrawer);
+      this.studioDrawer.classList.toggle('open', willOpen);
+    });
+
+    const runExport = (transparent) => {
+      this._closePopovers();
+      const prevHandles = this.joints.handlesVisible;
+      const prevGizmo = this.joints.gizmoVisible;
+      const prevLightGizmo = this.lighting.state.gizmoVisible;
+      const dataUrl = this.studioScene.capturePNG({
+        transparent,
+        hideHelpers: () => {
+          this.joints.setHandlesVisible(false);
+          this.joints.setGizmoVisible(false);
+          this.lighting.setGizmoVisible(false);
+        },
+        restoreHelpers: () => {
+          this.joints.setHandlesVisible(prevHandles);
+          this.joints.setGizmoVisible(prevGizmo);
+          this.lighting.setGizmoVisible(prevLightGizmo);
+        },
+      });
+
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = transparent ? 'posestudio-transparent.png' : 'posestudio-reference.png';
+      a.click();
+      this.showToast(transparent ? '已导出透明底参考图' : '已导出影棚参考图');
+    };
+
+    document.getElementById('btn-export-studio').addEventListener('click', () => runExport(false));
+    document.getElementById('btn-export-transparent').addEventListener('click', () => runExport(true));
+
+    document.getElementById('btn-toggle-clean-ui').addEventListener('click', () => {
+      this._closePopovers();
+      this.hudLayer.classList.add('ui-hidden');
+      this.joints.setHandlesVisible(false);
+      this.joints.setGizmoVisible(false);
+      this.lighting.setGizmoVisible(false);
+    });
+
+    this.btnRestoreUi.addEventListener('click', () => {
+      this.hudLayer.classList.remove('ui-hidden');
+      this.joints.setHandlesVisible(document.getElementById('chk-joints').checked);
+      this.joints.setGizmoVisible(document.getElementById('chk-gizmo').checked);
+      this.lighting.setGizmoVisible(document.getElementById('chk-light-gizmo').checked);
+    });
+
+    // Click outside popovers closes them
+    document.addEventListener('pointerdown', (e) => {
+      if (
+        !this.menuPopover.contains(e.target) &&
+        !this.btnMenu.contains(e.target) &&
+        !this.cameraPopover.contains(e.target) &&
+        !this.btnCamera.contains(e.target) &&
+        !this.studioDrawer.contains(e.target) &&
+        !this.btnLibrary.contains(e.target)
+      ) {
+        this._closePopovers();
+      }
+    });
+  }
+
+  _bindJointBar() {
+    const onSliderInput = () => {
+      this.valJx.textContent = `${this.rngJx.value}°`;
+      this.valJy.textContent = `${this.rngJy.value}°`;
+      this.valJz.textContent = `${this.rngJz.value}°`;
+      this.joints.setSelectedRelativeEulerDeg(
+        Number(this.rngJx.value),
+        Number(this.rngJy.value),
+        Number(this.rngJz.value)
+      );
+    };
+
+    for (const rng of [this.rngJx, this.rngJy, this.rngJz]) {
+      rng.addEventListener('input', onSliderInput);
+      rng.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+    }
+
+    this.rngPole.addEventListener('input', () => {
+      const def = HANDLE_DEFS.find((d) => d.bone === this.joints.selectedBoneName);
+      if (!def || !def.ikChain) return;
+      const deg = Number(this.rngPole.value);
+      this.valPole.textContent = `${deg}°`;
+      this.joints.poleAngles[def.ikChain] = deg;
+      const fig = this.mannequinMgr.getActiveFigure();
+      const bone = fig && fig.bones[def.bone];
+      if (fig && bone) {
+        const pos = bone.getWorldPosition(new (this.studioScene.camera.position.constructor)());
+        this.joints.solveTwoBoneIK(fig, def.ikChain, pos);
+      }
+    });
+    this.rngPole.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+
+    this.btnPelvisMode.addEventListener('click', () => {
+      const isMove = this.joints.togglePelvisMode();
+      this.btnPelvisMode.textContent = isMove ? '当前: 平移模式' : '当前: 旋转模式';
+      this.btnPelvisMode.classList.toggle('active', isMove);
+    });
+
+    document.getElementById('btn-joint-reset').addEventListener('click', () => {
+      this.joints.resetSelectedJoint();
+      this.syncJointBar();
+      this.history.push(this.captureSnapshot());
+    });
+
+    document.getElementById('btn-joint-mirror').addEventListener('click', () => {
+      if (this.joints.mirrorSelectedToOpposite()) {
+        this.history.push(this.captureSnapshot());
+        this.showToast('已镜像复制到对侧关节');
+      } else {
+        this.showToast('中轴关节无需左右镜像');
+      }
+    });
+
+    document.getElementById('btn-body-flip').addEventListener('click', () => {
+      this.joints.flipEntirePose();
+      this.syncJointBar();
+      this.history.push(this.captureSnapshot());
+      this.showToast('已完成全身左右镜像');
+    });
+
+    document.getElementById('btn-joint-close').addEventListener('click', () => {
+      this.joints.deselectJoint();
+    });
+  }
+
+  syncJointBar() {
+    const boneName = this.joints.selectedBoneName;
+    if (!boneName) {
+      this.jointBar.classList.remove('open');
+      return;
+    }
+    const def = HANDLE_DEFS.find((d) => d.bone === boneName);
+    this.jointBarName.textContent = def ? def.label : boneName;
+    this.jointBar.classList.add('open');
+
+    this.btnPelvisMode.style.display = boneName === 'pelvis' ? 'inline-block' : 'none';
+    this.btnPelvisMode.textContent = this.joints.pelvisDragMove ? '当前: 平移模式' : '当前: 旋转模式';
+    this.btnPelvisMode.classList.toggle('active', this.joints.pelvisDragMove);
+
+    if (def && def.ikChain && this.joints.ikEnabled) {
+      this.ikPoleRow.style.display = 'flex';
+      const pDeg = this.joints.poleAngles[def.ikChain] || 0;
+      this.rngPole.value = pDeg;
+      this.valPole.textContent = `${pDeg}°`;
+    } else {
+      this.ikPoleRow.style.display = 'none';
+    }
+
+    const e = this.joints.getSelectedRelativeEulerDeg();
+    this.rngJx.value = e.x;
+    this.rngJy.value = e.y;
+    this.rngJz.value = e.z;
+    this.valJx.textContent = `${e.x}°`;
+    this.valJy.textContent = `${e.y}°`;
+    this.valJz.textContent = `${e.z}°`;
+  }
+
+  _bindDrawerTabs() {
+    const tabs = document.querySelectorAll('.drawer-tab');
+    const panes = document.querySelectorAll('.drawer-pane');
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const key = tab.dataset.tab;
+        tabs.forEach((t) => t.classList.toggle('active', t === tab));
+        panes.forEach((p) => p.classList.toggle('active', p.dataset.pane === key));
+      });
+    });
+  }
+
+  _bindModelsTab() {
+    const btnMale = document.getElementById('btn-gender-male');
+    const btnFemale = document.getElementById('btn-gender-female');
+
+    const switchGender = async (gender) => {
+      await this.mannequinMgr.switchActiveGender(gender);
+      this.syncGenderButtons();
+      this.joints.deselectJoint();
+      this.history.push(this.captureSnapshot());
+      this.showToast(gender === 'male' ? '已切换至写实男性人偶' : '已切换至写实女性人偶');
+    };
+
+    btnMale.addEventListener('click', () => switchGender('male'));
+    btnFemale.addEventListener('click', () => switchGender('female'));
+
+    document.getElementById('btn-add-second').addEventListener('click', async () => {
+      const cur = this.mannequinMgr.getActiveFigure();
+      const nextGender = cur && cur.gender === 'male' ? 'female' : 'male';
+      await this.mannequinMgr.addSecondFigure(nextGender);
+      this.syncGenderButtons();
+      this.joints.deselectJoint();
+      this.history.push(this.captureSnapshot());
+      this.showToast('已添加第二个人偶，点击人偶即可切换控制对象');
+    });
+
+    document.getElementById('btn-remove-second').addEventListener('click', () => {
+      if (this.mannequinMgr.removeExtraFigures()) {
+        this.syncGenderButtons();
+        this.joints.deselectJoint();
+        this.history.push(this.captureSnapshot());
+        this.showToast('已移除多余人偶');
+      }
+    });
+
+    const rngScale = document.getElementById('rng-scale');
+    const valScale = document.getElementById('val-scale');
+    rngScale.addEventListener('input', () => {
+      const s = Number(rngScale.value);
+      valScale.textContent = `${Math.round(s * 100)}%`;
+      this.mannequinMgr.setFigureScale(this.mannequinMgr.getActiveFigure(), s);
+    });
+    rngScale.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+
+    const rngHead = document.getElementById('rng-head-scale');
+    const valHead = document.getElementById('val-head-scale');
+    rngHead.addEventListener('input', () => {
+      const s = Number(rngHead.value);
+      valHead.textContent = `${Math.round(s * 100)}%`;
+      this.mannequinMgr.setHeadScale(this.mannequinMgr.getActiveFigure(), s);
+    });
+    rngHead.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+  }
+
+  syncGenderButtons() {
+    const fig = this.mannequinMgr.getActiveFigure();
+    if (!fig) return;
+    document.getElementById('btn-gender-male').classList.toggle('active', fig.gender === 'male');
+    document.getElementById('btn-gender-female').classList.toggle('active', fig.gender === 'female');
+    const idx = this.mannequinMgr.figures.indexOf(fig) + 1;
+    document.getElementById('active-figure-label').textContent =
+      `当前选中：${idx} 号人偶（${fig.gender === 'male' ? '写实男性' : '写实女性'}）`;
+    document.getElementById('rng-scale').value = fig.scale;
+    document.getElementById('val-scale').textContent = `${Math.round(fig.scale * 100)}%`;
+    document.getElementById('rng-head-scale').value = fig.headScale;
+    document.getElementById('val-head-scale').textContent = `${Math.round(fig.headScale * 100)}%`;
+  }
+
+  _bindPosesTab() {
+    document.getElementById('btn-save-pose-json').addEventListener('click', () => {
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (!fig) return;
+      const data = this.mannequinMgr.exportFigurePose(fig);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `pose-${fig.gender}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      this.showToast('已导出姿势 JSON');
+    });
+
+    const fileInput = document.getElementById('file-pose-json');
+    document.getElementById('btn-load-pose-json').addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        const fig = this.mannequinMgr.getActiveFigure();
+        if (fig) {
+          this.mannequinMgr.applyFigurePose(fig, parsed, { ignoreGender: true });
+          this.history.push(this.captureSnapshot());
+          this.showToast('已导入姿势 JSON');
+        }
+      } catch {
+        this.showToast('JSON 姿势文件格式无效');
+      }
+      fileInput.value = '';
+    });
+  }
+
+  _bindHandsTab() {
+    const targetBtns = document.querySelectorAll('[data-hand-target]');
+    targetBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.handTarget = btn.dataset.handTarget;
+        targetBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+
+    const rngCurl = document.getElementById('rng-hand-curl');
+    const valCurl = document.getElementById('val-hand-curl');
+    rngCurl.addEventListener('input', () => {
+      const c = Number(rngCurl.value);
+      valCurl.textContent = `${c}%`;
+      this.fingerCurls = [Math.round(c * 0.8), c, c, c, c];
+      this._syncFingerSliders();
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (fig) applyHandState(fig, this.handTarget, this.fingerCurls, this.handSpread);
+    });
+    rngCurl.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+
+    const rngSpread = document.getElementById('rng-hand-spread');
+    const valSpread = document.getElementById('val-hand-spread');
+    rngSpread.addEventListener('input', () => {
+      this.handSpread = Number(rngSpread.value);
+      valSpread.textContent = `${this.handSpread}%`;
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (fig) applyHandState(fig, this.handTarget, this.fingerCurls, this.handSpread);
+    });
+    rngSpread.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+  }
+
+  _bindLightingTab() {
+    const az = document.getElementById('rng-light-az');
+    const el = document.getElementById('rng-light-el');
+    const inten = document.getElementById('rng-light-int');
+    const amb = document.getElementById('rng-light-amb');
+    const rim = document.getElementById('rng-light-rim');
+    const clr = document.getElementById('clr-light-main');
+    const shd = document.getElementById('chk-shadows');
+
+    const bindRange = (input, key, fmt) => {
+      input.addEventListener('input', () => {
+        const v = Number(input.value);
+        this.lighting.setState({ [key]: v }, false);
+        this.syncLightingControls();
+      });
+      input.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+    };
+
+    bindRange(az, 'azimuth');
+    bindRange(el, 'elevation');
+    bindRange(inten, 'intensity');
+    bindRange(amb, 'ambient');
+    bindRange(rim, 'rim');
+
+    clr.addEventListener('input', () => {
+      this.lighting.setState({ color: clr.value }, false);
+    });
+    clr.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+
+    shd.addEventListener('change', () => {
+      this.lighting.setState({ shadows: shd.checked }, true);
+    });
+  }
+
+  syncLightingControls() {
+    const s = this.lighting.getState();
+    document.getElementById('rng-light-az').value = s.azimuth;
+    document.getElementById('val-light-az').textContent = `${s.azimuth}°`;
+    document.getElementById('rng-light-el').value = s.elevation;
+    document.getElementById('val-light-el').textContent = `${s.elevation}°`;
+    document.getElementById('rng-light-int').value = s.intensity;
+    document.getElementById('val-light-int').textContent = s.intensity.toFixed(2);
+    document.getElementById('rng-light-amb').value = s.ambient;
+    document.getElementById('val-light-amb').textContent = s.ambient.toFixed(2);
+    document.getElementById('rng-light-rim').value = s.rim;
+    document.getElementById('val-light-rim').textContent = s.rim.toFixed(2);
+    document.getElementById('clr-light-main').value = s.color;
+    document.getElementById('chk-shadows').checked = s.shadows;
+  }
+
+  _bindMaterialTab() {
+    const btns = document.querySelectorAll('#material-preset-grid .card-btn');
+    btns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.mat;
+        this.mannequinMgr.setMaterialMode(mode);
+        btns.forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+
+    document.getElementById('chk-wireframe').addEventListener('change', (e) => {
+      this.mannequinMgr.setWireframe(e.target.checked);
+    });
+  }
+
+  _bindHistory() {
+    this.history.onChange(({ canUndo, canRedo }) => {
+      this.btnUndo.disabled = !canUndo;
+      this.btnRedo.disabled = !canRedo;
+    });
+
+    this.btnUndo.addEventListener('click', () => {
+      const snap = this.history.undo();
+      if (snap) this.applySnapshot(snap);
+    });
+
+    this.btnRedo.addEventListener('click', () => {
+      const snap = this.history.redo();
+      if (snap) this.applySnapshot(snap);
+    });
+  }
+}
