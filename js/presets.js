@@ -1,9 +1,18 @@
 import * as THREE from 'three';
+import { composeSwingTwistY, SWING_TWIST_LIMITS } from './joints.js';
 
 /**
- * Full-body drawing reference pose presets using world-space anatomical rotation deltas
- * so poses behave identically and cleanly across both Male and Female mannequins.
- * Each entry in `rotations` is [worldPitchXDeg, worldYawYDeg, worldRollZDeg].
+ * Biomechanical pose presets using bone-local [flexionX, twistY, swingZ] degrees
+ * aligned to the calibrated 59-bone anatomical rig (eliminating gimbal/axis coupling).
+ *
+ * Sign reminders from rest A-pose:
+ * - Spine/Neck/Head: +X bows forward, -X arches back; +Y turns left; +Z tilts right
+ * - Upperarm: +X swings forward, -X swings back; +Z lifts left arm up (-Z lifts right arm up)
+ * - Lowerarm (1-DOF hinge, ~42 deg rest bend): +X flexes forearm onto bicep, -38 deg straightens arm
+ * - Lowerarm_twist: +Y pronates/supinates forearm cleanly without wrist pinching
+ * - Thigh: -X raises thigh forward, +X extends leg backward; +Z abducts left leg (-Z abducts right leg)
+ * - Calf (1-DOF hinge): +X bends knee backward toward -Z
+ * - Foot: +X points toes down (plantarflexion), -X lifts toes up (dorsiflexion)
  */
 export const POSE_PRESETS = [
   {
@@ -11,40 +20,46 @@ export const POSE_PRESETS = [
     name: '标准 A-Pose',
     sub: '默认对称参考站姿',
     pelvisY: 0,
-    rotations: {},
+    bones: {},
   },
   {
     id: 't_pose',
     name: '标准 T-Pose',
     sub: '水平平举对照比例',
     pelvisY: 0,
-    rotations: {
-      upperarm_l: [0, 0, 48],
-      upperarm_r: [0, 0, -48],
-      lowerarm_l: [0, 0, 12],
-      lowerarm_r: [0, 0, -12],
+    bones: {
+      clavicle_l: [0, 0, 8],
+      clavicle_r: [0, 0, -8],
+      upperarm_l: [0, 0, 44],
+      upperarm_r: [0, 0, -44],
+      lowerarm_l: [-36, 0, 0],
+      lowerarm_r: [-36, 0, 0],
+      lowerarm_twist_l: [0, 35, 0],
+      lowerarm_twist_r: [0, -35, 0],
     },
   },
   {
     id: 'contrapposto',
     name: '重心站姿',
-    sub: '经典三庭五眼重心偏移',
-    pelvisY: -0.025,
-    rotations: {
-      pelvis: [3, -8, -7],
-      spine_01: [-2, 4, 5],
-      spine_03: [2, 6, 4],
+    sub: '经典重心偏移曲线',
+    pelvisY: 0,
+    bones: {
+      pelvis: [2, -8, -7],
+      spine_01: [-2, 4, 4],
+      spine_02: [-1, 4, 4],
+      spine_03: [2, 6, 3],
       neck_01: [2, -4, -3],
-      head: [4, -8, -3],
-      thigh_l: [-8, 6, -5],
-      calf_l: [8, 0, 0],
-      thigh_r: [12, -10, 6],
-      calf_r: [24, 0, 0],
-      foot_r: [-18, 0, 0],
-      upperarm_l: [8, 0, -10],
-      lowerarm_l: [-22, 0, 0],
-      upperarm_r: [-6, 8, 10],
-      lowerarm_r: [-38, -20, 0],
+      head: [3, -8, -3],
+      thigh_l: [-6, 6, -4],
+      calf_l: [6, 0, 0],
+      thigh_r: [10, -8, 6],
+      calf_r: [22, 0, 0],
+      foot_r: [-16, 0, 0],
+      upperarm_l: [-8, 6, -8],
+      lowerarm_l: [-18, 0, 0],
+      upperarm_r: [12, -10, 10],
+      lowerarm_r: [18, 0, 0],
+      lowerarm_twist_r: [0, -25, 0],
     },
   },
   {
@@ -52,41 +67,52 @@ export const POSE_PRESETS = [
     name: '英雄叉腰',
     sub: '挺胸叉腰自信立姿',
     pelvisY: 0,
-    rotations: {
+    bones: {
       pelvis: [-4, 0, 0],
-      spine_01: [-6, 0, 0],
-      spine_03: [-8, 0, 0],
-      head: [6, 10, 0],
+      spine_01: [-4, 0, 0],
+      spine_02: [-4, 0, 0],
+      spine_03: [-6, 0, 0],
+      head: [5, 8, 0],
       thigh_l: [0, 6, 7],
       thigh_r: [0, -6, -7],
-      upperarm_l: [-12, 0, 16],
-      lowerarm_l: [-82, 45, 0],
-      hand_l: [0, 0, -20],
-      upperarm_r: [-12, 0, -16],
-      lowerarm_r: [-82, -45, 0],
-      hand_r: [0, 0, 20],
+      upperarm_l: [12, 24, 18],
+      lowerarm_l: [62, 0, 0],
+      lowerarm_twist_l: [0, -35, 0],
+      hand_l: [-22, 0, 0],
+      upperarm_r: [12, -24, -18],
+      lowerarm_r: [62, 0, 0],
+      lowerarm_twist_r: [0, 35, 0],
+      hand_r: [-22, 0, 0],
     },
   },
   {
     id: 'sprint',
     name: '全力奔跑',
-    sub: '强透视动感前倾',
-    pelvisY: -0.08,
-    rotations: {
-      pelvis: [18, -14, 0],
-      spine_01: [10, 12, 0],
-      spine_03: [10, 14, 0],
-      head: [-24, -12, 0],
-      thigh_l: [-65, 0, 3],
-      calf_l: [75, 0, 0],
-      foot_l: [20, 0, 0],
-      thigh_r: [42, 0, -3],
-      calf_r: [58, 0, 0],
-      foot_r: [32, 0, 0],
-      upperarm_l: [45, 0, -10],
-      lowerarm_l: [-85, 0, 0],
-      upperarm_r: [-58, 0, 12],
-      lowerarm_r: [-92, 0, 0],
+    sub: '自然屈肘前冲动态',
+    pelvisY: 0,
+    bones: {
+      pelvis: [14, -10, 0],
+      spine_01: [8, 8, 0],
+      spine_02: [6, 8, 0],
+      spine_03: [8, 10, 0],
+      neck_01: [-12, -8, 0],
+      head: [-16, -10, 0],
+      thigh_l: [-62, 0, 3],
+      calf_l: [68, 0, 0],
+      foot_l: [-10, 0, 0],
+      thigh_r: [34, 0, -3],
+      calf_r: [54, 0, 0],
+      foot_r: [28, 0, 0],
+      // Right arm drives forward, elbow bent forward naturally
+      upperarm_r: [48, -12, 10],
+      lowerarm_r: [52, 0, 0],
+      lowerarm_twist_r: [0, 22, 0],
+      hand_r: [8, 0, 0],
+      // Left arm swings backward with natural forward-flexed elbow (NEVER backward)
+      upperarm_l: [-42, 12, -10],
+      lowerarm_l: [45, 0, 0],
+      lowerarm_twist_l: [0, -18, 0],
+      hand_l: [6, 0, 0],
     },
   },
   {
@@ -94,105 +120,116 @@ export const POSE_PRESETS = [
     name: '腾空跃起',
     sub: '大动态舒展滞空',
     pelvisY: 0.28,
-    rotations: {
-      pelvis: [-10, 12, 4],
-      spine_01: [-8, -6, -4],
-      spine_03: [-10, -10, -4],
-      head: [10, 14, 0],
-      thigh_l: [-75, 10, 10],
-      calf_l: [95, 0, 0],
-      foot_l: [30, 0, 0],
-      thigh_r: [28, -8, -8],
-      calf_r: [48, 0, 0],
-      foot_r: [36, 0, 0],
-      upperarm_l: [-95, 0, 62],
-      lowerarm_l: [-42, 0, 0],
-      upperarm_r: [32, 0, -28],
-      lowerarm_r: [-55, 0, 0],
+    bones: {
+      pelvis: [-8, 10, 4],
+      spine_01: [-6, -5, -3],
+      spine_02: [-6, -5, -3],
+      spine_03: [-8, -8, -4],
+      head: [8, 12, 0],
+      thigh_l: [-74, 8, 10],
+      calf_l: [92, 0, 0],
+      foot_l: [28, 0, 0],
+      thigh_r: [26, -8, -8],
+      calf_r: [46, 0, 0],
+      foot_r: [34, 0, 0],
+      clavicle_l: [0, 0, 18],
+      upperarm_l: [68, -14, 62],
+      lowerarm_l: [24, 0, 0],
+      upperarm_r: [-26, 8, -26],
+      lowerarm_r: [38, 0, 0],
     },
   },
   {
     id: 'combat_guard',
     name: '格斗警戒',
     sub: '侧身屈膝攻防架势',
-    pelvisY: -0.14,
-    rotations: {
-      pelvis: [8, 36, 0],
-      spine_01: [8, 10, 0],
-      spine_03: [6, 12, 0],
-      head: [-14, -42, 0],
-      thigh_l: [-44, 22, 8],
+    pelvisY: 0,
+    bones: {
+      pelvis: [8, 34, 0],
+      spine_01: [6, 8, 0],
+      spine_02: [5, 8, 0],
+      spine_03: [6, 10, 0],
+      neck_01: [-6, -18, 0],
+      head: [-10, -26, 0],
+      thigh_l: [-44, 18, 8],
       calf_l: [48, 0, 0],
       foot_l: [-8, 0, 0],
-      thigh_r: [28, -22, -12],
+      thigh_r: [26, -18, -10],
       calf_r: [36, 0, 0],
-      foot_r: [-18, 0, 0],
-      upperarm_l: [-55, 22, 16],
-      lowerarm_l: [-95, 25, 0],
-      upperarm_r: [-42, -18, -18],
-      lowerarm_r: [-108, -25, 0],
+      foot_r: [-16, 0, 0],
+      upperarm_l: [54, 18, 14],
+      lowerarm_l: [64, 0, 0],
+      lowerarm_twist_l: [0, -25, 0],
+      upperarm_r: [42, -20, -16],
+      lowerarm_r: [74, 0, 0],
+      lowerarm_twist_r: [0, 25, 0],
     },
   },
   {
     id: 'seated',
     name: '自然坐姿',
     sub: '高凳/台阶坐姿结构',
-    pelvisY: -0.44,
-    rotations: {
+    pelvisY: 0,
+    bones: {
       pelvis: [-6, 0, 0],
-      spine_01: [8, 0, 0],
+      spine_01: [6, 0, 0],
+      spine_02: [4, 0, 0],
       spine_03: [4, 0, 0],
       head: [5, -8, 0],
-      thigh_l: [-86, 8, 6],
+      thigh_l: [-86, 6, 6],
       calf_l: [86, 0, 0],
-      thigh_r: [-84, -8, -6],
+      thigh_r: [-84, -6, -6],
       calf_r: [84, 0, 0],
-      upperarm_l: [-18, 0, -10],
-      lowerarm_l: [-42, -25, 0],
-      upperarm_r: [-16, 0, 10],
-      lowerarm_r: [-46, 25, 0],
+      upperarm_l: [18, -12, -10],
+      lowerarm_l: [22, 0, 0],
+      lowerarm_twist_l: [0, 28, 0],
+      upperarm_r: [16, 12, 10],
+      lowerarm_r: [26, 0, 0],
+      lowerarm_twist_r: [0, -28, 0],
     },
   },
   {
     id: 'kneel',
     name: '单膝蹲姿',
     sub: '重心下沉透视压缩',
-    pelvisY: -0.42,
-    rotations: {
-      pelvis: [10, 18, 0],
-      spine_01: [12, 0, 0],
+    pelvisY: 0,
+    bones: {
+      pelvis: [10, 16, 0],
+      spine_01: [8, 0, 0],
+      spine_02: [6, 0, 0],
       spine_03: [6, -8, 0],
-      head: [-16, -12, 0],
-      thigh_l: [-92, 10, 8],
-      calf_l: [92, 0, 0],
-      thigh_r: [12, -8, -6],
-      calf_r: [98, 0, 0],
-      foot_r: [40, 0, 0],
-      upperarm_l: [-28, 0, 8],
-      lowerarm_l: [-45, 0, 0],
-      upperarm_r: [16, 0, -18],
-      lowerarm_r: [-35, 0, 0],
+      head: [-14, -12, 0],
+      thigh_l: [-90, 8, 8],
+      calf_l: [90, 0, 0],
+      thigh_r: [12, -6, -6],
+      calf_r: [96, 0, 0],
+      foot_r: [38, 0, 0],
+      upperarm_l: [28, -12, 8],
+      lowerarm_l: [26, 0, 0],
+      upperarm_r: [-18, 10, -16],
+      lowerarm_r: [24, 0, 0],
     },
   },
   {
     id: 'twist_lookback',
     name: '回眸大扭转',
     sub: '脊柱扭转动态张力',
-    pelvisY: -0.02,
-    rotations: {
-      pelvis: [4, 24, -4],
-      spine_01: [4, -22, 4],
-      spine_03: [-4, -30, 4],
-      neck_01: [0, -24, 0],
-      head: [-4, -36, 4],
+    pelvisY: 0,
+    bones: {
+      pelvis: [4, 20, -4],
+      spine_01: [2, -16, 3],
+      spine_02: [0, -16, 3],
+      spine_03: [-4, -20, 4],
+      neck_01: [0, -22, 0],
+      head: [-4, -32, 4],
       thigh_l: [-12, 8, 4],
       calf_l: [14, 0, 0],
       thigh_r: [16, -10, -5],
       calf_r: [22, 0, 0],
-      upperarm_l: [18, 0, -10],
-      lowerarm_l: [-28, 0, 0],
-      upperarm_r: [-34, 18, -14],
-      lowerarm_r: [-74, -18, 0],
+      upperarm_l: [-16, 8, -10],
+      lowerarm_l: [16, 0, 0],
+      upperarm_r: [34, -18, -12],
+      lowerarm_r: [46, 0, 0],
     },
   },
 ];
@@ -214,40 +251,27 @@ export const FINGER_LABELS = [
   { key: 'pinky', name: '小指' },
 ];
 
-export function applyPosePreset(mannequinMgr, fig, presetId) {
+export function applyPosePreset(mannequinMgr, fig, presetId, jointCtrl = null) {
   const preset = POSE_PRESETS.find((p) => p.id === presetId);
   if (!fig || !preset) return;
 
   mannequinMgr.resetFigurePose(fig);
   fig.rootGroup.updateMatrixWorld(true);
 
-  const ordered = Object.keys(fig.bones);
-  for (const name of ordered) {
-    const spec = preset.rotations[name];
-    if (!spec) continue;
-    const bone = fig.bones[name];
-    if (!bone || !bone.parent) continue;
-
-    fig.rootGroup.updateMatrixWorld(true);
-    const euler = new THREE.Euler(
-      THREE.MathUtils.degToRad(spec[0]),
-      THREE.MathUtils.degToRad(spec[1]),
-      THREE.MathUtils.degToRad(spec[2]),
-      'YXZ'
-    );
-    const worldDelta = new THREE.Quaternion().setFromEuler(euler);
-    const curWQ = new THREE.Quaternion();
-    bone.getWorldQuaternion(curWQ);
-    const pwq = new THREE.Quaternion();
-    bone.parent.getWorldQuaternion(pwq);
-
-    const nextWQ = worldDelta.multiply(curWQ).normalize();
-    bone.quaternion.copy(pwq.invert().multiply(nextWQ).normalize());
-    bone.updateMatrixWorld(true);
+  for (const [bname, degs] of Object.entries(preset.bones)) {
+    const bone = fig.bones[bname];
+    const restQ = fig.restQuats[bname];
+    if (!bone || !restQ) continue;
+    bone.quaternion.copy(restQ).multiply(composeSwingTwistY(degs[0], degs[1], degs[2])).normalize();
+    if (jointCtrl && jointCtrl.limitsEnabled && SWING_TWIST_LIMITS[bname]) {
+      jointCtrl.clampBoneSwingTwist(fig, bname);
+    }
   }
 
+  mannequinMgr.updateTwistBones(fig);
+  fig.rootGroup.updateMatrixWorld(true);
+
   if (preset.pelvisY && preset.pelvisY > 0.1) {
-    // Airborne jump pose keeps vertical elevation
     mannequinMgr.snapFeetToGround(fig);
     fig.rootGroup.position.y += preset.pelvisY;
     fig.rootGroup.updateMatrixWorld(true);
@@ -258,19 +282,19 @@ export function applyPosePreset(mannequinMgr, fig, presetId) {
 
 /**
  * Apply curl (0..100) and spread (-20..100) to Left, Right, or Both hands.
- * Uses each finger phalanx's anatomical local curl axis (flexion toward palm).
+ * Calibrated finger rest frames guarantee +X curls directly into the palm on both L and R hands.
  */
 export function applyHandState(fig, targetSide, fingerCurls, spreadPct) {
   if (!fig) return;
   const sides = targetSide === 'both' ? ['l', 'r'] : [targetSide === 'left' ? 'l' : 'r'];
   const fingerNames = ['thumb', 'index', 'middle', 'ring', 'pinky'];
-  const spreadOffsets = [0.28, 0.14, 0.0, -0.13, -0.26];
+  const spreadOffsets = [0.24, 0.14, 0.0, -0.14, -0.26];
 
   for (const s of sides) {
     const sign = s === 'l' ? 1 : -1;
     fingerNames.forEach((fname, fIdx) => {
       const curlNorm = Math.max(0, Math.min(1, fingerCurls[fIdx] / 100));
-      const spreadRad = THREE.MathUtils.degToRad((spreadPct / 100) * 28 * spreadOffsets[fIdx] * sign);
+      const spreadDeg = (spreadPct / 100) * 24 * spreadOffsets[fIdx] * sign;
 
       for (let seg = 1; seg <= 3; seg++) {
         const bname = `${fname}_0${seg}_${s}`;
@@ -278,28 +302,16 @@ export function applyHandState(fig, targetSide, fingerCurls, spreadPct) {
         const restQ = fig.restQuats[bname];
         if (!bone || !restQ) continue;
 
-        const segWeight = fname === 'thumb' ? (seg === 1 ? 0.42 : 0.65) : (seg === 1 ? 0.95 : seg === 2 ? 1.1 : 0.8);
-        const curlAngle = curlNorm * 1.18 * segWeight;
+        const segWeight = fname === 'thumb'
+          ? (seg === 1 ? 0.38 : seg === 2 ? 0.62 : 0.72)
+          : (seg === 1 ? 0.88 : seg === 2 ? 1.05 : 0.78);
+        const curlDeg = curlNorm * 68 * segWeight;
+        const abducDeg = seg === 1 ? spreadDeg : 0;
 
-        // In MPFB2 hand rest pose (palm down/inward), curling toward palm is negative local X for fingers,
-        // and thumb opposes inward along local Z + X.
-        let localDelta;
-        if (fname === 'thumb') {
-          localDelta = new THREE.Euler(
-            curlAngle * 0.45,
-            0,
-            sign * -curlAngle * 0.65 + (seg === 1 ? spreadRad * 1.4 : 0),
-            'XYZ'
-          );
-        } else {
-          localDelta = new THREE.Euler(
-            -curlAngle,
-            seg === 1 ? spreadRad : 0,
-            0,
-            'XYZ'
-          );
-        }
-        bone.quaternion.copy(restQ).multiply(new THREE.Quaternion().setFromEuler(localDelta)).normalize();
+        bone.quaternion
+          .copy(restQ)
+          .multiply(composeSwingTwistY(curlDeg, 0, abducDeg))
+          .normalize();
       }
     });
   }

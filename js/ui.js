@@ -90,7 +90,7 @@ export class StudioUI {
       btn.addEventListener('click', () => {
         const fig = this.mannequinMgr.getActiveFigure();
         if (!fig) return;
-        applyPosePreset(this.mannequinMgr, fig, p.id);
+        applyPosePreset(this.mannequinMgr, fig, p.id, this.joints);
         this.joints.deselectJoint();
         this.history.push(this.captureSnapshot());
         this.showToast(`已应用姿势：${p.name}`);
@@ -418,24 +418,33 @@ export class StudioUI {
   }
 
   _bindModelsTab() {
-    const btnMale = document.getElementById('btn-gender-male');
-    const btnFemale = document.getElementById('btn-gender-female');
+    const modelBtns = document.querySelectorAll('#model-select-grid [data-model]');
 
-    const switchGender = async (gender) => {
-      await this.mannequinMgr.switchActiveGender(gender);
-      this.syncGenderButtons();
-      this.joints.deselectJoint();
-      this.history.push(this.captureSnapshot());
-      this.showToast(gender === 'male' ? '已切换至写实男性人偶' : '已切换至写实女性人偶');
-    };
+    modelBtns.forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const key = btn.dataset.model;
+        await this.mannequinMgr.switchActiveModel(key);
+        this.syncGenderButtons();
+        this.joints.deselectJoint();
+        this.history.push(this.captureSnapshot());
+        const label = btn.querySelector('span')?.textContent || key;
+        this.showToast(`已切换至：${label}`);
+      });
+    });
 
-    btnMale.addEventListener('click', () => switchGender('male'));
-    btnFemale.addEventListener('click', () => switchGender('female'));
+    const rngMuscle = document.getElementById('rng-muscle');
+    const valMuscle = document.getElementById('val-muscle');
+    rngMuscle.addEventListener('input', () => {
+      const m = Number(rngMuscle.value);
+      valMuscle.textContent = `${Math.round(m * 100)}%`;
+      this.mannequinMgr.setMuscleTension(this.mannequinMgr.getActiveFigure(), m);
+    });
+    rngMuscle.addEventListener('change', () => this.history.push(this.captureSnapshot()));
 
     document.getElementById('btn-add-second').addEventListener('click', async () => {
       const cur = this.mannequinMgr.getActiveFigure();
-      const nextGender = cur && cur.gender === 'male' ? 'female' : 'male';
-      await this.mannequinMgr.addSecondFigure(nextGender);
+      const nextKey = cur && cur.gender === 'male' ? 'female_pro' : 'male_pro';
+      await this.mannequinMgr.addSecondFigure(nextKey);
       this.syncGenderButtons();
       this.joints.deselectJoint();
       this.history.push(this.captureSnapshot());
@@ -473,11 +482,20 @@ export class StudioUI {
   syncGenderButtons() {
     const fig = this.mannequinMgr.getActiveFigure();
     if (!fig) return;
-    document.getElementById('btn-gender-male').classList.toggle('active', fig.gender === 'male');
-    document.getElementById('btn-gender-female').classList.toggle('active', fig.gender === 'female');
+    document.querySelectorAll('#model-select-grid [data-model]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.model === fig.modelKey);
+    });
     const idx = this.mannequinMgr.figures.indexOf(fig) + 1;
+    const labelMap = {
+      male_pro: '写实男性 Pro',
+      female_pro: '写实女性 Pro',
+      male: '经典男性',
+      female: '经典女性',
+    };
     document.getElementById('active-figure-label').textContent =
-      `当前选中：${idx} 号人偶（${fig.gender === 'male' ? '写实男性' : '写实女性'}）`;
+      `当前选中：${idx} 号人偶（${labelMap[fig.modelKey] || fig.modelKey}）`;
+    document.getElementById('rng-muscle').value = fig.muscleTension ?? 1.0;
+    document.getElementById('val-muscle').textContent = `${Math.round((fig.muscleTension ?? 1.0) * 100)}%`;
     document.getElementById('rng-scale').value = fig.scale;
     document.getElementById('val-scale').textContent = `${Math.round(fig.scale * 100)}%`;
     document.getElementById('rng-head-scale').value = fig.headScale;

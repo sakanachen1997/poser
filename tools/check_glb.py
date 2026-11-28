@@ -1,4 +1,4 @@
-"""Verify binary GLB structure, skin weights, ground alignment, and bone rest axes."""
+"""Verify binary GLB structure for all 4 models (male, female, male_pro, female_pro)."""
 import json
 import math
 import struct
@@ -7,7 +7,8 @@ from pathlib import Path
 MODELS_DIR = Path(__file__).resolve().parent.parent / "assets" / "models"
 
 
-def audit_glb(path: Path):
+def audit_glb(path: Path, expected_morphs: int = 0):
+    assert path.exists(), f"Missing GLB: {path}"
     data = path.read_bytes()
     magic, version, total_len = struct.unpack_from("<III", data, 0)
     assert magic == 0x46546C67 and version == 2 and total_len == len(data), f"Invalid GLB header: {path}"
@@ -21,10 +22,24 @@ def audit_glb(path: Path):
     bvs = gltf["bufferViews"]
     accs = gltf["accessors"]
     pos_count = accs[0]["count"]
+    bone_count = accs[7]["count"]
+    assert pos_count > 50000, f"Expected subdivided mesh (>50k verts), got {pos_count}"
+    assert bone_count == 59, f"Expected 59 biomechanical bones, got {bone_count}"
+
+    prim = gltf["meshes"][0]["primitives"][0]
+    targets = prim.get("targets", [])
+    assert len(targets) == expected_morphs, f"{path.name}: expected {expected_morphs} morph targets, got {len(targets)}"
+    if expected_morphs > 0:
+        for t in targets:
+            assert "POSITION" in t and "NORMAL" in t
+            for key in ("POSITION", "NORMAL"):
+                acc = accs[t[key]]
+                assert "sparse" in acc and acc["count"] == pos_count
+
     pos = struct.unpack_from(f"<{pos_count*3}f", data, bin_off + bvs[0]["byteOffset"])
     norms = struct.unpack_from(f"<{pos_count*3}f", data, bin_off + bvs[1]["byteOffset"])
     weights = struct.unpack_from(f"<{pos_count*4}f", data, bin_off + bvs[5]["byteOffset"])
-    ibms = struct.unpack_from(f"<{53*16}f", data, bin_off + bvs[7]["byteOffset"])
+    ibms = struct.unpack_from(f"<{bone_count*16}f", data, bin_off + bvs[7]["byteOffset"])
 
     ys = pos[1::3]
     min_y, max_y = min(ys), max(ys)
@@ -35,27 +50,18 @@ def audit_glb(path: Path):
     max_w_err = max(abs(sum(weights[i*4:(i+1)*4]) - 1.0) for i in range(pos_count))
     assert max_w_err < 1e-4, f"Skin weight normalization error: {max_w_err}"
 
-    print(f"OK {path.name}: verts={pos_count}, min_y={min_y:.5f}, max_y={max_y:.4f}, max_weight_err={max_w_err:.2e}")
-    return gltf, ibms
+    print(
+        f"OK {path.name}: verts={pos_count}, bones={bone_count}, morphs={len(targets)}, "
+        f"min_y={min_y:.5f}, max_y={max_y:.4f}, max_weight_err={max_w_err:.2e}"
+    )
+    return gltf, ibms, bone_count
 
 
 def main():
-    gltf_m, ibms_m = audit_glb(MODELS_DIR / "male.glb")
-    audit_glb(MODELS_DIR / "female.glb")
-
-    watch = {
-        "pelvis", "spine_01", "spine_03", "neck_01", "head",
-        "clavicle_l", "upperarm_l", "lowerarm_l", "hand_l",
-        "index_01_l", "thumb_01_l", "thigh_l", "calf_l", "foot_l", "ball_l",
-    }
-    print("--- Male rest bone axes (world) ---")
-    for i, n in enumerate(gltf_m["nodes"][:53]):
-        if n["name"] in watch:
-            m = ibms_m[i*16:(i+1)*16]
-            x = (round(m[0], 2), round(m[4], 2), round(m[8], 2))
-            y = (round(m[1], 2), round(m[5], 2), round(m[9], 2))
-            z = (round(m[2], 2), round(m[6], 2), round(m[10], 2))
-            print(f"{n['name']:12s} X={x} Y={y} Z={z}")
+    audit_glb(MODELS_DIR / "male.glb", expected_morphs=0)
+    audit_glb(MODELS_DIR / "female.glb", expected_morphs=0)
+    audit_glb(MODELS_DIR / "male_pro.glb", expected_morphs=16)
+    audit_glb(MODELS_DIR / "female_pro.glb", expected_morphs=16)
 
 
 if __name__ == "__main__":

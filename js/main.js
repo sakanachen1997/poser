@@ -48,12 +48,12 @@ async function bootstrap() {
         mannequinMgr.removeExtraFigures();
       }
       for (let i = 0; i < targetFigs.length; i++) {
-        const targetGender = targetFigs[i].pose.gender;
+        const targetModel = targetFigs[i].pose.modelKey || (targetFigs[i].pose.gender === 'female' ? 'female_pro' : 'male_pro');
         if (i >= mannequinMgr.figures.length) {
-          await mannequinMgr.addSecondFigure(targetGender);
-        } else if (mannequinMgr.figures[i].gender !== targetGender) {
+          await mannequinMgr.addSecondFigure(targetModel);
+        } else if (mannequinMgr.figures[i].modelKey !== targetModel) {
           mannequinMgr.setActiveFigure(mannequinMgr.figures[i].id);
-          await mannequinMgr.switchActiveGender(targetGender);
+          await mannequinMgr.switchActiveModel(targetModel);
         }
       }
       mannequinMgr.applyAllSnapshot(snap.mannequins);
@@ -96,11 +96,14 @@ async function bootstrap() {
   });
 
   const params = new URLSearchParams(window.location.search);
-  const initGender = params.get('gender') === 'female' ? 'female' : 'male';
+  const initModelParam = params.get('model');
+  const initGenderParam = params.get('gender');
+  const initModel = initModelParam || (initGenderParam === 'female' ? 'female_pro' : 'male_pro');
   const initPose = params.get('pose');
+  const dualAction = params.get('dual_action') === '1' || params.get('dual_sprint') === '1';
 
   try {
-    await mannequinMgr.spawnPrimary(initGender);
+    await mannequinMgr.spawnPrimary(initModel);
     loadingEl.classList.add('hidden');
   } catch (err) {
     loadingText.textContent = `模型加载失败：${err.message}`;
@@ -111,7 +114,15 @@ async function bootstrap() {
   // Slight natural relaxed curl on default A-pose fingers
   applyHandState(mannequinMgr.getActiveFigure(), 'both', [14, 16, 22, 28, 34], 15);
   if (initPose) {
-    applyPosePreset(mannequinMgr, mannequinMgr.getActiveFigure(), initPose);
+    applyPosePreset(mannequinMgr, mannequinMgr.getActiveFigure(), initPose, joints);
+  }
+  if (dualAction) {
+    applyHandState(mannequinMgr.getActiveFigure(), 'both', [78, 94, 96, 96, 94], -6);
+    applyPosePreset(mannequinMgr, mannequinMgr.getActiveFigure(), 'combat_guard', joints);
+    const fig2 = await mannequinMgr.addSecondFigure('female_pro');
+    applyHandState(fig2, 'both', [45, 50, 55, 60, 62], 12);
+    applyPosePreset(mannequinMgr, fig2, 'sprint', joints);
+    mannequinMgr.setActiveFigure(mannequinMgr.figures[0].id);
   }
   history.reset(captureSnapshot());
   ui.syncLightingControls();
@@ -185,9 +196,23 @@ async function runSelfTest(ctx) {
   resultEl.id = 'selftest-result';
   try {
     const figMale = ctx.mannequinMgr.getActiveFigure();
-    if (!figMale || Object.keys(figMale.bones).length !== 53) {
-      throw new Error(`Expected 53 bones, got ${figMale ? Object.keys(figMale.bones).length : 0}`);
+    if (!figMale || figMale.modelKey !== 'male_pro' || Object.keys(figMale.bones).length !== 59) {
+      throw new Error(`Expected male_pro with 59 bones, got ${figMale ? figMale.modelKey : 'null'}`);
     }
+    const morphDict = figMale.skinnedMesh.morphTargetDictionary || {};
+    if (Object.keys(morphDict).length !== 16) {
+      throw new Error(`Expected 16 dynamic muscle morph targets, got ${Object.keys(morphDict).length}`);
+    }
+
+    // Verify dynamic muscle activation on combat_guard pose
+    applyPosePreset(ctx.mannequinMgr, figMale, 'combat_guard', ctx.joints);
+    const inf = figMale.skinnedMesh.morphTargetInfluences;
+    const bicepL = inf[morphDict.bicep_l];
+    const quadL = inf[morphDict.quad_knee_l];
+    if (!(bicepL > 0.4 && quadL > 0.4)) {
+      throw new Error(`Dynamic muscles failed to activate: bicep_l=${bicepL}, quad_knee_l=${quadL}`);
+    }
+    ctx.mannequinMgr.resetFigurePose(figMale);
 
     ctx.studioScene.update();
     ctx.studioScene.render();
@@ -225,15 +250,25 @@ async function runSelfTest(ctx) {
     const redoSnap = ctx.history.redo();
     await ctx.applySnapshot(redoSnap);
 
-    // Switch to Female preserving pose
-    await ctx.mannequinMgr.switchActiveGender('female');
+    // Verify switching across female_pro, legacy male, and legacy female
+    await ctx.mannequinMgr.switchActiveModel('female_pro');
+    const figFemalePro = ctx.mannequinMgr.getActiveFigure();
+    if (!figFemalePro || figFemalePro.modelKey !== 'female_pro') {
+      throw new Error('Failed to switch to female_pro');
+    }
+    if (Object.keys(figFemalePro.skinnedMesh.morphTargetDictionary || {}).length !== 16) {
+      throw new Error('female_pro missing 16 dynamic muscle morph targets');
+    }
+
+    await ctx.mannequinMgr.switchActiveModel('male');
+    await ctx.mannequinMgr.switchActiveModel('female');
     const figFemale = ctx.mannequinMgr.getActiveFigure();
-    if (!figFemale || figFemale.gender !== 'female') {
-      throw new Error('Failed to switch to female mannequin');
+    if (!figFemale || figFemale.modelKey !== 'female') {
+      throw new Error('Failed to switch to legacy female mannequin');
     }
 
     // Apply dynamic preset + light rotation + PNG export check
-    applyPosePreset(ctx.mannequinMgr, figFemale, 'hero_hips');
+    applyPosePreset(ctx.mannequinMgr, figFemale, 'hero_hips', ctx.joints);
     ctx.lighting.setState({ azimuth: -35, elevation: 55 }, true);
     const pngData = ctx.studioScene.capturePNG({ transparent: false });
     if (!pngData.startsWith('data:image/png;base64,')) {
@@ -244,8 +279,8 @@ async function runSelfTest(ctx) {
       throw new Error(`Runtime errors: ${ctx.runtimeErrors.join('; ')}`);
     }
 
-    // Restore clean Male A-Pose if ?pose=female isn't requested
-    await ctx.mannequinMgr.switchActiveGender('male');
+    // Restore clean male_pro A-Pose
+    await ctx.mannequinMgr.switchActiveModel('male_pro');
     ctx.mannequinMgr.resetFigurePose(ctx.mannequinMgr.getActiveFigure());
     ctx.lighting.applyPreset('studio_blue');
     ctx.studioScene.update();
@@ -255,7 +290,10 @@ async function runSelfTest(ctx) {
     resultEl.dataset.status = 'PASS';
     resultEl.textContent = JSON.stringify({
       status: 'PASS',
-      bones: Object.keys(figFemale.bones).length,
+      bones: Object.keys(figFemalePro.bones).length,
+      morphTargets: Object.keys(figFemalePro.skinnedMesh.morphTargetDictionary).length,
+      bicepActivated: Number(bicepL.toFixed(3)),
+      quadActivated: Number(quadL.toFixed(3)),
       visibleHandles: visibleHandles.length,
       ikMoved: Number(handAfter.distanceTo(handBefore).toFixed(3)),
       pngLength: pngData.length,

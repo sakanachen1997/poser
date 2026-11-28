@@ -48,6 +48,8 @@ def check_http_assets(base_url: str) -> None:
         "/js/ui.js",
         "/assets/models/male.glb",
         "/assets/models/female.glb",
+        "/assets/models/male_pro.glb",
+        "/assets/models/female_pro.glb",
         "/assets/models/manifest.json",
     ]
     for p in paths:
@@ -130,21 +132,29 @@ def main() -> int:
         # 4. Capture visual screenshots for inspection
         shot_male = SCRATCH_DIR / "verify_male_mobile.png"
         shot_female = SCRATCH_DIR / "verify_female_desktop.png"
+        shot_action = SCRATCH_DIR / "verify_pro_action.png"
         run_edge([
             "--window-size=540,1080",
-            "--virtual-time-budget=5000",
+            "--virtual-time-budget=6500",
             f"--screenshot={shot_male}",
             base_url,
         ])
         run_edge([
             "--window-size=1280,800",
-            "--virtual-time-budget=5000",
+            "--virtual-time-budget=6500",
             f"--screenshot={shot_female}",
-            f"{base_url}?gender=female&pose=contrapposto",
+            f"{base_url}?model=female_pro&pose=contrapposto",
+        ])
+        run_edge([
+            "--window-size=1280,800",
+            "--virtual-time-budget=7000",
+            f"--screenshot={shot_action}",
+            f"{base_url}?dual_action=1",
         ])
         assert shot_male.exists() and shot_male.stat().st_size > 15000, "Male screenshot missing/too small"
         assert shot_female.exists() and shot_female.stat().st_size > 15000, "Female screenshot missing/too small"
-        print(f"Screenshots saved: {shot_male} ({shot_male.stat().st_size}B), {shot_female} ({shot_female.stat().st_size}B)")
+        assert shot_action.exists() and shot_action.stat().st_size > 15000, "Pro action screenshot missing/too small"
+        print(f"Screenshots saved: {shot_male} ({shot_male.stat().st_size}B), {shot_female} ({shot_female.stat().st_size}B), {shot_action} ({shot_action.stat().st_size}B)")
         return 0
     finally:
         srv.terminate()

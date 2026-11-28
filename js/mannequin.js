@@ -1,5 +1,13 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { decomposeSwingTwistY } from './joints.js';
+
+export const MODEL_CATALOG = {
+  male_pro: { key: 'male_pro', gender: 'male', label: '写实男性 Pro', file: 'male_pro.glb', pro: true },
+  female_pro: { key: 'female_pro', gender: 'female', label: '写实女性 Pro', file: 'female_pro.glb', pro: true },
+  male: { key: 'male', gender: 'male', label: '经典男性', file: 'male.glb', pro: false },
+  female: { key: 'female', gender: 'female', label: '经典女性', file: 'female.glb', pro: false },
+};
 
 export const MATERIAL_MODES = {
   plaster_shorts: {
@@ -45,29 +53,31 @@ export class MannequinManager {
     this._nextId = 1;
   }
 
-  async _fetchBuffer(gender) {
-    const key = gender === 'female' ? 'female' : 'male';
-    if (this.bufferCache.has(key)) {
-      return this.bufferCache.get(key);
+  async _fetchBuffer(modelKey) {
+    const entry = MODEL_CATALOG[modelKey] || MODEL_CATALOG.male_pro;
+    if (this.bufferCache.has(entry.key)) {
+      return this.bufferCache.get(entry.key);
     }
-    const url = `./assets/models/${key}.glb`;
+    const url = `./assets/models/${entry.file}`;
     const resp = await fetch(url);
     if (!resp.ok) {
       throw new Error(`Failed to fetch ${url}: ${resp.status}`);
     }
     const buf = await resp.arrayBuffer();
-    this.bufferCache.set(key, buf);
+    this.bufferCache.set(entry.key, buf);
     return buf;
   }
 
-  async _instantiateFigure(gender, id) {
-    const buffer = await this._fetchBuffer(gender);
+  async _instantiateFigure(modelKey, id) {
+    const entry = MODEL_CATALOG[modelKey] || MODEL_CATALOG.male_pro;
+    const gender = entry.gender;
+    const buffer = await this._fetchBuffer(entry.key);
     const gltf = await new Promise((resolve, reject) => {
       this.loader.parse(buffer.slice(0), './assets/models/', resolve, reject);
     });
 
     const rootGroup = new THREE.Group();
-    rootGroup.name = `Figure_${id}_${gender}`;
+    rootGroup.name = `Figure_${id}_${entry.key}`;
     rootGroup.add(gltf.scene);
 
     let skinnedMesh = null;
@@ -90,17 +100,21 @@ export class MannequinManager {
     });
 
     if (!skinnedMesh) {
-      throw new Error(`No SkinnedMesh found in ${gender}.glb`);
+      throw new Error(`No SkinnedMesh found in ${entry.file}`);
     }
 
-    // Create dedicated material with smooth procedural studio garment shader
+    skinnedMesh.geometry.computeBoundingBox();
+    const restHeight = skinnedMesh.geometry.boundingBox
+      ? skinnedMesh.geometry.boundingBox.max.y - skinnedMesh.geometry.boundingBox.min.y
+      : gender === 'female' ? 1.66 : 1.78;
+
     const spec = MATERIAL_MODES[this.materialMode];
     const uniforms = {
       uShowGarment: { value: spec.vertexColors ? 1.0 : 0.0 },
       uIsFemale: { value: gender === 'female' ? 1.0 : 0.0 },
-      uHeight: { value: gender === 'female' ? 1.645 : 1.764 },
-      uGarmentColor: { value: new THREE.Color(0x282b31) },
-      uTrimColor: { value: new THREE.Color(0x16181c) },
+      uHeight: { value: restHeight },
+      uGarmentColor: { value: new THREE.Color(0x434854) },
+      uTrimColor: { value: new THREE.Color(0x252932) },
     };
     const mat = new THREE.MeshStandardMaterial({
       color: spec.color,
@@ -115,11 +129,11 @@ export class MannequinManager {
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
-          '#include <common>\nvarying vec3 vRestPos;\nvarying float vTorsoMask;'
+          '#include <common>\nvarying vec3 vRestPos;\nvarying float vTorsoMask;\nvarying float vCavityAO;'
         )
         .replace(
           '#include <color_vertex>',
-          '#include <color_vertex>\nvRestPos = position;\nvTorsoMask = 1.0;\n#ifdef USE_COLOR\n  vTorsoMask = vColor.r;\n  vColor = vec3(1.0);\n#endif'
+          '#include <color_vertex>\nvRestPos = position;\nvTorsoMask = 1.0;\nvCavityAO = 1.0;\n#ifdef USE_COLOR\n  vTorsoMask = vColor.r;\n  vCavityAO = vColor.g;\n  vColor = vec3(1.0);\n#endif'
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
@@ -127,6 +141,7 @@ export class MannequinManager {
           `#include <common>
           varying vec3 vRestPos;
           varying float vTorsoMask;
+          varying float vCavityAO;
           uniform float uShowGarment;
           uniform float uIsFemale;
           uniform float uHeight;
@@ -136,10 +151,10 @@ export class MannequinManager {
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
+          diffuseColor.rgb *= mix(vec3(1.0), vec3(0.66, 0.74, 0.88), (1.0 - clamp(vCavityAO, 0.6, 1.0)) * 0.85);
           if (uShowGarment > 0.5 && vTorsoMask > 0.45) {
             float ry = vRestPos.y / max(uHeight, 0.5);
             float ax = abs(vRestPos.x);
-            // Boxer-briefs / athletic shorts (hip crest to mid-upper thigh)
             float waistY = 0.532 - 0.012 * cos(clamp(ax / 0.16, 0.0, 1.0) * 1.5708) * step(0.0, vRestPos.z);
             float legY = 0.415 + 0.014 * smoothstep(0.0, 0.14, ax);
             float inShorts = smoothstep(legY - 0.004, legY + 0.004, ry) * (1.0 - smoothstep(waistY - 0.004, waistY + 0.004, ry)) * (1.0 - smoothstep(0.21, 0.23, ax));
@@ -166,7 +181,6 @@ export class MannequinManager {
     };
     skinnedMesh.material = mat;
 
-    // Ensure world matrices & rest world quaternions are computed
     rootGroup.updateMatrixWorld(true);
     const restWorldQuats = {};
     for (const [name, bone] of Object.entries(bones)) {
@@ -177,6 +191,7 @@ export class MannequinManager {
 
     return {
       id,
+      modelKey: entry.key,
       gender,
       rootGroup,
       skinnedMesh,
@@ -187,19 +202,20 @@ export class MannequinManager {
       restWorldQuats,
       headScale: 1.0,
       scale: 1.0,
+      muscleTension: 1.0,
     };
   }
 
-  async spawnPrimary(gender = 'male') {
+  async spawnPrimary(modelKey = 'male_pro') {
     const id = `fig-${this._nextId++}`;
-    const fig = await this._instantiateFigure(gender, id);
+    const fig = await this._instantiateFigure(modelKey, id);
     this.figures.push(fig);
     this.scene.add(fig.rootGroup);
     this.activeFigureId = id;
     return fig;
   }
 
-  async addSecondFigure(gender = 'female') {
+  async addSecondFigure(modelKey = 'female_pro') {
     if (this.figures.length >= 2) {
       return this.figures[1];
     }
@@ -208,7 +224,7 @@ export class MannequinManager {
       primary.rootGroup.position.x = -0.45;
     }
     const id = `fig-${this._nextId++}`;
-    const fig = await this._instantiateFigure(gender, id);
+    const fig = await this._instantiateFigure(modelKey, id);
     fig.rootGroup.position.x = 0.45;
     this.figures.push(fig);
     this.scene.add(fig.rootGroup);
@@ -238,13 +254,14 @@ export class MannequinManager {
     }
   }
 
-  async switchActiveGender(newGender) {
+  async switchActiveModel(newModelKey) {
     const cur = this.getActiveFigure();
-    if (!cur || cur.gender === newGender) return cur;
+    const targetKey = MODEL_CATALOG[newModelKey] ? newModelKey : 'male_pro';
+    if (!cur || cur.modelKey === targetKey) return cur;
 
     const savedPose = this.exportFigurePose(cur);
     const idx = this.figures.indexOf(cur);
-    const nextFig = await this._instantiateFigure(newGender, cur.id);
+    const nextFig = await this._instantiateFigure(targetKey, cur.id);
     nextFig.rootGroup.position.copy(cur.rootGroup.position);
 
     this.scene.remove(cur.rootGroup);
@@ -252,9 +269,16 @@ export class MannequinManager {
 
     this.figures[idx] = nextFig;
     this.scene.add(nextFig.rootGroup);
-    this.applyFigurePose(nextFig, savedPose, { ignoreGender: true });
+    this.applyFigurePose(nextFig, savedPose, { ignoreRoot: true });
     this.snapFeetToGround(nextFig);
     return nextFig;
+  }
+
+  async switchActiveGender(newGender) {
+    const cur = this.getActiveFigure();
+    const isPro = cur ? cur.modelKey.endsWith('_pro') : true;
+    const targetKey = newGender === 'female' ? (isPro ? 'female_pro' : 'female') : (isPro ? 'male_pro' : 'male');
+    return this.switchActiveModel(targetKey);
   }
 
   setMaterialMode(modeKey) {
@@ -293,6 +317,12 @@ export class MannequinManager {
     fig.rootGroup.updateMatrixWorld(true);
   }
 
+  setMuscleTension(fig, tension) {
+    if (!fig) return;
+    fig.muscleTension = Math.max(0, Math.min(1.6, tension));
+    this.updateDynamicMuscles(fig);
+  }
+
   resetFigurePose(fig) {
     if (!fig) return;
     for (const [name, bone] of Object.entries(fig.bones)) {
@@ -301,6 +331,7 @@ export class MannequinManager {
     }
     fig.rootGroup.position.y = 0;
     fig.rootGroup.position.z = 0;
+    this.updateDynamicMuscles(fig);
     fig.rootGroup.updateMatrixWorld(true);
   }
 
@@ -311,7 +342,8 @@ export class MannequinManager {
     const count = mesh.geometry.attributes.position.count;
     const tmp = new THREE.Vector3();
     let minY = Infinity;
-    for (let i = 0; i < count; i += 4) {
+    const step = count > 30000 ? 12 : 4;
+    for (let i = 0; i < count; i += step) {
       mesh.getVertexPosition(i, tmp);
       tmp.applyMatrix4(mesh.matrixWorld);
       if (tmp.y < minY) minY = tmp.y;
@@ -322,9 +354,6 @@ export class MannequinManager {
     }
   }
 
-  /**
-   * Export relative bone rotation deltas from rest pose so poses transfer seamlessly across Male/Female.
-   */
   exportFigurePose(fig) {
     const deltas = {};
     for (const [name, bone] of Object.entries(fig.bones)) {
@@ -342,18 +371,20 @@ export class MannequinManager {
       ? fig.bones.pelvis.position.clone().sub(fig.restPos.pelvis).toArray()
       : [0, 0, 0];
     return {
+      modelKey: fig.modelKey,
       gender: fig.gender,
       rootPos: fig.rootGroup.position.toArray(),
       scale: fig.scale,
       headScale: fig.headScale,
+      muscleTension: fig.muscleTension,
       pelvisOffset,
       deltas,
     };
   }
 
-  applyFigurePose(fig, poseData, { ignoreGender = false } = {}) {
+  applyFigurePose(fig, poseData, { ignoreRoot = false } = {}) {
     if (!fig || !poseData) return;
-    if (poseData.rootPos && !ignoreGender) {
+    if (poseData.rootPos && !ignoreRoot) {
       fig.rootGroup.position.fromArray(poseData.rootPos);
     }
     if (typeof poseData.scale === 'number') {
@@ -361,6 +392,9 @@ export class MannequinManager {
     }
     if (typeof poseData.headScale === 'number') {
       this.setHeadScale(fig, poseData.headScale);
+    }
+    if (typeof poseData.muscleTension === 'number') {
+      fig.muscleTension = poseData.muscleTension;
     }
 
     for (const [name, bone] of Object.entries(fig.bones)) {
@@ -378,7 +412,109 @@ export class MannequinManager {
         new THREE.Vector3().fromArray(poseData.pelvisOffset)
       );
     }
+    this.updateTwistBones(fig);
     fig.rootGroup.updateMatrixWorld(true);
+  }
+
+  /**
+   * Anti-candy-wrapper twist distribution + real-time Pose-Space Muscle Deformation.
+   */
+  updateTwistBones(fig) {
+    if (!fig || !fig.bones) return;
+    const extractTwistY = (boneName) => {
+      const b = fig.bones[boneName];
+      const rq = fig.restQuats[boneName];
+      if (!b || !rq) return 0;
+      const dq = rq.clone().invert().multiply(b.quaternion).normalize();
+      if (dq.w < 0) dq.set(-dq.x, -dq.y, -dq.z, -dq.w);
+      const tLen = Math.hypot(dq.y, dq.w);
+      if (tLen < 1e-6) return 0;
+      return 2 * Math.atan2(dq.y / tLen, dq.w / tLen);
+    };
+
+    const yAxis = new THREE.Vector3(0, 1, 0);
+    for (const s of ['l', 'r']) {
+      const uRoll = fig.bones[`upperarm_roll_${s}`];
+      const uRollRest = fig.restQuats[`upperarm_roll_${s}`];
+      if (uRoll && uRollRest) {
+        const phi = extractTwistY(`upperarm_${s}`);
+        uRoll.quaternion
+          .copy(uRollRest)
+          .multiply(new THREE.Quaternion().setFromAxisAngle(yAxis, -0.68 * phi))
+          .normalize();
+      }
+
+      const tRoll = fig.bones[`thigh_roll_${s}`];
+      const tRollRest = fig.restQuats[`thigh_roll_${s}`];
+      if (tRoll && tRollRest) {
+        const phi = extractTwistY(`thigh_${s}`);
+        tRoll.quaternion
+          .copy(tRollRest)
+          .multiply(new THREE.Quaternion().setFromAxisAngle(yAxis, -0.62 * phi))
+          .normalize();
+      }
+
+      const lTwist = fig.bones[`lowerarm_twist_${s}`];
+      const lTwistRest = fig.restQuats[`lowerarm_twist_${s}`];
+      if (lTwist && lTwistRest) {
+        let phi = extractTwistY(`lowerarm_twist_${s}`);
+        const minR = THREE.MathUtils.degToRad(-80);
+        const maxR = THREE.MathUtils.degToRad(85);
+        phi = Math.max(minR, Math.min(maxR, phi));
+        lTwist.quaternion
+          .copy(lTwistRest)
+          .multiply(new THREE.Quaternion().setFromAxisAngle(yAxis, phi))
+          .normalize();
+      }
+    }
+
+    this.updateDynamicMuscles(fig);
+  }
+
+  updateDynamicMuscles(fig) {
+    const mesh = fig && fig.skinnedMesh;
+    if (!mesh || !mesh.morphTargetDictionary || !mesh.morphTargetInfluences) return;
+    const dict = mesh.morphTargetDictionary;
+    const inf = mesh.morphTargetInfluences;
+    const k = typeof fig.muscleTension === 'number' ? fig.muscleTension : 1.0;
+
+    const getST = (boneName) => {
+      const b = fig.bones[boneName];
+      const rq = fig.restQuats[boneName];
+      if (!b || !rq) return { tx: 0, ty: 0, tz: 0 };
+      const dq = rq.clone().invert().multiply(b.quaternion).normalize();
+      return decomposeSwingTwistY(dq);
+    };
+
+    const setM = (name, val) => {
+      const idx = dict[name];
+      if (idx !== undefined) {
+        inf[idx] = Math.max(0, Math.min(1.35, val));
+      }
+    };
+
+    for (const s of ['l', 'r']) {
+      const elb = getST(`lowerarm_${s}`).tx;
+      const sup = getST(`lowerarm_twist_${s}`).ty;
+      const sh = getST(`upperarm_${s}`);
+      const armAbductUp = s === 'l' ? sh.tz : -sh.tz;
+      const armAdductIn = s === 'l' ? -sh.tz : sh.tz;
+      const knee = getST(`calf_${s}`).tx;
+      const hip = getST(`thigh_${s}`);
+      const foot = getST(`foot_${s}`).tx;
+
+      setM(`bicep_${s}`, Math.max(0, elb / 90) * (1 + 0.18 * Math.min(1, Math.abs(sup) / 70)) * k);
+      setM(`tricep_${s}`, (Math.max(0, (-elb - 8) / 30) + Math.max(0, (-sh.tx - 5) / 60)) * k);
+      setM(`deltoid_${s}`, (Math.max(0, (armAbductUp - 6) / 85) + Math.max(0, (sh.tx - 25) / 110)) * k);
+      setM(`pec_${s}`, (Math.max(0, (sh.tx - 15) / 75) + Math.max(0, armAdductIn / 45)) * k);
+      setM(`quad_knee_${s}`, (Math.max(0, knee / 100) + Math.max(0, (-hip.tx - 20) / 120)) * k);
+      setM(`glute_hip_${s}`, Math.max(0, (-hip.tx - 8) / 85) * k);
+      setM(`calf_${s}`, Math.max(0, (foot - 4) / 38) * k);
+    }
+
+    const spineX = getST('spine_01').tx + getST('spine_02').tx + getST('spine_03').tx;
+    setM('abs_crunch', Math.max(0, (spineX - 4) / 45) * k);
+    setM('back_arch', Math.max(0, (-spineX - 4) / 38) * k);
   }
 
   exportAllSnapshot() {

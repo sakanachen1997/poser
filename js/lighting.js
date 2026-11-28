@@ -4,13 +4,13 @@ export const LIGHTING_PRESETS = [
   {
     id: 'studio_blue',
     name: '经典蓝调影棚',
-    sub: '默认 · 清透蓝灰暗部',
-    azimuth: 52,
-    elevation: 40,
-    intensity: 1.95,
-    ambient: 0.85,
-    rim: 0.20,
-    color: '#fff9ee',
+    sub: '默认 · 雕塑侧逆立体光',
+    azimuth: 66,
+    elevation: 36,
+    intensity: 2.25,
+    ambient: 0.52,
+    rim: 0.28,
+    color: '#fffaf0',
     shadows: true,
   },
   {
@@ -70,21 +70,21 @@ export class StudioLighting {
     this.onChange = onChange;
 
     this.state = {
-      azimuth: 52,
-      elevation: 40,
-      intensity: 1.95,
-      ambient: 0.85,
-      rim: 0.20,
-      color: '#fff9ee',
+      azimuth: 66,
+      elevation: 36,
+      intensity: 2.25,
+      ambient: 0.52,
+      rim: 0.28,
+      color: '#fffaf0',
       shadows: true,
       gizmoVisible: true,
     };
 
-    // Cool sky fill + blue bounce ground gives classic drawing-app blue core shadows
-    this.hemiLight = new THREE.HemisphereLight(0xd9edff, 0x627fb5, this.state.ambient);
+    // Cool sky fill + blue bounce ground gives classic Magic Poser blue core shadows
+    this.hemiLight = new THREE.HemisphereLight(0xcce4ff, 0x5874a8, this.state.ambient);
     this.scene.add(this.hemiLight);
 
-    this.ambientLight = new THREE.AmbientLight(0x7fa4dc, 0.32);
+    this.ambientLight = new THREE.AmbientLight(0x7ea4de, 0.22);
     this.scene.add(this.ambientLight);
 
     this.keyLight = new THREE.DirectionalLight(this.state.color, this.state.intensity);
@@ -244,7 +244,7 @@ export class StudioLighting {
     this.keyLight.castShadow = this.state.shadows;
 
     this.hemiLight.intensity = this.state.ambient;
-    this.ambientLight.intensity = 0.18 + this.state.ambient * 0.18;
+    this.ambientLight.intensity = 0.14 + this.state.ambient * 0.14;
 
     const rimDir = new THREE.Vector3(-dir.x, Math.max(0.25, dir.y * 0.65), -dir.z).normalize();
     this.rimLight.position.copy(targetCenter).addScaledVector(rimDir, 4.0);

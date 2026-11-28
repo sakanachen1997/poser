@@ -1,4 +1,4 @@
-"""Compile realistic MakeHuman/MPFB2 CC0 Male and Female rigged GLB mannequins."""
+"""Compile high-detail 1-level subdivided MakeHuman/MPFB2 CC0 Male and Female 59-bone GLB mannequins."""
 import gzip
 import json
 import math
@@ -45,8 +45,12 @@ def v_norm(a):
     return (a[0] / l, a[1] / l, a[2] / l)
 
 
+def smoothstep(edge0, edge1, x):
+    t = max(0.0, min(1.0, (x - edge0) / max(1e-9, edge1 - edge0)))
+    return t * t * (3.0 - 2.0 * t)
+
+
 def mat4_mul(a, b):
-    """Row-major 4x4 matrix multiply."""
     out = [[0.0] * 4 for _ in range(4)]
     for i in range(4):
         for j in range(4):
@@ -55,7 +59,6 @@ def mat4_mul(a, b):
 
 
 def mat4_rigid_inv(m):
-    """Inverse of a rigid 4x4 transform [R t; 0 1]."""
     rt = [[m[j][i] for j in range(3)] for i in range(3)]
     t = [m[0][3], m[1][3], m[2][3]]
     inv_t = [-(rt[i][0] * t[0] + rt[i][1] * t[1] + rt[i][2] * t[2]) for i in range(3)]
@@ -77,7 +80,6 @@ def mat4_to_col_major(m):
 
 
 def mat3_to_quat(m):
-    """Convert 3x3 rotation matrix (embedded in 4x4 row-major) to [x, y, z, w]."""
     m00, m01, m02 = m[0][0], m[0][1], m[0][2]
     m10, m11, m12 = m[1][0], m[1][1], m[1][2]
     m20, m21, m22 = m[2][0], m[2][1], m[2][2]
@@ -156,48 +158,6 @@ def load_target_gz(path: Path):
     return deltas
 
 
-def build_uv_sphere(center, radius, bone_idx, rings=14, sectors=18):
-    """Create a smooth sculptural eyeball sphere bound 100% to head bone."""
-    positions = []
-    normals = []
-    uvs = []
-    colors = []
-    joints = []
-    weights = []
-    indices = []
-    cx, cy, cz = center
-    for r in range(rings + 1):
-        v = r / rings
-        phi = math.pi * v
-        sin_phi = math.sin(phi)
-        cos_phi = math.cos(phi)
-        for s in range(sectors + 1):
-            u = s / sectors
-            theta = 2.0 * math.pi * u
-            nx = sin_phi * math.cos(theta)
-            ny = cos_phi
-            nz = sin_phi * math.sin(theta)
-            positions.append([cx + nx * radius, cy + ny * radius, cz + nz * radius])
-            normals.append([nx, ny, nz])
-            uvs.append([u, v])
-            colors.append([0.94, 0.95, 0.98])
-            joints.append([bone_idx, 0, 0, 0])
-            weights.append([1.0, 0.0, 0.0, 0.0])
-
-    stride = sectors + 1
-    for r in range(rings):
-        for s in range(sectors):
-            a = r * stride + s
-            b = a + stride
-            c = a + 1
-            d = b + 1
-            if r != 0:
-                indices.extend([a, b, c])
-            if r != rings - 1:
-                indices.extend([c, b, d])
-    return positions, normals, uvs, colors, joints, weights, indices
-
-
 def resolve_bone_point(spec, verts, groups_verts):
     strat = spec.get("strategy", "CUBE")
     if strat == "CUBE":
@@ -224,61 +184,430 @@ def resolve_bone_point(spec, verts, groups_verts):
     elif strat == "VERTEX":
         vid = spec["vertex_index"]
         return tuple(verts[vid])
-
-    # Fallback: convert Blender default_position [x, y, z] -> OBJ meters [x, z, -y]
     dp = spec.get("default_position", [0.0, 0.0, 0.0])
     return (dp[0], dp[2], -dp[1])
 
 
-def basis_from_bone_dir(head, tail, is_root=False):
-    if is_root:
-        return (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
-    y_axis = v_norm(v_sub(tail, head))
-    ref_fwd = (0.0, 0.0, 1.0)
-    if abs(v_dot(y_axis, ref_fwd)) > 0.92:
-        ref_up = (0.0, 1.0, 0.0)
-        x_axis = v_norm(v_cross(ref_up, y_axis))
-    else:
-        x_axis = v_norm(v_cross(y_axis, ref_fwd))
-    z_axis = v_norm(v_cross(x_axis, y_axis))
-    return x_axis, y_axis, z_axis
+def merge_weight_dicts(dicts_and_weights):
+    merged = {}
+    for wdict, factor in dicts_and_weights:
+        for bname, w in wdict.items():
+            merged[bname] = merged.get(bname, 0.0) + w * factor
+    total = sum(merged.values())
+    if total > 1e-9:
+        for bname in list(merged.keys()):
+            merged[bname] /= total
+    return merged
 
 
-def classify_quad_garment(center, body_min_y, body_height, gender, is_arm_quad=False):
-    """Classify quad into 'skin', 'fabric', or 'trim' for athletic shorts/top."""
-    x, y, z = center
-    rel_y = (y - body_min_y) / body_height
-    ax = abs(x)
-    if gender == "male":
-        # Boxer-briefs matching reference image: waist at ~49.2% height, legs down to ~39.8%
-        if ax < 0.215:
-            if 0.402 <= rel_y <= 0.494:
-                if rel_y >= 0.483 or rel_y <= 0.410:
-                    return "trim"
-                return "fabric"
-        return "skin"
-    else:
-        # Female: sleek studio sports shorts + athletic sports bra top
-        if ax < 0.215:
-            if 0.408 <= rel_y <= 0.496:
-                if rel_y >= 0.485 or rel_y <= 0.416:
-                    return "trim"
-                return "fabric"
-        # Sports bra band across upper ribcage/bust (never on arm bones)
-        if not is_arm_quad and ax < 0.175 and 0.658 <= rel_y <= 0.742:
-            if rel_y <= 0.667:
-                return "trim"
-            return "fabric"
-        return "skin"
+def subdivide_catmull_clark(verts, uvs, quad_faces, vert_weight_dicts, is_eye_flags):
+    """1-level Catmull-Clark subdivision on quad mesh preserving UV seams and bone weights."""
+    used_verts = set()
+    for q in quad_faces:
+        for vi, _ in q:
+            used_verts.add(vi)
+
+    # Map original vertex -> new dense index
+    old_to_new = {}
+    new_verts = []
+    new_wdicts = []
+    new_is_eye = []
+    for vi in sorted(used_verts):
+        old_to_new[vi] = len(new_verts)
+        new_verts.append(list(verts[vi]))
+        new_wdicts.append(dict(vert_weight_dicts[vi]))
+        new_is_eye.append(is_eye_flags[vi])
+
+    # Re-index quads onto dense vertex indices
+    dense_quads = []
+    for q in quad_faces:
+        dense_quads.append([(old_to_new[vi], ti) for vi, ti in q])
+
+    num_orig = len(new_verts)
+    edge_faces = {}
+    vert_edges = [set() for _ in range(num_orig)]
+    vert_faces = [[] for _ in range(num_orig)]
+
+    for fi, q in enumerate(dense_quads):
+        v_ids = [q[k][0] for k in range(4)]
+        for k in range(4):
+            a = v_ids[k]
+            b = v_ids[(k + 1) % 4]
+            ek = (a, b) if a < b else (b, a)
+            edge_faces.setdefault(ek, []).append(fi)
+            vert_edges[a].add(ek)
+            vert_edges[b].add(ek)
+            vert_faces[a].append(fi)
+
+    # 1. Face points
+    face_pt_idx = []
+    face_pts = []
+    for q in dense_quads:
+        pts = [new_verts[q[k][0]] for k in range(4)]
+        fp = [sum(p[c] for p in pts) * 0.25 for c in range(3)]
+        fw = merge_weight_dicts([(new_wdicts[q[k][0]], 0.25) for k in range(4)])
+        fe = any(new_is_eye[q[k][0]] for k in range(4))
+        idx = len(new_verts)
+        new_verts.append(fp)
+        new_wdicts.append(fw)
+        new_is_eye.append(fe)
+        face_pt_idx.append(idx)
+        face_pts.append(fp)
+
+    # 2. Edge points
+    edge_pt_idx = {}
+    edge_midpoints = {}
+    for ek, adj_faces in edge_faces.items():
+        a, b = ek
+        va, vb = new_verts[a], new_verts[b]
+        mid = [(va[c] + vb[c]) * 0.5 for c in range(3)]
+        edge_midpoints[ek] = mid
+        if len(adj_faces) == 2:
+            f0, f1 = face_pts[adj_faces[0]], face_pts[adj_faces[1]]
+            ep = [(va[c] + vb[c] + f0[c] + f1[c]) * 0.25 for c in range(3)]
+        else:
+            ep = mid
+        ew = merge_weight_dicts([(new_wdicts[a], 0.5), (new_wdicts[b], 0.5)])
+        ee = new_is_eye[a] or new_is_eye[b]
+        idx = len(new_verts)
+        new_verts.append(ep)
+        new_wdicts.append(ew)
+        new_is_eye.append(ee)
+        edge_pt_idx[ek] = idx
+
+    # 3. Smoothed original vertex positions
+    orig_smoothed = [None] * num_orig
+    for vi in range(num_orig):
+        v = new_verts[vi]
+        boundary_edges = [ek for ek in vert_edges[vi] if len(edge_faces[ek]) == 1]
+        if boundary_edges:
+            if len(boundary_edges) == 2:
+                other_pts = [
+                    new_verts[ek[1] if ek[0] == vi else ek[0]]
+                    for ek in boundary_edges
+                ]
+                orig_smoothed[vi] = [
+                    0.75 * v[c] + 0.125 * (other_pts[0][c] + other_pts[1][c])
+                    for c in range(3)
+                ]
+            else:
+                orig_smoothed[vi] = list(v)
+        else:
+            adj_f = vert_faces[vi]
+            adj_e = vert_edges[vi]
+            n = len(adj_f)
+            if n < 3 or len(adj_e) != n:
+                orig_smoothed[vi] = list(v)
+            else:
+                F = [sum(face_pts[fi][c] for fi in adj_f) / n for c in range(3)]
+                R = [sum(edge_midpoints[ek][c] for ek in adj_e) / n for c in range(3)]
+                orig_smoothed[vi] = [
+                    (F[c] + 2.0 * R[c] + (n - 3.0) * v[c]) / n for c in range(3)
+                ]
+
+    for vi in range(num_orig):
+        new_verts[vi] = orig_smoothed[vi]
+
+    # 4. Build UV cache & 4 subdivided quads per original quad
+    new_uvs = list(uvs)
+    uv_cache = {}
+
+    def get_uv_mid(t1, t2):
+        key = (t1, t2) if t1 <= t2 else (t2, t1)
+        idx = uv_cache.get(key)
+        if idx is not None:
+            return idx
+        u1 = new_uvs[t1] if t1 < len(new_uvs) else [0.0, 0.0]
+        u2 = new_uvs[t2] if t2 < len(new_uvs) else [0.0, 0.0]
+        idx = len(new_uvs)
+        new_uvs.append([(u1[0] + u2[0]) * 0.5, (u1[1] + u2[1]) * 0.5])
+        uv_cache[key] = idx
+        return idx
+
+    sub_quads = []
+    for fi, q in enumerate(dense_quads):
+        v0, t0 = q[0]
+        v1, t1 = q[1]
+        v2, t2 = q[2]
+        v3, t3 = q[3]
+        f_v = face_pt_idx[fi]
+
+        u0 = new_uvs[t0] if t0 < len(new_uvs) else [0.0, 0.0]
+        u1 = new_uvs[t1] if t1 < len(new_uvs) else [0.0, 0.0]
+        u2 = new_uvs[t2] if t2 < len(new_uvs) else [0.0, 0.0]
+        u3 = new_uvs[t3] if t3 < len(new_uvs) else [0.0, 0.0]
+        f_t = len(new_uvs)
+        new_uvs.append([(u0[0] + u1[0] + u2[0] + u3[0]) * 0.25, (u0[1] + u1[1] + u2[1] + u3[1]) * 0.25])
+
+        e01_v = edge_pt_idx[(v0, v1) if v0 < v1 else (v1, v0)]
+        e12_v = edge_pt_idx[(v1, v2) if v1 < v2 else (v2, v1)]
+        e23_v = edge_pt_idx[(v2, v3) if v2 < v3 else (v3, v2)]
+        e30_v = edge_pt_idx[(v3, v0) if v3 < v0 else (v0, v3)]
+
+        e01_t = get_uv_mid(t0, t1)
+        e12_t = get_uv_mid(t1, t2)
+        e23_t = get_uv_mid(t2, t3)
+        e30_t = get_uv_mid(t3, t0)
+
+        sub_quads.append([(v0, t0), (e01_v, e01_t), (f_v, f_t), (e30_v, e30_t)])
+        sub_quads.append([(e01_v, e01_t), (v1, t1), (e12_v, e12_t), (f_v, f_t)])
+        sub_quads.append([(f_v, f_t), (e12_v, e12_t), (v2, t2), (e23_v, e23_t)])
+        sub_quads.append([(e30_v, e30_t), (f_v, f_t), (e23_v, e23_t), (v3, t3)])
+
+    return new_verts, new_uvs, sub_quads, new_wdicts, new_is_eye
 
 
-def build_character_glb(gender: str, morph_blend: list[tuple[str, float]], out_path: Path):
+def compute_smooth_normals(verts, quads):
+    accum = [[0.0, 0.0, 0.0] for _ in range(len(verts))]
+    for q in quads:
+        for tri in ((0, 1, 2), (0, 2, 3)):
+            ia, ib, ic = q[tri[0]][0], q[tri[1]][0], q[tri[2]][0]
+            a, b, c = verts[ia], verts[ib], verts[ic]
+            fn = v_cross(v_sub(b, a), v_sub(c, a))
+            for idx in (ia, ib, ic):
+                accum[idx][0] += fn[0]
+                accum[idx][1] += fn[1]
+                accum[idx][2] += fn[2]
+    return [v_norm(n) for n in accum]
+
+
+def apply_anatomical_sculpt_and_ao(verts, quads, normals, is_eye, height, gender):
+    """Apply subtle Gaussian anatomical muscle landmarks (male 1.0x, female 0.22x) + Laplacian cavity AO."""
+    tone_amp = 1.0 if gender == "male" else 0.22
+    abs_amp = 1.0 if gender == "male" else 0.12
+
+    def gauss(x, mu, sig):
+        d = (x - mu) / sig
+        return math.exp(-0.5 * d * d)
+
+    for i, p in enumerate(verts):
+        if is_eye[i]:
+            continue
+        x, y, z = p
+        ax = abs(x)
+        ry = y / height
+        nx, ny, nz = normals[i]
+        disp = 0.0
+
+        # Front torso mask (excludes arms/back)
+        if z > 0.02 and ax < 0.165:
+            # 1. Clavicle ridge
+            clav_x = smoothstep(0.015, 0.04, ax) * (1.0 - smoothstep(0.11, 0.15, ax))
+            clav_y_target = 0.818 - 0.012 * (ax / 0.13)
+            disp += 0.0016 * (0.6 + 0.4 * tone_amp) * clav_x * gauss(ry, clav_y_target, 0.009) * smoothstep(0.02, 0.06, z)
+
+            # 2. Linea alba midline groove
+            front_z = smoothstep(0.055, 0.095, z)
+            if ry > 0.54 and ry < 0.75:
+                disp -= 0.0020 * abs_amp * gauss(ax, 0.0, 0.010) * smoothstep(0.54, 0.57, ry) * (1.0 - smoothstep(0.71, 0.75, ry)) * front_z
+
+            # 3. Male 6-pack rectus abdominis + 3 tendinous intersections + linea semilunaris
+            if gender == "male" and 0.55 <= ry <= 0.73:
+                rect_x = smoothstep(0.008, 0.020, ax) * (1.0 - smoothstep(0.048, 0.064, ax))
+                rect_y = smoothstep(0.555, 0.580, ry) * (1.0 - smoothstep(0.705, 0.728, ry))
+                intersections = (
+                    gauss(ry, 0.602, 0.0065)
+                    + gauss(ry, 0.646, 0.0065)
+                    + gauss(ry, 0.688, 0.0065)
+                )
+                disp += 0.0024 * rect_x * rect_y * (1.0 - 0.92 * intersections) * front_z
+                # Linea semilunaris
+                disp -= 0.0014 * gauss(ax, 0.065, 0.010) * rect_y * front_z
+
+                # 4. Male lower pectoral crease & sternal cleft
+                pec_x = smoothstep(0.012, 0.032, ax) * (1.0 - smoothstep(0.115, 0.150, ax))
+                disp += 0.0022 * pec_x * gauss(ry, 0.756, 0.018) * front_z
+                disp -= 0.0016 * pec_x * gauss(ry, 0.728, 0.007) * front_z
+                disp -= 0.0015 * gauss(ax, 0.0, 0.011) * gauss(ry, 0.758, 0.025) * front_z
+
+                # 5. Iliac furrow (Adonis V-line)
+                iliac_y = 0.568 - 0.35 * max(0.0, 0.115 - ax)
+                disp -= 0.0013 * smoothstep(0.045, 0.075, ax) * (1.0 - smoothstep(0.115, 0.145, ax)) * gauss(ry, iliac_y, 0.008) * smoothstep(0.02, 0.06, z)
+
+        # 6. Quadriceps vastus medialis & patella definition
+        if z > 0.01 and 0.25 <= ry <= 0.41 and ax < 0.20:
+            disp += 0.0012 * tone_amp * gauss(ry, 0.335, 0.026) * smoothstep(0.02, 0.06, z)
+            disp += 0.0011 * (0.5 + 0.5 * tone_amp) * gauss(ry, 0.285, 0.011) * smoothstep(0.04, 0.08, z)
+
+        if abs(disp) > 1e-6:
+            p[0] += nx * disp
+            p[1] += ny * disp
+            p[2] += nz * disp
+
+    # Recompute final smooth normals after sculpt
+    final_normals = compute_smooth_normals(verts, quads)
+
+    # Compute 1-ring Laplacian cavity AO for cool-blue recessed muscle/facial crevices
+    neighbors = [set() for _ in range(len(verts))]
+    for q in quads:
+        for k in range(4):
+            a = q[k][0]
+            b = q[(k + 1) % 4][0]
+            neighbors[a].add(b)
+            neighbors[b].add(a)
+
+    ao_vals = [1.0] * len(verts)
+    for i, nbrs in enumerate(neighbors):
+        if is_eye[i] or not nbrs:
+            continue
+        p = verts[i]
+        n = final_normals[i]
+        mx = sum(verts[j][0] for j in nbrs) / len(nbrs) - p[0]
+        my = sum(verts[j][1] for j in nbrs) / len(nbrs) - p[1]
+        mz = sum(verts[j][2] for j in nbrs) / len(nbrs) - p[2]
+        concavity = max(0.0, mx * n[0] + my * n[1] + mz * n[2])
+        ao_vals[i] = max(0.64, min(1.0, 1.0 - concavity * 26.0))
+
+    return final_normals, ao_vals
+
+
+def build_biomechanical_axes(ordered_base_bones, bone_heads, bone_tails):
+    """Construct clean anatomical world rest frames for all 53 base bones."""
+    world_mats = {}
+    sagittal = {
+        "pelvis", "spine_01", "spine_02", "spine_03", "neck_01", "head",
+        "thigh_l", "thigh_r", "calf_l", "calf_r", "foot_l", "foot_r", "ball_l", "ball_r",
+    }
+    arm_root = {"clavicle_l", "clavicle_r", "upperarm_l", "upperarm_r"}
+
+    # Precompute palm inward normals for left & right hands
+    palm_normals = {}
+    for s in ("l", "r"):
+        h_hand = bone_heads[f"hand_{s}"]
+        t_hand = bone_tails[f"hand_{s}"]
+        d_hand = v_norm(v_sub(t_hand, h_hand))
+        k_vec = v_norm(v_sub(bone_heads[f"index_01_{s}"], bone_heads[f"pinky_01_{s}"]))
+        # Cross k_vec x d_hand for left, d_hand x k_vec for right, then ensure it faces inward toward torso/down
+        n = v_norm(v_cross(k_vec, d_hand) if s == "l" else v_cross(d_hand, k_vec))
+        # In A-pose, palm faces inward (-X for left, +X for right) and slightly down (-Y)
+        expected_x = -1.0 if s == "l" else 1.0
+        if n[0] * expected_x + n[1] * (-0.5) < 0.0:
+            n = v_scale(n, -1.0)
+        palm_normals[s] = n
+
+    for b in ordered_base_bones:
+        h = bone_heads[b]
+        t = bone_tails[b]
+        if b == "Root":
+            x_ax, y_ax, z_ax = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
+            h = (0.0, 0.0, 0.0)
+        elif b in sagittal:
+            y_ax = v_norm(v_sub(t, h))
+            z_ax = v_norm(v_cross((1.0, 0.0, 0.0), y_ax))
+            x_ax = v_norm(v_cross(y_ax, z_ax))
+        elif b in arm_root:
+            y_ax = v_norm(v_sub(t, h))
+            x_ax = v_norm(v_cross(y_ax, (0.0, 0.0, 1.0)))
+            z_ax = v_norm(v_cross(x_ax, y_ax))
+        elif b in ("lowerarm_l", "lowerarm_r"):
+            s = b[-1]
+            u = v_norm(v_sub(bone_tails[f"upperarm_{s}"], bone_heads[f"upperarm_{s}"]))
+            y_ax = v_norm(v_sub(t, h))
+            # Exact anatomical elbow hinge: +X folds forearm onto bicep on both L and R
+            x_ax = v_norm(v_cross(u, y_ax))
+            z_ax = v_norm(v_cross(x_ax, y_ax))
+        else:
+            # Hand & fingers: +X curls directly into the palm on both L and R
+            s = b[-1]
+            y_ax = v_norm(v_sub(t, h))
+            n_palm = palm_normals[s]
+            if b.startswith("thumb_"):
+                k_in = v_norm(v_sub(bone_heads[f"pinky_01_{s}"], bone_heads[f"index_01_{s}"]))
+                n_palm = v_norm(v_add(v_scale(n_palm, 0.72), v_scale(k_in, 0.69)))
+            z_proj = v_sub(n_palm, v_scale(y_ax, v_dot(n_palm, y_ax)))
+            if v_len(z_proj) < 1e-4:
+                z_proj = (0.0, -1.0, 0.0)
+            z_ax = v_norm(z_proj)
+            x_ax = v_norm(v_cross(y_ax, z_ax))
+
+        world_mats[b] = [
+            [x_ax[0], y_ax[0], z_ax[0], h[0]],
+            [x_ax[1], y_ax[1], z_ax[1], h[1]],
+            [x_ax[2], y_ax[2], z_ax[2], h[2]],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+
+    # Measure rest elbow bend angle (deg)
+    rest_elbow_deg = {}
+    for s in ("l", "r"):
+        u = v_norm(v_sub(bone_tails[f"upperarm_{s}"], bone_heads[f"upperarm_{s}"]))
+        v = v_norm(v_sub(bone_tails[f"lowerarm_{s}"], bone_heads[f"lowerarm_{s}"]))
+        rest_elbow_deg[s] = round(math.degrees(math.acos(max(-1.0, min(1.0, v_dot(u, v))))), 2)
+
+    return world_mats, rest_elbow_deg
+
+
+def add_twist_roll_bones_and_weights(
+    ordered_base_bones, parents_map, world_mats, bone_heads, bone_tails, verts, vert_wdicts
+):
+    """Expand 53 base bones to 59 bones by inserting upperarm_roll, lowerarm_twist, thigh_roll."""
+    ordered_bones = []
+    new_parents = dict(parents_map)
+    new_world_mats = dict(world_mats)
+
+    for b in ordered_base_bones:
+        ordered_bones.append(b)
+        if b in ("upperarm_l", "upperarm_r"):
+            s = b[-1]
+            rb = f"upperarm_roll_{s}"
+            ordered_bones.append(rb)
+            new_parents[rb] = b
+            new_world_mats[rb] = [list(row) for row in world_mats[b]]
+        elif b in ("lowerarm_l", "lowerarm_r"):
+            s = b[-1]
+            tb = f"lowerarm_twist_{s}"
+            ordered_bones.append(tb)
+            new_parents[tb] = b
+            h = bone_heads[b]
+            t = bone_tails[b]
+            mid = [(h[c] + t[c]) * 0.5 for c in range(3)]
+            m = [list(row) for row in world_mats[b]]
+            m[0][3], m[1][3], m[2][3] = mid[0], mid[1], mid[2]
+            new_world_mats[tb] = m
+            new_parents[f"hand_{s}"] = tb
+        elif b in ("thigh_l", "thigh_r"):
+            s = b[-1]
+            rb = f"thigh_roll_{s}"
+            ordered_bones.append(rb)
+            new_parents[rb] = b
+            new_world_mats[rb] = [list(row) for row in world_mats[b]]
+
+    # Distribute skin weights smoothly along upperarm, lowerarm, and thigh
+    seg_specs = []
+    for s in ("l", "r"):
+        seg_specs.append((f"upperarm_{s}", f"upperarm_roll_{s}", bone_heads[f"upperarm_{s}"], bone_tails[f"upperarm_{s}"], 0.05, 0.75, True))
+        seg_specs.append((f"lowerarm_{s}", f"lowerarm_twist_{s}", bone_heads[f"lowerarm_{s}"], bone_tails[f"lowerarm_{s}"], 0.15, 0.90, False))
+        seg_specs.append((f"thigh_{s}", f"thigh_roll_{s}", bone_heads[f"thigh_{s}"], bone_tails[f"thigh_{s}"], 0.05, 0.65, True))
+
+    for vid, wdict in enumerate(vert_wdicts):
+        p = verts[vid]
+        for base_b, aux_b, h, t, e0, e1, prox_to_aux in seg_specs:
+            w = wdict.get(base_b, 0.0)
+            if w <= 1e-6:
+                continue
+            seg = v_sub(t, h)
+            seg_len2 = max(1e-8, v_dot(seg, seg))
+            proj = max(0.0, min(1.0, v_dot(v_sub(p, h), seg) / seg_len2))
+            s_val = smoothstep(e0, e1, proj)
+            if prox_to_aux:
+                w_base = w * s_val
+                w_aux = w * (1.0 - s_val)
+            else:
+                w_base = w * (1.0 - s_val)
+                w_aux = w * s_val
+            wdict[base_b] = w_base
+            wdict[aux_b] = w_aux
+
+    return ordered_bones, new_parents, new_world_mats
+
+
+def build_character_glb(gender: str, morph_blend: list[tuple[str, float]], out_path: Path, post_scale: float = 1.0):
     base_verts, base_uvs, groups_faces, groups_verts = load_base_obj(CACHE_DIR / "base.obj")
     rig_data = json.loads((CACHE_DIR / "rig.game_engine.json").read_text(encoding="utf-8"))
     weights_json = json.loads((CACHE_DIR / "weights.game_engine.json").read_text(encoding="utf-8"))
     weight_map = weights_json["weights"]
 
-    # Apply morph targets to all vertices (body + joint cubes + eye helpers)
+    # Apply morph targets to all vertices (body + joint cubes + eyes)
     verts = [list(v) for v in base_verts]
     for fname, weight in morph_blend:
         if abs(weight) < 1e-6:
@@ -291,10 +620,11 @@ def build_character_glb(gender: str, morph_blend: list[tuple[str, float]], out_p
                 verts[idx][2] += dz * weight
 
     # Scale decimeters -> meters
+    scale = 0.1 * post_scale
     for v in verts:
-        v[0] *= 0.1
-        v[1] *= 0.1
-        v[2] *= 0.1
+        v[0] *= scale
+        v[1] *= scale
+        v[2] *= scale
 
     body_v_indices = sorted(groups_verts["body"])
     min_y = min(verts[i][1] for i in body_v_indices)
@@ -304,10 +634,9 @@ def build_character_glb(gender: str, morph_blend: list[tuple[str, float]], out_p
     # Ground alignment: soles flush at y = 0.0
     for v in verts:
         v[1] -= min_y
-    min_y_after = 0.0
 
-    # Topological ordering of 53 bones (parent before child)
-    ordered_bones = []
+    # Topological order of 53 base bones
+    ordered_base = []
     visited = set()
 
     def visit_bone(bname):
@@ -317,58 +646,92 @@ def build_character_glb(gender: str, morph_blend: list[tuple[str, float]], out_p
         if parent:
             visit_bone(parent)
         visited.add(bname)
-        ordered_bones.append(bname)
+        ordered_base.append(bname)
 
     for b in sorted(rig_data.keys()):
         visit_bone(b)
+
+    bone_heads = {}
+    bone_tails = {}
+    parents_map = {}
+    for b in ordered_base:
+        info = rig_data[b]
+        bone_heads[b] = resolve_bone_point(info["head"], verts, groups_verts)
+        bone_tails[b] = resolve_bone_point(info["tail"], verts, groups_verts)
+        parents_map[b] = info["parent"]
+    bone_heads["Root"] = (0.0, 0.0, 0.0)
+
+    base_world_mats, rest_elbow_deg = build_biomechanical_axes(ordered_base, bone_heads, bone_tails)
+
+    # Collect per-base-vertex weight dicts
+    base_wdicts = [{} for _ in range(len(verts))]
+    for bname, pairs in weight_map.items():
+        if bname not in base_world_mats:
+            continue
+        for vid, wval in pairs:
+            if vid < len(base_wdicts) and wval > 1e-6:
+                base_wdicts[vid][bname] = base_wdicts[vid].get(bname, 0.0) + float(wval)
+
+    # Mark and weight MakeHuman's real morphed eyeballs 100% to 'head'
+    is_eye_orig = [False] * len(verts)
+    for eye_group in ("helper-l-eye", "helper-r-eye"):
+        for vid in groups_verts.get(eye_group, ()):
+            is_eye_orig[vid] = True
+            base_wdicts[vid] = {"head": 1.0}
+
+    # Combine body + real eyeballs before 1-level Catmull-Clark subdivision
+    combined_quads = (
+        list(groups_faces["body"])
+        + list(groups_faces.get("helper-l-eye", []))
+        + list(groups_faces.get("helper-r-eye", []))
+    )
+
+    sub_verts, sub_uvs, sub_quads, sub_wdicts, sub_is_eye = subdivide_catmull_clark(
+        verts, base_uvs, combined_quads, base_wdicts, is_eye_orig
+    )
+
+    # Sculpt subtle anatomical landmarks + compute cavity AO
+    prelim_normals = compute_smooth_normals(sub_verts, sub_quads)
+    sub_normals, ao_vals = apply_anatomical_sculpt_and_ao(
+        sub_verts, sub_quads, prelim_normals, sub_is_eye, height, gender
+    )
+
+    # Expand 53 -> 59 bones (add upperarm_roll, lowerarm_twist, thigh_roll) & split weights
+    ordered_bones, parents_map, world_mats = add_twist_roll_bones_and_weights(
+        ordered_base, parents_map, base_world_mats, bone_heads, bone_tails, sub_verts, sub_wdicts
+    )
     bone_to_idx = {b: i for i, b in enumerate(ordered_bones)}
 
-    # Compute world rest matrices and local node transforms
-    world_mats = {}
-    bone_world_positions = {}
     children_map = {b: [] for b in ordered_bones}
     for b in ordered_bones:
-        p = rig_data[b]["parent"]
+        p = parents_map[b]
         if p:
             children_map[p].append(b)
 
-    for b in ordered_bones:
-        info = rig_data[b]
-        h = resolve_bone_point(info["head"], verts, groups_verts)
-        t = resolve_bone_point(info["tail"], verts, groups_verts)
-        if b == "Root":
-            h = (0.0, 0.0, 0.0)
-        x_ax, y_ax, z_ax = basis_from_bone_dir(h, t, is_root=(b == "Root"))
-        m = [
-            [x_ax[0], y_ax[0], z_ax[0], h[0]],
-            [x_ax[1], y_ax[1], z_ax[1], h[1]],
-            [x_ax[2], y_ax[2], z_ax[2], h[2]],
-            [0.0, 0.0, 0.0, 1.0],
-        ]
-        world_mats[b] = m
-        bone_world_positions[b] = list(h)
-
     inv_bind_matrices = [mat4_to_col_major(mat4_rigid_inv(world_mats[b])) for b in ordered_bones]
 
-    # Build per-base-vertex top-4 skinning influences
-    per_vert_influences = [[] for _ in range(len(verts))]
-    for bname, pairs in weight_map.items():
-        if bname not in bone_to_idx:
-            continue
-        bidx = bone_to_idx[bname]
-        for vid, wval in pairs:
-            if vid < len(per_vert_influences) and wval > 1e-6:
-                per_vert_influences[vid].append((bidx, float(wval)))
-
+    # Top-4 bone influences per subdivided vertex
+    arm_bones = {
+        "clavicle_l", "clavicle_r",
+        "upperarm_l", "upperarm_r", "upperarm_roll_l", "upperarm_roll_r",
+        "lowerarm_l", "lowerarm_r", "lowerarm_twist_l", "lowerarm_twist_r",
+        "hand_l", "hand_r",
+    }
     vert_joints = []
     vert_weights = []
-    for vid in range(len(verts)):
-        inf = sorted(per_vert_influences[vid], key=lambda item: item[1], reverse=True)[:4]
+    vert_is_arm = []
+    pidx_fallback = bone_to_idx.get("pelvis", 0)
+
+    for vid, wdict in enumerate(sub_wdicts):
+        inf = sorted(
+            ((bone_to_idx[b], w) for b, w in wdict.items() if b in bone_to_idx and w > 1e-6),
+            key=lambda item: item[1],
+            reverse=True,
+        )[:4]
         if not inf:
-            # Fallback to pelvis
-            pidx = bone_to_idx.get("pelvis", 0)
-            vert_joints.append([pidx, 0, 0, 0])
+            vert_joints.append([pidx_fallback, 0, 0, 0])
             vert_weights.append([1.0, 0.0, 0.0, 0.0])
+            vert_is_arm.append(0.0)
         else:
             total = sum(w for _, w in inf)
             j = [0, 0, 0, 0]
@@ -378,35 +741,10 @@ def build_character_glb(gender: str, morph_blend: list[tuple[str, float]], out_p
                 w[k] = wi / total if total > 1e-9 else (1.0 if k == 0 else 0.0)
             vert_joints.append(j)
             vert_weights.append(w)
+            top_name = ordered_bones[j[0]]
+            vert_is_arm.append(1.0 if top_name in arm_bones else 0.0)
 
-    # Compute smooth vertex normals on the morphed body mesh BEFORE splitting garment seams
-    body_faces = groups_faces["body"]
-    accum_normals = [[0.0, 0.0, 0.0] for _ in range(len(verts))]
-    for quad in body_faces:
-        v0, v1, v2, v3 = (verts[quad[k][0]] for k in range(4))
-        for tri in ((0, 1, 2), (0, 2, 3)):
-            ia, ib, ic = quad[tri[0]][0], quad[tri[1]][0], quad[tri[2]][0]
-            a, b, c = verts[ia], verts[ib], verts[ic]
-            fn = v_cross(v_sub(b, a), v_sub(c, a))
-            for idx in (ia, ib, ic):
-                accum_normals[idx][0] += fn[0]
-                accum_normals[idx][1] += fn[1]
-                accum_normals[idx][2] += fn[2]
-
-    smooth_normals = [v_norm(n) for n in accum_normals]
-
-    # Encode clean garment/limb mask in COLOR_0: R=0.0 on arm/hand bones, R=1.0 elsewhere (G=B=1.0)
-    arm_bone_indices = {
-        bone_to_idx[b]
-        for b in (
-            "clavicle_l", "clavicle_r",
-            "upperarm_l", "upperarm_r",
-            "lowerarm_l", "lowerarm_r",
-            "hand_l", "hand_r",
-        )
-        if b in bone_to_idx
-    }
-
+    # Deduplicate (vi, ti) vertices for glTF attributes; COLOR_0 = [torsoMask, cavityAO, 1.0]
     out_pos = []
     out_norm = []
     out_uv = []
@@ -423,43 +761,19 @@ def build_character_glb(gender: str, morph_blend: list[tuple[str, float]], out_p
             return existing
         idx = len(out_pos)
         vert_cache[key] = idx
-        out_pos.append(list(verts[vi]))
-        out_norm.append(list(smooth_normals[vi]))
-        out_uv.append(list(base_uvs[ti]) if ti < len(base_uvs) else [0.0, 0.0])
-        is_arm = 1.0 if vert_joints[vi][0] in arm_bone_indices else 0.0
-        out_col.append([1.0 - is_arm, 1.0, 1.0])
+        out_pos.append(list(sub_verts[vi]))
+        out_norm.append(list(sub_normals[vi]))
+        out_uv.append(list(sub_uvs[ti]) if ti < len(sub_uvs) else [0.0, 0.0])
+        out_col.append([1.0 - vert_is_arm[vi], ao_vals[vi], 1.0])
         out_joints.append(list(vert_joints[vi]))
         out_weights.append(list(vert_weights[vi]))
         return idx
 
-    for quad in body_faces:
-        q_idx = [get_vertex(quad[k][0], quad[k][1]) for k in range(4)]
+    for q in sub_quads:
+        q_idx = [get_vertex(q[k][0], q[k][1]) for k in range(4)]
         out_indices.extend([q_idx[0], q_idx[1], q_idx[2], q_idx[0], q_idx[2], q_idx[3]])
 
-    # Add solid sculpted eyeballs from helper-l-eye and helper-r-eye bounds
-    head_bone_idx = bone_to_idx["head"]
-    for eye_group in ("helper-l-eye", "helper-r-eye"):
-        ev = groups_verts.get(eye_group)
-        if ev:
-            pts = [verts[i] for i in ev]
-            ecx = (min(p[0] for p in pts) + max(p[0] for p in pts)) * 0.5
-            ecy = (min(p[1] for p in pts) + max(p[1] for p in pts)) * 0.5
-            ecz = (min(p[2] for p in pts) + max(p[2] for p in pts)) * 0.5
-            rx = (max(p[0] for p in pts) - min(p[0] for p in pts)) * 0.5
-            ry = (max(p[1] for p in pts) - min(p[1] for p in pts)) * 0.5
-            rz = (max(p[2] for p in pts) - min(p[2] for p in pts)) * 0.5
-            rad = max(rx, ry, rz) * 0.96
-            ep, en, eu, ec, ej, ew, ei = build_uv_sphere((ecx, ecy, ecz), rad, head_bone_idx)
-            base_offset = len(out_pos)
-            out_pos.extend(ep)
-            out_norm.extend(en)
-            out_uv.extend(eu)
-            out_col.extend(ec)
-            out_joints.extend(ej)
-            out_weights.extend(ew)
-            out_indices.extend([base_offset + k for k in ei])
-
-    # Pack binary buffer
+    # Pack binary glTF 2.0 buffer
     buf = bytearray()
 
     def append_bytes(raw: bytes, align=4):
@@ -491,43 +805,32 @@ def build_character_glb(gender: str, morph_blend: list[tuple[str, float]], out_p
     pos_min = [min(p[k] for p in out_pos) for k in range(3)]
     pos_max = [max(p[k] for p in out_pos) for k in range(3)]
 
-    # Nodes: 0..N-1 are bones, N is SkinnedMesh node, N+1 is Scene Root wrapper
     nodes = []
     for b in ordered_bones:
-        p = rig_data[b]["parent"]
+        p = parents_map[b]
         if p:
             local_m = mat4_mul(mat4_rigid_inv(world_mats[p]), world_mats[b])
         else:
             local_m = world_mats[b]
-        trans = [local_m[0][3], local_m[1][3], local_m[2][3]]
-        rot = mat3_to_quat(local_m)
         node = {
             "name": b,
-            "translation": trans,
-            "rotation": rot,
+            "translation": [local_m[0][3], local_m[1][3], local_m[2][3]],
+            "rotation": mat3_to_quat(local_m),
         }
         if children_map[b]:
             node["children"] = [bone_to_idx[ch] for ch in children_map[b]]
         nodes.append(node)
 
     mesh_node_idx = len(nodes)
-    nodes.append({
-        "name": f"Mannequin_{gender}",
-        "mesh": 0,
-        "skin": 0,
-    })
-
+    nodes.append({"name": f"Mannequin_{gender}", "mesh": 0, "skin": 0})
     root_armature_idx = bone_to_idx["Root"]
     scene_root_idx = len(nodes)
-    nodes.append({
-        "name": f"PoseCharacter_{gender}",
-        "children": [root_armature_idx, mesh_node_idx],
-    })
+    nodes.append({"name": f"PoseCharacter_{gender}", "children": [root_armature_idx, mesh_node_idx]})
 
     gltf = {
         "asset": {
             "version": "2.0",
-            "generator": "PoseStudio-MPFB2-Compiler",
+            "generator": "PoseStudio-MPFB2-Subdiv-Compiler-v2",
             "copyright": "Derived from MakeHuman / MPFB2 CC0 Assets",
         },
         "scene": 0,
@@ -535,7 +838,7 @@ def build_character_glb(gender: str, morph_blend: list[tuple[str, float]], out_p
         "nodes": nodes,
         "skins": [
             {
-                "name": "HumanRig_GameEngine",
+                "name": "HumanRig_Biomechanical_59",
                 "inverseBindMatrices": 7,
                 "skeleton": root_armature_idx,
                 "joints": list(range(len(ordered_bones))),
@@ -547,7 +850,7 @@ def build_character_glb(gender: str, morph_blend: list[tuple[str, float]], out_p
                 "pbrMetallicRoughness": {
                     "baseColorFactor": [0.87, 0.90, 0.96, 1.0],
                     "metallicFactor": 0.04,
-                    "roughnessFactor": 0.76,
+                    "roughnessFactor": 0.72,
                 },
             }
         ],
@@ -608,12 +911,12 @@ def build_character_glb(gender: str, morph_blend: list[tuple[str, float]], out_p
         f.write(struct.pack("<II", len(buf), 0x004E4942))
         f.write(buf)
 
-    shoulder_width = abs(bone_world_positions["upperarm_l"][0] - bone_world_positions["upperarm_r"][0])
-    hip_width = abs(bone_world_positions["thigh_l"][0] - bone_world_positions["thigh_r"][0])
+    shoulder_width = abs(bone_heads["upperarm_l"][0] - bone_heads["upperarm_r"][0])
+    hip_width = abs(bone_heads["thigh_l"][0] - bone_heads["thigh_r"][0])
     print(
         f"Built {out_path.name}: verts={len(out_pos)}, tris={len(out_indices)//3}, "
         f"bones={len(ordered_bones)}, height={height:.3f}m, "
-        f"shoulder_w={shoulder_width:.3f}m, hip_w={hip_width:.3f}m, size={total_len//1024}KB"
+        f"shoulder_w={shoulder_width:.3f}m, hip_w={hip_width:.3f}m, elbow_rest={rest_elbow_deg}, size={total_len//1024}KB"
     )
     return {
         "file": out_path.name,
@@ -623,6 +926,7 @@ def build_character_glb(gender: str, morph_blend: list[tuple[str, float]], out_p
         "heightMeters": round(height, 4),
         "shoulderWidth": round(shoulder_width, 4),
         "hipWidth": round(hip_width, 4),
+        "restElbowDeg": rest_elbow_deg,
     }
 
 
@@ -630,23 +934,50 @@ def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     male_morphs = [
-        ("caucasian-male-young.target.gz", 0.65),
-        ("asian-male-young.target.gz", 0.35),
-        ("universal-male-young-maxmuscle-averageweight.target.gz", 0.45),
-        ("male-young-averagemuscle-averageweight-idealproportions.target.gz", 0.35),
-        ("male-young-averagemuscle-averageweight-maxheight.target.gz", 0.08),
+        ("caucasian-male-young.target.gz", 0.82),
+        ("asian-male-young.target.gz", 0.18),
+        ("universal-male-young-maxmuscle-minweight.target.gz", 0.58),
+        ("universal-male-young-maxmuscle-averageweight.target.gz", 0.28),
+        ("torso-muscle-pectoral-incr.target.gz", 0.38),
+        ("torso-muscle-dorsi-incr.target.gz", 0.32),
+        ("torso-vshape-incr.target.gz", 0.25),
+        ("stomach-tone-incr.target.gz", 0.65),
+        ("pelvis-tone-incr.target.gz", 0.45),
+        ("l-upperarm-shoulder-muscle-incr.target.gz", 0.36),
+        ("r-upperarm-shoulder-muscle-incr.target.gz", 0.36),
+        ("l-upperarm-muscle-incr.target.gz", 0.32),
+        ("r-upperarm-muscle-incr.target.gz", 0.32),
+        ("l-lowerarm-muscle-incr.target.gz", 0.36),
+        ("r-lowerarm-muscle-incr.target.gz", 0.36),
+        ("l-upperleg-muscle-incr.target.gz", 0.38),
+        ("r-upperleg-muscle-incr.target.gz", 0.38),
+        ("l-lowerleg-muscle-incr.target.gz", 0.36),
+        ("r-lowerleg-muscle-incr.target.gz", 0.36),
+        ("head-fat-decr.target.gz", 0.32),
+        ("chin-bones-incr.target.gz", 0.28),
+        ("chin-prominent-incr.target.gz", 0.18),
     ]
+
     female_morphs = [
         ("caucasian-female-young.target.gz", 0.80),
         ("asian-female-young.target.gz", 0.20),
-        ("female-young-averagemuscle-averageweight-idealproportions.target.gz", 0.45),
-        ("female-young-averagemuscle-averageweight-averagecup-maxfirmness.target.gz", 0.35),
-        ("female-young-averagemuscle-averageweight-maxcup-averagefirmness.target.gz", 0.20),
-        ("male-young-averagemuscle-averageweight-maxheight.target.gz", 0.08),
+        ("universal-female-young-averagemuscle-minweight.target.gz", 0.36),
+        ("universal-female-young-maxmuscle-minweight.target.gz", 0.22),
+        ("female-young-averagemuscle-averageweight-maxheight.target.gz", 0.14),
+        ("female-young-averagemuscle-averageweight-averagecup-maxfirmness.target.gz", 0.48),
+        ("female-young-averagemuscle-averageweight-maxcup-averagefirmness.target.gz", 0.18),
+        ("stomach-tone-incr.target.gz", 0.42),
+        ("buttocks-volume-incr.target.gz", 0.26),
+        ("hip-waist-down.target.gz", 0.18),
+        ("l-upperleg-muscle-incr.target.gz", 0.18),
+        ("r-upperleg-muscle-incr.target.gz", 0.18),
+        ("l-lowerleg-muscle-incr.target.gz", 0.20),
+        ("r-lowerleg-muscle-incr.target.gz", 0.20),
+        ("head-fat-decr.target.gz", 0.22),
     ]
 
-    male_info = build_character_glb("male", male_morphs, OUT_DIR / "male.glb")
-    female_info = build_character_glb("female", female_morphs, OUT_DIR / "female.glb")
+    male_info = build_character_glb("male", male_morphs, OUT_DIR / "male.glb", post_scale=1.03)
+    female_info = build_character_glb("female", female_morphs, OUT_DIR / "female.glb", post_scale=0.985)
 
     manifest = {
         "license": "CC0 1.0 Universal (derived from MakeHuman / MPFB2 HM08 base mesh and game_engine rig)",

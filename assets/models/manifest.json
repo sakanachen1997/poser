@@ -3,21 +3,91 @@
   "models": {
     "male": {
       "file": "male.glb",
-      "vertices": 15087,
-      "triangles": 27692,
-      "bones": 53,
-      "heightMeters": 1.7639,
-      "shoulderWidth": 0.3998,
-      "hipWidth": 0.219
+      "vertices": 56380,
+      "triangles": 108144,
+      "bones": 59,
+      "heightMeters": 1.7783,
+      "shoulderWidth": 0.3966,
+      "hipWidth": 0.2188,
+      "restElbowDeg": {
+        "l": 46.46,
+        "r": 46.46
+      }
     },
     "female": {
       "file": "female.glb",
-      "vertices": 15087,
-      "triangles": 27692,
-      "bones": 53,
-      "heightMeters": 1.645,
-      "shoulderWidth": 0.3171,
-      "hipWidth": 0.1887
+      "vertices": 56380,
+      "triangles": 108144,
+      "bones": 59,
+      "heightMeters": 1.6589,
+      "shoulderWidth": 0.3158,
+      "hipWidth": 0.1938,
+      "restElbowDeg": {
+        "l": 38.77,
+        "r": 38.77
+      }
+    },
+    "male_pro": {
+      "file": "male_pro.glb",
+      "vertices": 56380,
+      "triangles": 108144,
+      "bones": 59,
+      "morphTargets": [
+        "bicep_l",
+        "bicep_r",
+        "tricep_l",
+        "tricep_r",
+        "deltoid_l",
+        "deltoid_r",
+        "pec_l",
+        "pec_r",
+        "quad_knee_l",
+        "quad_knee_r",
+        "glute_hip_l",
+        "glute_hip_r",
+        "calf_l",
+        "calf_r",
+        "abs_crunch",
+        "back_arch"
+      ],
+      "heightMeters": 1.7783,
+      "shoulderWidth": 0.3966,
+      "hipWidth": 0.2188,
+      "restElbowDeg": {
+        "l": 46.46,
+        "r": 46.46
+      }
+    },
+    "female_pro": {
+      "file": "female_pro.glb",
+      "vertices": 56380,
+      "triangles": 108144,
+      "bones": 59,
+      "morphTargets": [
+        "bicep_l",
+        "bicep_r",
+        "tricep_l",
+        "tricep_r",
+        "deltoid_l",
+        "deltoid_r",
+        "pec_l",
+        "pec_r",
+        "quad_knee_l",
+        "quad_knee_r",
+        "glute_hip_l",
+        "glute_hip_r",
+        "calf_l",
+        "calf_r",
+        "abs_crunch",
+        "back_arch"
+      ],
+      "heightMeters": 1.6589,
+      "shoulderWidth": 0.3158,
+      "hipWidth": 0.1938,
+      "restElbowDeg": {
+        "l": 38.77,
+        "r": 38.77
+      }
     }
   },
   "cameraDefault": {
