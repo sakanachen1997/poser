@@ -17,6 +17,8 @@
 <body>
   <div id="app">
     <canvas id="webgl-canvas"></canvas>
+    <img id="ref-overlay" alt="" />
+    <div id="thirds-overlay" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     <div id="joint-overlay"></div>
 
     <div class="hud-layer" id="hud-layer">
@@ -51,6 +53,25 @@
       <div id="viewcube-wrap" class="hud-fadeable">
         <canvas id="viewcube-canvas" width="164" height="164" title="点击切换前/后/左/右/顶/底视角，拖拽旋转"></canvas>
         <button id="btn-ortho-toggle" title="切换透视 / 正交投影">透视</button>
+        <div id="view-tools">
+          <button id="btn-pan-mode" class="view-tool" title="平移模式 (P)：单指 / 左键拖动 = 平移镜头&#10;（任何时候：右键拖动、Shift+左键、双指拖动、方向键也可平移）" aria-label="平移模式">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2v20M2 12h20M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3" />
+            </svg>
+          </button>
+          <button id="btn-frame" class="view-tool" title="聚焦人偶 (F)：居中并铺满画面&#10;双击人偶身体 = 以该点为旋转中心" aria-label="聚焦人偶">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+              <circle cx="12" cy="12" r="2.6" />
+            </svg>
+          </button>
+          <button id="btn-home-view" class="view-tool" title="复位镜头 (0 / Home)" aria-label="复位镜头">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 11l9-7 9 7" />
+              <path d="M5 10v10h14V10" />
+            </svg>
+          </button>
+        </div>
       </div>
 
       <!-- Bottom-Left: Camera Screenshot Button -->
@@ -102,19 +123,34 @@
           <span>解剖学关节角度限位</span>
           <input type="checkbox" id="chk-limits" checked />
         </label>
-        <div class="slider-row" style="margin-top:6px;">
+        <label class="toggle-row" title="转头时颈椎按比例一起弯（真实寰枕关节只能前屈约 15–20°）；关闭 = 只转头部关节。数值滑块始终只控制单个关节">
+          <span>头颈联动（转头带动颈部）</span>
+          <input type="checkbox" id="chk-head-neck" checked />
+        </label>
+        <label class="toggle-row">
+          <span>三分法构图线</span>
+          <input type="checkbox" id="chk-thirds" />
+        </label>
+        <div class="slider-row" style="margin-top:6px;" title="换焦距时自动推拉镜头保持人偶大小，只改变透视：广角 = 强透视/近大远小，长焦 = 扁平">
           <div class="slider-head">
-            <span>镜头焦距 / 透视张力 (FOV)</span>
-            <span id="val-fov">38°</span>
+            <span>镜头焦距 / 透视张力</span>
+            <span id="val-fov">38° · 35mm</span>
           </div>
-          <input type="range" id="rng-fov" min="18" max="85" step="1" value="38" />
+          <input type="range" id="rng-fov" min="8" max="85" step="1" value="38" />
+        </div>
+        <div class="grid-5" id="lens-presets">
+          <button class="mini-btn" data-lens="18">18mm</button>
+          <button class="mini-btn" data-lens="24">24mm</button>
+          <button class="mini-btn" data-lens="35">35mm</button>
+          <button class="mini-btn" data-lens="50">50mm</button>
+          <button class="mini-btn" data-lens="85">85mm</button>
         </div>
         <div class="grid-2" style="margin-top:10px;">
           <button id="btn-snap-ground" class="mini-btn" style="padding:7px 8px;">双脚贴地</button>
           <button id="btn-reset-pose" class="mini-btn" style="padding:7px 8px;">重置 A-Pose</button>
         </div>
         <div class="card-sub" style="margin-top:10px; line-height:1.5;">
-          提示：直接拖拽青色圆点摆姿势；拖拽右上金色三箭头调光；滚轮缩放，右键平移，左键空白处旋转镜头。
+          提示：拖拽青色圆点摆姿势；拖拽金色三箭头调光。镜头：左键空白处旋转、滚轮缩放；<b>平移</b> = 右键拖动 / Shift+左键 / 双指拖动 / 方向键 / 右上角 ✥ 平移模式；F 聚焦人偶，双击身体设旋转中心，0 复位。
         </div>
       </div>
 
@@ -134,6 +170,22 @@
             <span>纯净预览模式 (U)</span>
             <span class="card-sub">隐藏全部按钮</span>
           </button>
+        </div>
+        <div class="section-label" style="margin-top:10px;">导出分辨率</div>
+        <div class="grid-3" id="export-scale">
+          <button class="mini-btn active" data-scale="1">1×</button>
+          <button class="mini-btn" data-scale="2">2×</button>
+          <button class="mini-btn" data-scale="3">3×</button>
+        </div>
+        <div class="section-label" style="margin-top:10px;">参考照片叠加（对照摆姿势）</div>
+        <div class="grid-2">
+          <button class="mini-btn" id="btn-ref-load" style="padding:7px;">导入照片</button>
+          <button class="mini-btn" id="btn-ref-clear" style="padding:7px;">移除</button>
+        </div>
+        <input type="file" id="file-ref-image" accept="image/*" style="display:none;" />
+        <div class="slider-row">
+          <div class="slider-head"><span>照片不透明度</span><span id="val-ref-opacity">45%</span></div>
+          <input type="range" id="rng-ref-opacity" min="0.05" max="1" step="0.05" value="0.45" />
         </div>
       </div>
 
@@ -177,7 +229,7 @@
           <button class="drawer-tab" data-tab="poses">姿势</button>
           <button class="drawer-tab" data-tab="hands">手势</button>
           <button class="drawer-tab" data-tab="lighting">打光</button>
-          <button class="drawer-tab" data-tab="material">材质</button>
+          <button class="drawer-tab" data-tab="material">显示</button>
         </div>
         <div class="drawer-body">
           <!-- Models Tab -->
@@ -294,7 +346,7 @@
             </div>
             <div class="slider-row">
               <div class="slider-head"><span>主光强度</span><span id="val-light-int">1.95</span></div>
-              <input type="range" id="rng-light-int" min="0" max="4" step="0.05" value="1.95" />
+              <input type="range" id="rng-light-int" min="0" max="6" step="0.05" value="3" />
             </div>
             <div class="slider-row">
               <div class="slider-head"><span>环境天光补光（暗部明度）</span><span id="val-light-amb">0.85</span></div>
@@ -339,6 +391,43 @@
               <span>叠加结构线框 (Wireframe)</span>
               <input type="checkbox" id="chk-wireframe" />
             </label>
+            <div class="section-label">绘画辅助 · 明暗研究</div>
+            <div class="grid-4" id="study-mode-grid">
+              <button class="mini-btn active" data-study="0" title="正常光影渲染">写实</button>
+              <button class="mini-btn" data-study="2" title="只保留亮部 / 暗部两个色阶（明暗交界线）">二分明暗</button>
+              <button class="mini-btn" data-study="3" title="亮 / 灰 / 暗 三个色阶">三分明暗</button>
+              <button class="mini-btn" data-study="-1" title="纯剪影，检查动态线与外形可读性">剪影</button>
+            </div>
+            <div class="slider-row" title="调整明暗交界线的位置（仅二分/三分模式）">
+              <div class="slider-head"><span>明暗分界阈值</span><span id="val-study-threshold">0.22</span></div>
+              <input type="range" id="rng-study-threshold" min="0.05" max="0.6" step="0.01" value="0.22" />
+            </div>
+            <label class="toggle-row">
+              <span>外轮廓描线</span>
+              <input type="checkbox" id="chk-outline" />
+            </label>
+            <div class="slider-row">
+              <div class="slider-head"><span>描线粗细</span><span id="val-outline-width">1.0×</span></div>
+              <input type="range" id="rng-outline-width" min="0.4" max="3" step="0.1" value="1" />
+            </div>
+            <div class="section-label">渲染质量</div>
+            <div class="grid-3" id="quality-grid" title="卡顿时选「流畅」；导出图片始终按设备原生分辨率（或 2×/3×）渲染，不受影响">
+              <button class="mini-btn" data-quality="smooth">流畅</button>
+              <button class="mini-btn active" data-quality="balanced">均衡</button>
+              <button class="mini-btn" data-quality="high">高清</button>
+            </div>
+            <div class="slider-row" title="把 Blender 原始高精雕刻（多级细分第 3 级）的肌肉沟壑烘焙到贴图；0 = 关闭">
+              <div class="slider-head"><span>雕刻细节 / 肌肉沟壑强度</span><span id="val-detail">130%</span></div>
+              <input type="range" id="rng-detail" min="0" max="2" step="0.05" value="1.3" />
+            </div>
+            <label class="toggle-row" title="屏幕空间环境光遮蔽：加深腋下、指缝、肌肉交界与脚底接触阴影（低端手机卡顿可关闭）">
+              <span>环境光遮蔽 (AO)</span>
+              <input type="checkbox" id="chk-ao" checked />
+            </label>
+            <div class="slider-row">
+              <div class="slider-head"><span>AO 强度</span><span id="val-ao">90%</span></div>
+              <input type="range" id="rng-ao" min="0" max="1.5" step="0.05" value="0.9" />
+            </div>
           </div>
         </div>
       </div>

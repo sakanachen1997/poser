@@ -1,4 +1,6 @@
+import * as THREE from 'three';
 import { LIGHTING_PRESETS } from './lighting.js';
+import { StudioScene } from './scene.js';
 import { HANDLE_DEFS } from './joints.js';
 import { MODEL_CATALOG, modelKeyFor } from './mannequin.js';
 import { POSE_PRESETS, HAND_PRESETS, FINGER_LABELS, applyPosePreset, applyHandState } from './presets.js';
@@ -36,6 +38,8 @@ export class StudioUI {
     this._bindHandsTab();
     this._bindLightingTab();
     this._bindMaterialTab();
+    this._bindDrawingAids();
+    this._bindViewTools();
     this._bindHistory();
   }
 
@@ -199,13 +203,23 @@ export class StudioUI {
     document.getElementById('chk-limits').addEventListener('change', (e) => {
       this.joints.limitsEnabled = e.target.checked;
     });
+    document.getElementById('chk-head-neck').addEventListener('change', (e) => {
+      this.joints.headNeckCoupling = e.target.checked;
+    });
 
     const rngFov = document.getElementById('rng-fov');
-    const valFov = document.getElementById('val-fov');
-    rngFov.addEventListener('input', () => {
-      const fov = Number(rngFov.value);
-      valFov.textContent = `${fov}°`;
-      this.studioScene.setFov(fov);
+    this.rngFov = rngFov;
+    rngFov.addEventListener('input', () => this.setLensFov(Number(rngFov.value)));
+    document.querySelectorAll('#lens-presets [data-lens]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.setLensFov(StudioScene.mmToFov(Number(btn.dataset.lens)));
+        this.showToast(`镜头 ${btn.dataset.lens}mm（已推拉镜头保持人偶大小）`);
+      });
+    });
+    this._syncLensLabel();
+
+    document.getElementById('chk-thirds').addEventListener('change', (e) => {
+      document.getElementById('thirds-overlay').classList.toggle('show', e.target.checked);
     });
 
     document.getElementById('btn-snap-ground').addEventListener('click', () => {
@@ -235,6 +249,136 @@ export class StudioUI {
     });
   }
 
+  setLensFov(fov) {
+    this.studioScene.setFov(fov, { keepFraming: true });
+    this._syncLensLabel();
+  }
+
+  _syncLensLabel() {
+    const fov = this.studioScene.perspCamera.fov;
+    const mm = Math.round(StudioScene.fovToMm(fov));
+    document.getElementById('val-fov').textContent = `${Math.round(fov)}° · ${mm}mm`;
+    if (this.rngFov) this.rngFov.value = String(Math.round(fov));
+    document.querySelectorAll('#lens-presets [data-lens]').forEach((b) => {
+      b.classList.toggle('active', Math.abs(Number(b.dataset.lens) - mm) <= 1);
+    });
+  }
+
+  /** Centre the active figure and fit it to the view (F). */
+  frameActiveFigure() {
+    const fig = this.mannequinMgr.getActiveFigure();
+    if (!fig) return;
+    fig.rootGroup.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(fig.skinnedMesh, true);
+    this.studioScene.frameBox(box);
+  }
+
+  setPanMode(enabled) {
+    this.studioScene.setPanMode(enabled);
+    document.getElementById('btn-pan-mode').classList.toggle('active', this.studioScene.panMode);
+  }
+
+  _bindViewTools() {
+    document.getElementById('btn-pan-mode').addEventListener('click', () => {
+      this.setPanMode(!this.studioScene.panMode);
+      this.showToast(this.studioScene.panMode ? '平移模式：单指 / 左键拖动平移镜头' : '已恢复：单指 / 左键拖动旋转镜头');
+    });
+    document.getElementById('btn-frame').addEventListener('click', () => this.frameActiveFigure());
+    document.getElementById('btn-home-view').addEventListener('click', () => this.studioScene.resetView());
+  }
+
+  _bindDrawingAids() {
+    const studyBtns = document.querySelectorAll('#study-mode-grid [data-study]');
+    studyBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const steps = Number(btn.dataset.study);
+        studyBtns.forEach((b) => b.classList.toggle('active', b === btn));
+        this.mannequinMgr.setStudyMode(steps);
+        // AO would add grey gradients back into a flat value study
+        this.studioScene.setAOEnabled(steps === 0 && document.getElementById('chk-ao').checked);
+      });
+    });
+    const rngThr = document.getElementById('rng-study-threshold');
+    rngThr.addEventListener('input', () => {
+      const v = Number(rngThr.value);
+      document.getElementById('val-study-threshold').textContent = v.toFixed(2);
+      this.mannequinMgr.setStudyThreshold(v);
+    });
+
+    document.getElementById('chk-outline').addEventListener('change', (e) => {
+      this.mannequinMgr.setOutlineVisible(e.target.checked);
+    });
+    const rngOw = document.getElementById('rng-outline-width');
+    rngOw.addEventListener('input', () => {
+      const v = Number(rngOw.value);
+      document.getElementById('val-outline-width').textContent = `${v.toFixed(1)}×`;
+      this.mannequinMgr.setOutlineWidth(0.0022 * v);
+    });
+
+    const qualityBtns = document.querySelectorAll('#quality-grid [data-quality]');
+    qualityBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.studioScene.setQuality(btn.dataset.quality);
+        qualityBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+
+    const rngDetail = document.getElementById('rng-detail');
+    rngDetail.addEventListener('input', () => {
+      const v = Number(rngDetail.value);
+      document.getElementById('val-detail').textContent = `${Math.round(v * 100)}%`;
+      this.mannequinMgr.setDetailStrength(v);
+    });
+    document.getElementById('chk-ao').addEventListener('change', (e) => {
+      const studyActive = document.querySelector('#study-mode-grid .active')?.dataset.study !== '0';
+      this.studioScene.setAOEnabled(e.target.checked && !studyActive);
+    });
+    const rngAo = document.getElementById('rng-ao');
+    rngAo.addEventListener('input', () => {
+      const v = Number(rngAo.value);
+      document.getElementById('val-ao').textContent = `${Math.round(v * 100)}%`;
+      this.studioScene.setAOIntensity(v);
+    });
+
+    // Export resolution
+    this.exportScale = 1;
+    const scaleBtns = document.querySelectorAll('#export-scale [data-scale]');
+    scaleBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.exportScale = Number(btn.dataset.scale);
+        scaleBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+
+    // Reference photo overlay
+    const refImg = document.getElementById('ref-overlay');
+    const fileRef = document.getElementById('file-ref-image');
+    document.getElementById('btn-ref-load').addEventListener('click', () => fileRef.click());
+    fileRef.addEventListener('change', () => {
+      const file = fileRef.files && fileRef.files[0];
+      if (!file) return;
+      if (refImg.dataset.url) URL.revokeObjectURL(refImg.dataset.url);
+      const url = URL.createObjectURL(file);
+      refImg.dataset.url = url;
+      refImg.src = url;
+      refImg.classList.add('show');
+      fileRef.value = '';
+      this.showToast('已叠加参考照片（不会被导出）');
+    });
+    document.getElementById('btn-ref-clear').addEventListener('click', () => {
+      refImg.classList.remove('show');
+      if (refImg.dataset.url) URL.revokeObjectURL(refImg.dataset.url);
+      refImg.removeAttribute('src');
+      delete refImg.dataset.url;
+    });
+    const rngRef = document.getElementById('rng-ref-opacity');
+    rngRef.addEventListener('input', () => {
+      const v = Number(rngRef.value);
+      refImg.style.opacity = String(v);
+      document.getElementById('val-ref-opacity').textContent = `${Math.round(v * 100)}%`;
+    });
+  }
+
   _bindBottomHUD() {
     this.btnCamera.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -257,6 +401,7 @@ export class StudioUI {
       const prevLightGizmo = this.lighting.state.gizmoVisible;
       const dataUrl = this.studioScene.capturePNG({
         transparent,
+        scale: this.exportScale || 1,
         hideHelpers: () => {
           this.joints.setHandlesVisible(false);
           this.joints.setGizmoVisible(false);

@@ -239,6 +239,7 @@ export class JointController {
     studioScene.scene.add(this.transformControls);
 
     this._gizmoPrevQ = null;
+    this.headNeckCoupling = true;
     this.transformControls.addEventListener('dragging-changed', (e) => {
       this.studioScene.controls.enabled = !e.value;
       const fig = this.mannequinMgr.getActiveFigure();
@@ -283,7 +284,35 @@ export class JointController {
     this._gizmoRawQ = rawQ.clone();
     bone.quaternion.copy(this._gizmoPrevQ).multiply(inc).normalize();
     this.clampBoneSwingTwist(fig, boneName, this._gizmoPrevQ);
+    if (boneName === 'head' && this.headNeckCoupling && fig.bones.neck_01) {
+      // Re-express this step as a world rotation of the head and share it with the neck
+      fig.rootGroup.updateMatrixWorld(true);
+      const neckW = fig.bones.neck_01.getWorldQuaternion(new THREE.Quaternion());
+      const before = neckW.clone().multiply(this._gizmoPrevQ);
+      const after = neckW.clone().multiply(bone.quaternion);
+      const worldDelta = after.multiply(before.invert()).normalize();
+      bone.quaternion.copy(this._gizmoPrevQ);
+      fig.rootGroup.updateMatrixWorld(true);
+      this._rotateHeadWithNeck(fig, worldDelta);
+    }
     this._gizmoPrevQ = bone.quaternion.clone();
+  }
+
+  /**
+   * Head-neck rhythm: the atlanto-occipital joint only flexes ~15-20 deg; a bigger nod comes from
+   * the cervical spine. A head rotation is therefore shared: 45 % goes to neck_01, the rest to the
+   * head, and the head still ends at exactly the requested world orientation (limits permitting).
+   * Without this, a 38 deg nod pivots only at the skull and drives the chin into the throat.
+   */
+  _rotateHeadWithNeck(fig, worldDelta, share = 0.45) {
+    const head = fig.bones.head;
+    fig.rootGroup.updateMatrixWorld(true);
+    const target = worldDelta.clone().multiply(head.getWorldQuaternion(new THREE.Quaternion())).normalize();
+    const part = new THREE.Quaternion().slerpQuaternions(new THREE.Quaternion(), worldDelta, share);
+    this._applyWorldDeltaToBone(fig, 'neck_01', part, { preserveTwist: true, skipTwistBones: true });
+    const now = head.getWorldQuaternion(new THREE.Quaternion());
+    const rest = target.multiply(now.invert()).normalize();
+    this._applyWorldDeltaToBone(fig, 'head', rest, { preserveTwist: true });
   }
 
   _buildOverlayHandles() {
@@ -421,6 +450,8 @@ export class JointController {
       if (e.button !== 0) return;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
       if (this.transformControls.dragging) return;
+      // Picking only switches the active figure; skip the CPU-skinned raycast (47k verts) when alone
+      if (this.mannequinMgr.figures.length < 2) return;
 
       const rect = canvas.getBoundingClientRect();
       ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -491,6 +522,9 @@ export class JointController {
     if (!anchor) return out.set(0, 0, 0);
     if (def.offsetLocal) out.set(def.offsetLocal[0], def.offsetLocal[1], def.offsetLocal[2]);
     else out.set(0, 0, 0);
+    // e.g. the head joint was moved back to the real pivot: keep the handle on the forehead
+    const fix = fig.handleOffsetFix && fig.handleOffsetFix[boneName];
+    if (fix) out.add(fix);
     return out.applyMatrix4(anchor.matrixWorld);
   }
 
@@ -784,6 +818,11 @@ export class JointController {
     const worldDelta = new THREE.Quaternion()
       .setFromAxisAngle(camUp, angleY)
       .multiply(new THREE.Quaternion().setFromAxisAngle(camRight, angleX));
+
+    if (boneName === 'head' && this.headNeckCoupling && fig.bones.neck_01) {
+      this._rotateHeadWithNeck(fig, worldDelta);
+      return;
+    }
 
     if (boneName === 'spine_01' && fig.bones.spine_02) {
       const half = new THREE.Quaternion().slerpQuaternions(new THREE.Quaternion(), worldDelta, 0.52);

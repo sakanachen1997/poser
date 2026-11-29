@@ -352,6 +352,8 @@ body {
   left: 18px;
   width: 276px;
   padding: 14px;
+  max-height: calc(100vh - 160px);
+  overflow-y: auto;
 }
 
 #camera-popover {
@@ -359,6 +361,8 @@ body {
   left: 18px;
   width: 240px;
   padding: 10px;
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
 }
 
 /* Studio Drawer (+ button) */
@@ -576,6 +580,113 @@ input[type="range"] {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
+}
+
+.grid-4,
+.grid-5 {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+
+.grid-5 {
+  grid-template-columns: repeat(5, 1fr);
+  margin-top: 6px;
+}
+
+.grid-4 .mini-btn,
+.grid-5 .mini-btn {
+  padding: 6px 2px;
+  white-space: nowrap;
+}
+
+/* View tools under the view cube: pan mode / frame figure / reset camera */
+#view-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.view-tool {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(34, 39, 48, 0.72);
+  color: #e6eefb;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.view-tool:hover {
+  background: rgba(45, 52, 64, 0.92);
+}
+
+.view-tool.active {
+  background: rgba(82, 242, 255, 0.3);
+  border-color: var(--accent-cyan);
+  color: #fff;
+}
+
+/* Rule-of-thirds composition overlay */
+#thirds-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+  display: none;
+}
+
+#thirds-overlay.show {
+  display: block;
+}
+
+#thirds-overlay i {
+  position: absolute;
+  background: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 0 0 0.5px rgba(10, 20, 40, 0.35);
+}
+
+#thirds-overlay i:nth-child(1),
+#thirds-overlay i:nth-child(2) {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+
+#thirds-overlay i:nth-child(1) { left: 33.333%; }
+#thirds-overlay i:nth-child(2) { left: 66.667%; }
+
+#thirds-overlay i:nth-child(3),
+#thirds-overlay i:nth-child(4) {
+  left: 0;
+  right: 0;
+  height: 1px;
+}
+
+#thirds-overlay i:nth-child(3) { top: 33.333%; }
+#thirds-overlay i:nth-child(4) { top: 66.667%; }
+
+/* Reference photo overlay (for matching a pose); never blocks input */
+#ref-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  z-index: 3;
+  opacity: 0.45;
+  display: none;
+}
+
+#ref-overlay.show {
+  display: block;
 }
 
 .card-btn {

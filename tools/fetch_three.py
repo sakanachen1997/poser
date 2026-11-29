@@ -15,6 +15,13 @@ ENTRY_FILES = [
     ("examples/jsm/controls/TransformControls.js", "addons/controls/TransformControls.js"),
     ("examples/jsm/loaders/GLTFLoader.js", "addons/loaders/GLTFLoader.js"),
     ("examples/jsm/utils/BufferGeometryUtils.js", "addons/utils/BufferGeometryUtils.js"),
+    # Post-processing (ambient occlusion + output pass) for the sculpt-reading render pipeline
+    ("examples/jsm/postprocessing/EffectComposer.js", "addons/postprocessing/EffectComposer.js"),
+    ("examples/jsm/postprocessing/RenderPass.js", "addons/postprocessing/RenderPass.js"),
+    ("examples/jsm/postprocessing/GTAOPass.js", "addons/postprocessing/GTAOPass.js"),
+    ("examples/jsm/postprocessing/OutputPass.js", "addons/postprocessing/OutputPass.js"),
+    ("examples/jsm/postprocessing/ShaderPass.js", "addons/postprocessing/ShaderPass.js"),
+    ("examples/jsm/environments/RoomEnvironment.js", "addons/environments/RoomEnvironment.js"),
 ]
 
 IMPORT_RE = re.compile(r"""(?:from|import)\s+['"](\.\.?/[^'"]+)['"]""")

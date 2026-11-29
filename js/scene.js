@@ -1,5 +1,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 export class StudioScene {
   constructor(canvas) {
@@ -8,15 +13,29 @@ export class StudioScene {
       canvas,
       antialias: true,
       alpha: true,
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: false,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // Rendering cost is fill-rate bound (measured on an Intel UHD iGPU: 5.3 MP at DPR 2 = 137 ms per
+    // AO frame, 45 ms at DPR 1.25). The live view is capped at 1.5x; exports still render at the
+    // native device ratio (or 2x/3x), so saved references stay sharp. See setQuality().
+    this.maxPixelRatio = 1.5;
+    this.renderer.setPixelRatio(this._livePixelRatio());
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    // The shadow map only depends on pose + light, not on the camera: re-render it on demand
+    // (main.js marks it dirty when bones / light change) instead of every frame.
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
+    // Ambient occlusion at half resolution (denoised; ~35% cheaper frame). 'high' quality uses full.
+    this.aoResolutionScale = 0.5;
+    this.quality = 'balanced';
+    // Linear output (no filmic curve). Measured against the reference render, its three value bands
+    // (lit plane ~215, front plane ~173, core shadow ~65 sRGB) follow a straight linear->sRGB
+    // response; ACES/AgX compress mids+highlights together and flatten the sculpt.
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
@@ -48,10 +67,23 @@ export class StudioScene {
     this.controls.minDistance = 0.65;
     this.controls.maxDistance = 12.0;
     this.controls.maxPolarAngle = Math.PI * 0.496;
+    // Panning: right-drag, Shift/Ctrl+left-drag, two-finger drag on touch, arrow keys (main.js ->
+    // panBy) and the HUD pan-mode toggle (one-finger / left-drag pans, see setPanMode)
+    this.controls.enablePan = true;
+    this.controls.screenSpacePanning = true;
+    this.controls.maxDistance = 30.0; // long lenses (85-135 mm) need to back off far
+    this.panMode = false;
+    this._applyPointerMapping();
     this.controls.update();
+    this.homeView = {
+      position: this.perspCamera.position.clone(),
+      target: this.controls.target.clone(),
+    };
 
     this._buildSkyDome();
     this._buildStudioFloor();
+    this._buildEnvironment();
+    this._buildComposer();
     this.tweenState = null;
 
     window.addEventListener('resize', () => this.resize());
@@ -99,7 +131,10 @@ export class StudioScene {
     });
     this.skyMesh = new THREE.Mesh(geo, mat);
     this.skyMesh.renderOrder = -10;
-    this.scene.add(this.skyMesh);
+    // Drawn directly to the canvas before the post-processed scene is composited over it, so the
+    // designed sky gradient is not tone mapped / AO'd (the figure pipeline is).
+    this.bgScene = new THREE.Scene();
+    this.bgScene.add(this.skyMesh);
   }
 
   _buildStudioFloor() {
@@ -163,14 +198,231 @@ export class StudioScene {
     this.scene.add(this.floorGroup);
   }
 
+  /** Image-based fill light: soft directional variation on the shadow side (a flat hemisphere
+   *  light paints every unlit plane the same value, which is what erased the form before). */
+  _buildEnvironment() {
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const room = new RoomEnvironment(this.renderer);
+    this.envTexture = pmrem.fromScene(room, 0.04).texture;
+    room.dispose();
+    pmrem.dispose();
+    this.scene.environment = this.envTexture;
+  }
+
+  _buildComposer() {
+    const w = window.innerWidth;
+    const h = Math.max(window.innerHeight, 1);
+    // MSAA render target: the canvas' own antialias flag does not apply to off-screen passes
+    const pr = this.renderer.getPixelRatio();
+    const rt = new THREE.WebGLRenderTarget(w * pr, h * pr, { type: THREE.HalfFloatType, samples: 4 });
+    this.composer = new EffectComposer(this.renderer, rt);
+    this.renderPass = new RenderPass(this.scene, this.camera);
+    this.composer.addPass(this.renderPass);
+    // Ground-truth ambient occlusion: darkens creases, armpits, between fingers/legs and the
+    // contact shadow under the feet — the depth cue that made the figure look flat.
+    this.gtaoPass = new GTAOPass(this.scene, this.camera, w, h);
+    {
+      const gtaoSetSize = this.gtaoPass.setSize.bind(this.gtaoPass);
+      this.gtaoPass.setSize = (pw, ph) => {
+        const k = this.aoResolutionScale;
+        gtaoSetSize(Math.max(1, Math.round(pw * k)), Math.max(1, Math.round(ph * k)));
+      };
+    }
+    this.gtaoPass.updateGtaoMaterial({ radius: 0.14, distanceExponent: 1.4, thickness: 0.5, scale: 1.0, samples: 16 });
+    this.gtaoPass.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 });
+    this.gtaoPass.blendIntensity = 0.9;
+    this.composer.addPass(this.gtaoPass);
+    this.outputPass = new OutputPass();
+    // The scene renders over a transparent clear (alpha 0 outside geometry). Tone-map the
+    // un-premultiplied colour, then composite premultiplied over the sky already on the canvas.
+    const om = this.outputPass.material;
+    om.fragmentShader = om.fragmentShader
+      .replace(
+        'gl_FragColor = texture2D( tDiffuse, vUv );',
+        'gl_FragColor = texture2D( tDiffuse, vUv );\n\t\t\tfloat srcA = clamp( gl_FragColor.a, 0.0, 1.0 );\n\t\t\tgl_FragColor.rgb /= max( srcA, 1e-4 );'
+      )
+      .replace(/}\s*$/, '\tgl_FragColor = vec4( gl_FragColor.rgb * srcA, srcA );\n\t\t}');
+    om.transparent = true;
+    om.blending = THREE.CustomBlending;
+    om.blendSrc = THREE.OneFactor;
+    om.blendDst = THREE.OneMinusSrcAlphaFactor;
+    om.blendSrcAlpha = THREE.OneFactor;
+    om.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
+    this.composer.addPass(this.outputPass);
+    this.renderer.autoClear = false;
+    this.aoEnabled = true;
+    this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer.setSize(w, h);
+  }
+
+  _livePixelRatio() {
+    return Math.max(0.75, Math.min(window.devicePixelRatio || 1, this.maxPixelRatio));
+  }
+
+  /** Quality presets: 'smooth' (1x, half-res AO), 'balanced' (1.5x, half-res AO), 'high' (2x, full AO). */
+  setQuality(level) {
+    const presets = {
+      smooth: { pr: 1.0, ao: 0.5 },
+      balanced: { pr: 1.5, ao: 0.5 },
+      high: { pr: 2.0, ao: 1.0 },
+    };
+    const q = presets[level] || presets.balanced;
+    this.quality = presets[level] ? level : 'balanced';
+    this.maxPixelRatio = q.pr;
+    this.aoResolutionScale = q.ao;
+    this.resize();
+  }
+
+  /** Automatic one-step resolution drop when interaction is too slow (never below 1x). */
+  degradeResolution() {
+    if (this.quality === 'high') return false;
+    const cur = this.renderer.getPixelRatio();
+    if (cur <= 1.0) return false;
+    this.maxPixelRatio = Math.max(1.0, cur - 0.25);
+    this.resize();
+    return true;
+  }
+
+  setAOEnabled(enabled) {
+    this.aoEnabled = !!enabled;
+    this.gtaoPass.enabled = this.aoEnabled;
+  }
+
+  setAOIntensity(v) {
+    this.gtaoPass.blendIntensity = Math.max(0, Math.min(1.5, v));
+  }
+
+  _syncPassCameras() {
+    this.renderPass.camera = this.camera;
+    this.gtaoPass.camera = this.camera;
+    const persp = this.camera.isPerspectiveCamera ? 1 : 0;
+    for (const m of [this.gtaoPass.gtaoMaterial, this.gtaoPass.pdMaterial, this.gtaoPass.depthRenderMaterial]) {
+      if (m && m.defines && m.defines.PERSPECTIVE_CAMERA !== persp) {
+        m.defines.PERSPECTIVE_CAMERA = persp;
+        m.needsUpdate = true;
+      }
+    }
+  }
+
+  _applyPointerMapping() {
+    const pan = this.panMode;
+    this.controls.mouseButtons = {
+      LEFT: pan ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.DOLLY,
+      RIGHT: pan ? THREE.MOUSE.ROTATE : THREE.MOUSE.PAN,
+    };
+    this.controls.touches = {
+      ONE: pan ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
+  }
+
+  /** Pan mode: one-finger / left-drag pans the view instead of orbiting. */
+  setPanMode(enabled) {
+    this.panMode = !!enabled;
+    this._applyPointerMapping();
+  }
+
+  /** Move the orbit pivot (camera follows, same angle and distance) so `point` is the view center. */
+  focusOn(point, durationMs = 280) {
+    this.tweenState = {
+      kind: 'pan',
+      startTime: performance.now(),
+      duration: durationMs,
+      startTarget: this.controls.target.clone(),
+      endTarget: point.clone(),
+      offset: this.camera.position.clone().sub(this.controls.target),
+    };
+  }
+
+  /** Frame a bounding box: recentre on it and back off so it fills ~80% of the view height. */
+  frameBox(box, durationMs = 320) {
+    if (!box || box.isEmpty()) return;
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    const aspect = window.innerWidth / Math.max(window.innerHeight, 1);
+    const radius = Math.max(size.y * 0.5, (size.x * 0.5) / Math.max(aspect, 0.3), 0.15);
+    const dir = this.camera.position.clone().sub(this.controls.target).normalize();
+    let dist = this.camera.position.distanceTo(this.controls.target);
+    if (this.camera.isPerspectiveCamera) {
+      dist = radius / 0.8 / Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
+    } else {
+      this.camera.zoom = this.orthoHalfHeight / (radius / 0.8);
+      this.camera.updateProjectionMatrix();
+    }
+    dist = THREE.MathUtils.clamp(dist, this.controls.minDistance, this.controls.maxDistance);
+    this.tweenState = {
+      kind: 'frame',
+      startTime: performance.now(),
+      duration: durationMs,
+      startTarget: this.controls.target.clone(),
+      endTarget: center,
+      startPos: this.camera.position.clone(),
+      endPos: center.clone().addScaledVector(dir, dist),
+    };
+  }
+
+  resetView() {
+    if (this.camera.isOrthographicCamera) {
+      this.camera.zoom = 1;
+      this.camera.updateProjectionMatrix();
+    }
+    this.tweenState = {
+      kind: 'frame',
+      startTime: performance.now(),
+      duration: 320,
+      startTarget: this.controls.target.clone(),
+      endTarget: this.homeView.target.clone(),
+      startPos: this.camera.position.clone(),
+      endPos: this.homeView.position.clone(),
+    };
+  }
+
   setGridVisible(visible) {
     this.gridMesh.visible = visible;
   }
 
-  setFov(fovDeg) {
-    const clamped = Math.max(15, Math.min(90, fovDeg));
-    this.perspCamera.fov = clamped;
-    this.perspCamera.updateProjectionMatrix();
+  /**
+   * Change the lens. With keepFraming the camera dollies so the subject keeps its on-screen size
+   * (a "dolly zoom"): only the perspective changes - wide = strong foreshortening, long = flat.
+   */
+  setFov(fovDeg, { keepFraming = true } = {}) {
+    const cam = this.perspCamera;
+    const next = Math.max(6, Math.min(90, fovDeg));
+    if (keepFraming && this.camera === cam) {
+      const t = this.controls.target;
+      const offset = cam.position.clone().sub(t);
+      const scale = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2) / Math.tan(THREE.MathUtils.degToRad(next) / 2);
+      const dist = THREE.MathUtils.clamp(offset.length() * scale, this.controls.minDistance, this.controls.maxDistance);
+      cam.position.copy(t).addScaledVector(offset.normalize(), dist);
+    }
+    cam.fov = next;
+    cam.updateProjectionMatrix();
+    this.controls.update();
+  }
+
+  /** Full-frame (36x24 mm) equivalent focal length for the current vertical FOV. */
+  static fovToMm(fovDeg) {
+    return 12 / Math.tan(THREE.MathUtils.degToRad(fovDeg) / 2);
+  }
+
+  static mmToFov(mm) {
+    return THREE.MathUtils.radToDeg(2 * Math.atan(12 / mm));
+  }
+
+  /** Screen-space pan by a fraction of the visible height (arrow keys / buttons). */
+  panBy(fx, fy) {
+    const cam = this.camera;
+    const dist = cam.position.distanceTo(this.controls.target);
+    const visibleH = cam.isPerspectiveCamera
+      ? 2 * dist * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2)
+      : (cam.top - cam.bottom) / cam.zoom;
+    const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
+    const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
+    const delta = right.multiplyScalar(fx * visibleH).addScaledVector(up, fy * visibleH);
+    cam.position.add(delta);
+    this.controls.target.add(delta);
+    this.controls.update();
   }
 
   toggleProjection() {
@@ -206,6 +458,7 @@ export class StudioScene {
     this.controls.object = this.camera;
     this.controls.target.copy(target);
     this.controls.update();
+    this._syncPassCameras();
     return this.isOrtho;
   }
 
@@ -223,7 +476,18 @@ export class StudioScene {
   }
 
   update() {
-    if (this.tweenState) {
+    if (this.tweenState && this.tweenState.kind) {
+      const ts = this.tweenState;
+      const t = Math.min(1, (performance.now() - ts.startTime) / ts.duration);
+      const ease = 1 - Math.pow(1 - t, 3);
+      this.controls.target.lerpVectors(ts.startTarget, ts.endTarget, ease);
+      if (ts.kind === 'pan') {
+        this.camera.position.copy(this.controls.target).add(ts.offset);
+      } else {
+        this.camera.position.lerpVectors(ts.startPos, ts.endPos, ease);
+      }
+      if (t >= 1) this.tweenState = null;
+    } else if (this.tweenState) {
       const now = performance.now();
       const t = Math.min(1, (now - this.tweenState.startTime) / this.tweenState.duration);
       const ease = 1 - Math.pow(1 - t, 3);
@@ -238,17 +502,43 @@ export class StudioScene {
       }
     }
     this.controls.update();
+    const camDist = this.camera.position.distanceTo(this.controls.target);
+    this.scene.fog.near = camDist + 10;
+    this.scene.fog.far = camDist + 30;
   }
 
+  /** Full quality frame (ambient occlusion through the composer). Used when the view settles and for export. */
   render() {
-    this.renderer.render(this.scene, this.camera);
+    if (!this.aoEnabled) {
+      this.renderFast();
+      return;
+    }
+    if (this.renderPass.camera !== this.camera) this._syncPassCameras();
+    const r = this.renderer;
+    r.setRenderTarget(null);
+    r.clear(true, true, true);
+    if (this.skyMesh.visible) r.render(this.bgScene, this.camera);
+    this.composer.render();
+  }
+
+  /**
+   * Interactive frame: one direct pass to the canvas (native MSAA, no off-screen buffers, no AO
+   * pre-pass). Output is identical to render() apart from the ambient occlusion, because the
+   * pipeline uses linear output (no tone mapping) either way.
+   */
+  renderFast() {
+    const r = this.renderer;
+    r.setRenderTarget(null);
+    r.clear(true, true, true);
+    if (this.skyMesh.visible) r.render(this.bgScene, this.camera);
+    r.render(this.scene, this.camera);
   }
 
   resize() {
     const w = window.innerWidth;
     const h = Math.max(window.innerHeight, 1);
     const aspect = w / h;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this._livePixelRatio());
     this.renderer.setSize(w, h, false);
 
     this.perspCamera.aspect = aspect;
@@ -259,9 +549,36 @@ export class StudioScene {
     this.orthoCamera.top = this.orthoHalfHeight;
     this.orthoCamera.bottom = -this.orthoHalfHeight;
     this.orthoCamera.updateProjectionMatrix();
+    this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer.setSize(w, h);
   }
 
-  capturePNG({ transparent = false, hideHelpers, restoreHelpers }) {
+  capturePNG({ transparent = false, scale = 1, hideHelpers, restoreHelpers }) {
+    const r = this.renderer;
+    const basePR = r.getPixelRatio();
+    // Exports render at the native device ratio (not the capped live-view ratio) times the scale
+    const w = window.innerWidth;
+    const h = Math.max(window.innerHeight, 1);
+    const maxSide = Math.min(r.capabilities.maxTextureSize, 8192);
+    const pr = Math.min(Math.min(window.devicePixelRatio || 1, 2) * scale, maxSide / Math.max(w, h));
+    if (pr !== basePR) {
+      r.setPixelRatio(pr);
+      r.setSize(w, h, false);
+      this.composer.setPixelRatio(pr);
+      this.composer.setSize(w, h);
+    }
+    try {
+      return this._capturePNG({ transparent, hideHelpers, restoreHelpers });
+    } finally {
+      if (pr !== basePR) {
+        r.setPixelRatio(basePR);
+        this.resize();
+        this.render(); // resizing clears the canvas; with on-demand rendering nothing else would redraw it
+      }
+    }
+  }
+
+  _capturePNG({ transparent = false, hideHelpers, restoreHelpers }) {
     const prevSky = this.skyMesh.visible;
     const prevFloor = this.floorGroup.visible;
     const prevFog = this.scene.fog;
@@ -276,7 +593,7 @@ export class StudioScene {
       this.renderer.setClearColor(0x000000, 0);
     }
 
-    this.renderer.render(this.scene, this.camera);
+    this.render();
     const dataUrl = this.canvas.toDataURL('image/png');
 
     if (transparent) {
@@ -287,7 +604,7 @@ export class StudioScene {
     }
 
     if (restoreHelpers) restoreHelpers();
-    this.renderer.render(this.scene, this.camera);
+    this.render();
     return dataUrl;
   }
 }

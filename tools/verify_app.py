@@ -145,7 +145,7 @@ def main() -> int:
                 "--virtual-time-budget=7000",
                 f"--screenshot={shot_path}",
                 f"{base_url}{query}",
-            ])
+            ], timeout=150)  # GTAO post-processing on CPU SwiftShader is slow
             assert shot_path.exists() and shot_path.stat().st_size > 15000, f"Screenshot missing/small: {shot_path}"
             print(f"Screenshot saved: {shot_path} ({shot_path.stat().st_size}B)")
         return 0

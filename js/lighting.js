@@ -5,12 +5,12 @@ export const LIGHTING_PRESETS = [
     id: 'studio_blue',
     name: '经典蓝调影棚',
     sub: '默认 · 雕塑侧逆立体光',
-    azimuth: 66,
-    elevation: 36,
-    intensity: 2.25,
+    azimuth: 78,
+    elevation: 34,
+    intensity: 3.0,
     ambient: 0.52,
     rim: 0.28,
-    color: '#fffaf0',
+    color: '#fbfcff',
     shadows: true,
   },
   {
@@ -19,7 +19,7 @@ export const LIGHTING_PRESETS = [
     sub: '强明暗立体雕塑',
     azimuth: -42,
     elevation: 36,
-    intensity: 2.35,
+    intensity: 3.1,
     ambient: 0.45,
     rim: 0.45,
     color: '#ffe8cc',
@@ -31,7 +31,7 @@ export const LIGHTING_PRESETS = [
     sub: '强调眉弓胸腹投影',
     azimuth: 18,
     elevation: 74,
-    intensity: 2.1,
+    intensity: 2.8,
     ambient: 0.72,
     rim: 0.15,
     color: '#ffffff',
@@ -43,7 +43,7 @@ export const LIGHTING_PRESETS = [
     sub: '边缘高光剪影',
     azimuth: 148,
     elevation: 28,
-    intensity: 2.6,
+    intensity: 3.2,
     ambient: 0.35,
     rim: 1.45,
     color: '#ffd9b3',
@@ -55,7 +55,7 @@ export const LIGHTING_PRESETS = [
     sub: '暖主光 + 冷轮廓',
     azimuth: 64,
     elevation: 32,
-    intensity: 2.0,
+    intensity: 2.7,
     ambient: 0.68,
     rim: 1.25,
     color: '#ffcf96',
@@ -70,18 +70,20 @@ export class StudioLighting {
     this.onChange = onChange;
 
     this.state = {
-      azimuth: 66,
-      elevation: 36,
-      intensity: 2.25,
+      azimuth: 78,
+      elevation: 34,
+      intensity: 3.0,
       ambient: 0.52,
       rim: 0.28,
-      color: '#fffaf0',
+      color: '#fbfcff',
       shadows: true,
       gizmoVisible: true,
     };
 
     // Cool sky fill + blue bounce ground gives classic Magic Poser blue core shadows
-    this.hemiLight = new THREE.HemisphereLight(0xcce4ff, 0x5874a8, this.state.ambient);
+    // Calibrated against the reference: shadow side ~ sRGB(55,70,100), lit side ~ (210,217,239).
+    // Saturated blue sky fill, dark blue bounce; only a small neutral IBL for gentle form variation.
+    this.hemiLight = new THREE.HemisphereLight(0xa9c8ff, 0x3c5080, this.state.ambient);
     this.scene.add(this.hemiLight);
 
     this.ambientLight = new THREE.AmbientLight(0x7ea4de, 0.22);
@@ -119,13 +121,13 @@ export class StudioLighting {
 
     const shaftMat = new THREE.MeshStandardMaterial({
       color: 0xe9c230,
-      emissive: 0x3b2c00,
+      emissive: 0x6e5200,
       roughness: 0.32,
       metalness: 0.42,
     });
     const tipMat = new THREE.MeshStandardMaterial({
       color: 0xf4cf3e,
-      emissive: 0x453400,
+      emissive: 0x7d5e00,
       roughness: 0.25,
       metalness: 0.45,
     });
@@ -243,8 +245,18 @@ export class StudioLighting {
     this.keyLight.color.set(this.state.color);
     this.keyLight.castShadow = this.state.shadows;
 
-    this.hemiLight.intensity = this.state.ambient;
-    this.ambientLight.intensity = 0.14 + this.state.ambient * 0.14;
+    // Fill = image-based light (directional variation keeps the form readable inside the shadow)
+    // + a weaker cool hemisphere for the blue shadow tint. A strong flat hemisphere/ambient
+    // fill (the old setup) lit every shadow plane to the same value and flattened the sculpt.
+    this.hemiLight.intensity = this.state.ambient * 1.25;
+    this.ambientLight.intensity = 0.0;
+    const envI = this.state.ambient * 0.18;
+    this.studioScene.envIntensity = envI;
+    this.scene.traverse((o) => {
+      if (o.isMesh && o.material && o.material.isMeshStandardMaterial && o.material.envMapIntensity !== envI) {
+        o.material.envMapIntensity = envI;
+      }
+    });
 
     const rimDir = new THREE.Vector3(-dir.x, Math.max(0.25, dir.y * 0.65), -dir.z).normalize();
     this.rimLight.position.copy(targetCenter).addScaledVector(rimDir, 4.0);
