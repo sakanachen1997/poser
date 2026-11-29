@@ -3,11 +3,21 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { decomposeSwingTwistY } from './joints.js';
 
 export const MODEL_CATALOG = {
-  male_pro: { key: 'male_pro', gender: 'male', label: '写实男性 Pro', file: 'male_pro.glb', pro: true },
-  female_pro: { key: 'female_pro', gender: 'female', label: '写实女性 Pro', file: 'female_pro.glb', pro: true },
-  male: { key: 'male', gender: 'male', label: '经典男性', file: 'male.glb', pro: false },
-  female: { key: 'female', gender: 'female', label: '经典女性', file: 'female.glb', pro: false },
+  male_anat: { key: 'male_anat', gender: 'male', label: '写实男性 解剖版', file: 'male_anat.glb', pro: true, family: 'anat' },
+  female_anat: { key: 'female_anat', gender: 'female', label: '写实女性 解剖版', file: 'female_anat.glb', pro: true, family: 'anat' },
+  male_pro: { key: 'male_pro', gender: 'male', label: '写实男性 Pro', file: 'male_pro.glb', pro: true, family: 'pro' },
+  female_pro: { key: 'female_pro', gender: 'female', label: '写实女性 Pro', file: 'female_pro.glb', pro: true, family: 'pro' },
+  male: { key: 'male', gender: 'male', label: '经典男性', file: 'male.glb', pro: false, family: 'classic' },
+  female: { key: 'female', gender: 'female', label: '经典女性', file: 'female.glb', pro: false, family: 'classic' },
 };
+
+export const DEFAULT_MODEL = 'male_anat';
+
+/** Same model family (anat / pro / classic) in the other gender. */
+export function modelKeyFor(gender, family) {
+  const hit = Object.values(MODEL_CATALOG).find((m) => m.gender === gender && m.family === family);
+  return hit ? hit.key : gender === 'female' ? 'female_anat' : 'male_anat';
+}
 
 export const MATERIAL_MODES = {
   plaster_shorts: {
@@ -40,6 +50,116 @@ export const MATERIAL_MODES = {
   },
 };
 
+/**
+ * Dual-Quaternion Skinning (DQS) shader patch.
+ * Linear blend skinning (three.js default) averages bone MATRICES, which shrinks volume wherever two
+ * bones disagree: elbows/knees collapse, shoulders/hips deflate, and twisting forearms pinch into a
+ * "candy wrapper". That collapse is the main source of the rubber/ragdoll look. DQS blends rigid
+ * transforms instead, so limbs keep their thickness while bending and twisting.
+ * uDQSBlend mixes LBS (0) -> DQS (1) and is shared by every figure.
+ */
+export const SKINNING_UNIFORMS = { uDQSBlend: { value: 1.0 } };
+
+const DQS_PARS = /* glsl */ `
+#ifdef USE_SKINNING
+  uniform float uDQSBlend;
+  vec4 dqsMatToQuat( const in mat3 m ) {
+    float tr = m[0][0] + m[1][1] + m[2][2];
+    vec4 q;
+    if ( tr > 0.0 ) {
+      float s = sqrt( tr + 1.0 ) * 2.0;
+      q = vec4( ( m[1][2] - m[2][1] ) / s, ( m[2][0] - m[0][2] ) / s, ( m[0][1] - m[1][0] ) / s, 0.25 * s );
+    } else if ( m[0][0] > m[1][1] && m[0][0] > m[2][2] ) {
+      float s = sqrt( 1.0 + m[0][0] - m[1][1] - m[2][2] ) * 2.0;
+      q = vec4( 0.25 * s, ( m[1][0] + m[0][1] ) / s, ( m[2][0] + m[0][2] ) / s, ( m[1][2] - m[2][1] ) / s );
+    } else if ( m[1][1] > m[2][2] ) {
+      float s = sqrt( 1.0 + m[1][1] - m[0][0] - m[2][2] ) * 2.0;
+      q = vec4( ( m[1][0] + m[0][1] ) / s, 0.25 * s, ( m[2][1] + m[1][2] ) / s, ( m[2][0] - m[0][2] ) / s );
+    } else {
+      float s = sqrt( 1.0 + m[2][2] - m[0][0] - m[1][1] ) * 2.0;
+      q = vec4( ( m[2][0] + m[0][2] ) / s, ( m[2][1] + m[1][2] ) / s, 0.25 * s, ( m[0][1] - m[1][0] ) / s );
+    }
+    return normalize( q );
+  }
+  // Rigid part of (uniformly scaled) bone matrix -> dual quaternion; scale returned separately
+  void dqsFromMatrix( const in mat4 M, out vec4 qr, out vec4 qd, out float sc ) {
+    sc = length( M[0].xyz );
+    mat3 R = mat3( M[0].xyz / sc, M[1].xyz / sc, M[2].xyz / sc );
+    qr = dqsMatToQuat( R );
+    vec3 t = M[3].xyz / sc;
+    qd = 0.5 * vec4( t * qr.w + cross( t, qr.xyz ), -dot( t, qr.xyz ) );
+  }
+#endif
+`;
+
+const DQS_SKINBASE = /* glsl */ `
+#include <skinbase_vertex>
+#ifdef USE_SKINNING
+  vec4 dqR = vec4( 0.0 );
+  vec4 dqD = vec4( 0.0 );
+  float dqS = 0.0;
+  {
+    vec4 r0; vec4 d0; float s0;
+    vec4 r1; vec4 d1; float s1;
+    vec4 r2; vec4 d2; float s2;
+    vec4 r3; vec4 d3; float s3;
+    dqsFromMatrix( bindMatrixInverse * boneMatX * bindMatrix, r0, d0, s0 );
+    dqsFromMatrix( bindMatrixInverse * boneMatY * bindMatrix, r1, d1, s1 );
+    dqsFromMatrix( bindMatrixInverse * boneMatZ * bindMatrix, r2, d2, s2 );
+    dqsFromMatrix( bindMatrixInverse * boneMatW * bindMatrix, r3, d3, s3 );
+    float w0 = skinWeight.x;
+    float w1 = skinWeight.y * ( dot( r0, r1 ) < 0.0 ? -1.0 : 1.0 );
+    float w2 = skinWeight.z * ( dot( r0, r2 ) < 0.0 ? -1.0 : 1.0 );
+    float w3 = skinWeight.w * ( dot( r0, r3 ) < 0.0 ? -1.0 : 1.0 );
+    dqR = w0 * r0 + w1 * r1 + w2 * r2 + w3 * r3;
+    dqD = w0 * d0 + w1 * d1 + w2 * d2 + w3 * d3;
+    dqS = skinWeight.x * s0 + skinWeight.y * s1 + skinWeight.z * s2 + skinWeight.w * s3;
+    float len = max( length( dqR ), 1e-6 );
+    dqR /= len;
+    dqD /= len;
+  }
+#endif
+`;
+
+const DQS_SKINNORMAL = /* glsl */ `
+#ifdef USE_SKINNING
+  vec3 lbsNormal = objectNormal;
+#endif
+#include <skinnormal_vertex>
+#ifdef USE_SKINNING
+  {
+    vec3 dqN = lbsNormal + 2.0 * cross( dqR.xyz, cross( dqR.xyz, lbsNormal ) + dqR.w * lbsNormal );
+    objectNormal = mix( objectNormal, dqN, uDQSBlend );
+  }
+#endif
+`;
+
+const DQS_SKINNING = /* glsl */ `
+#ifdef USE_SKINNING
+  vec3 dqsRestPos = transformed;
+#endif
+#include <skinning_vertex>
+#ifdef USE_SKINNING
+  {
+    vec3 p = dqsRestPos;
+    vec3 rp = p + 2.0 * cross( dqR.xyz, cross( dqR.xyz, p ) + dqR.w * p );
+    vec3 tr = 2.0 * ( dqR.w * dqD.xyz - dqD.w * dqR.xyz + cross( dqR.xyz, dqD.xyz ) );
+    vec3 dqPos = ( rp + tr ) * dqS;
+    transformed = mix( transformed, dqPos, uDQSBlend );
+  }
+#endif
+`;
+
+/** Inject DQS into any built-in material shader (standard or depth). */
+export function patchShaderForDQS(shader) {
+  shader.uniforms.uDQSBlend = SKINNING_UNIFORMS.uDQSBlend;
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <skinning_pars_vertex>', `#include <skinning_pars_vertex>\n${DQS_PARS}`)
+    .replace('#include <skinbase_vertex>', DQS_SKINBASE)
+    .replace('#include <skinnormal_vertex>', DQS_SKINNORMAL)
+    .replace('#include <skinning_vertex>', DQS_SKINNING);
+}
+
 export class MannequinManager {
   constructor(studioScene) {
     this.studioScene = studioScene;
@@ -54,7 +174,7 @@ export class MannequinManager {
   }
 
   async _fetchBuffer(modelKey) {
-    const entry = MODEL_CATALOG[modelKey] || MODEL_CATALOG.male_pro;
+    const entry = MODEL_CATALOG[modelKey] || MODEL_CATALOG[DEFAULT_MODEL];
     if (this.bufferCache.has(entry.key)) {
       return this.bufferCache.get(entry.key);
     }
@@ -69,7 +189,7 @@ export class MannequinManager {
   }
 
   async _instantiateFigure(modelKey, id) {
-    const entry = MODEL_CATALOG[modelKey] || MODEL_CATALOG.male_pro;
+    const entry = MODEL_CATALOG[modelKey] || MODEL_CATALOG[DEFAULT_MODEL];
     const gender = entry.gender;
     const buffer = await this._fetchBuffer(entry.key);
     const gltf = await new Promise((resolve, reject) => {
@@ -103,10 +223,20 @@ export class MannequinManager {
       throw new Error(`No SkinnedMesh found in ${entry.file}`);
     }
 
-    skinnedMesh.geometry.computeBoundingBox();
-    const restHeight = skinnedMesh.geometry.boundingBox
-      ? skinnedMesh.geometry.boundingBox.max.y - skinnedMesh.geometry.boundingBox.min.y
-      : gender === 'female' ? 1.66 : 1.78;
+    // Rest height from the base positions only. (geometry.computeBoundingBox() also adds every morph
+    // target's extents, which inflated the height of morph-carrying models and shifted the shorts.)
+    let restHeight = gender === 'female' ? 1.66 : 1.78;
+    {
+      const pos = skinnedMesh.geometry.attributes.position;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (let i = 0; i < pos.count; i++) {
+        const y = pos.getY(i);
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      if (Number.isFinite(minY) && maxY > minY) restHeight = maxY - minY;
+    }
 
     const spec = MATERIAL_MODES[this.materialMode];
     const uniforms = {
@@ -126,6 +256,7 @@ export class MannequinManager {
     mat.userData.studioUniforms = uniforms;
     mat.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, uniforms);
+      patchShaderForDQS(shader);
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
@@ -180,6 +311,10 @@ export class MannequinManager {
         );
     };
     skinnedMesh.material = mat;
+    // Shadow pass must deform with the same DQS skinning, or the cast shadow would not match the body
+    const depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+    depthMat.onBeforeCompile = (shader) => patchShaderForDQS(shader);
+    skinnedMesh.customDepthMaterial = depthMat;
 
     rootGroup.updateMatrixWorld(true);
     const restWorldQuats = {};
@@ -206,7 +341,7 @@ export class MannequinManager {
     };
   }
 
-  async spawnPrimary(modelKey = 'male_pro') {
+  async spawnPrimary(modelKey = DEFAULT_MODEL) {
     const id = `fig-${this._nextId++}`;
     const fig = await this._instantiateFigure(modelKey, id);
     this.figures.push(fig);
@@ -215,7 +350,7 @@ export class MannequinManager {
     return fig;
   }
 
-  async addSecondFigure(modelKey = 'female_pro') {
+  async addSecondFigure(modelKey = 'female_anat') {
     if (this.figures.length >= 2) {
       return this.figures[1];
     }
@@ -256,7 +391,7 @@ export class MannequinManager {
 
   async switchActiveModel(newModelKey) {
     const cur = this.getActiveFigure();
-    const targetKey = MODEL_CATALOG[newModelKey] ? newModelKey : 'male_pro';
+    const targetKey = MODEL_CATALOG[newModelKey] ? newModelKey : DEFAULT_MODEL;
     if (!cur || cur.modelKey === targetKey) return cur;
 
     const savedPose = this.exportFigurePose(cur);
@@ -276,8 +411,8 @@ export class MannequinManager {
 
   async switchActiveGender(newGender) {
     const cur = this.getActiveFigure();
-    const isPro = cur ? cur.modelKey.endsWith('_pro') : true;
-    const targetKey = newGender === 'female' ? (isPro ? 'female_pro' : 'female') : (isPro ? 'male_pro' : 'male');
+    const family = cur && MODEL_CATALOG[cur.modelKey] ? MODEL_CATALOG[cur.modelKey].family : 'anat';
+    const targetKey = modelKeyFor(newGender, family);
     return this.switchActiveModel(targetKey);
   }
 
@@ -294,6 +429,11 @@ export class MannequinManager {
       }
       fig.material.needsUpdate = true;
     }
+  }
+
+  /** 0 = classic linear blend skinning, 1 = volume-preserving dual quaternion skinning. */
+  setSkinningBlend(v) {
+    SKINNING_UNIFORMS.uDQSBlend.value = Math.max(0, Math.min(1, v));
   }
 
   setWireframe(enabled) {
@@ -331,6 +471,7 @@ export class MannequinManager {
     }
     fig.rootGroup.position.y = 0;
     fig.rootGroup.position.z = 0;
+    fig._clavRhythm = undefined;
     this.updateDynamicMuscles(fig);
     fig.rootGroup.updateMatrixWorld(true);
   }
@@ -406,6 +547,7 @@ export class MannequinManager {
         bone.quaternion.multiply(dq);
       }
     }
+    fig._clavRhythm = undefined;
 
     if (fig.bones.pelvis && poseData.pelvisOffset) {
       fig.bones.pelvis.position.copy(fig.restPos.pelvis).add(
@@ -493,6 +635,11 @@ export class MannequinManager {
       }
     };
 
+    if (dict.elbow_flex_l !== undefined) {
+      this._driveAnatomyCorrectives(fig, getST, setM, k);
+      return;
+    }
+
     for (const s of ['l', 'r']) {
       const elb = getST(`lowerarm_${s}`).tx;
       const sup = getST(`lowerarm_twist_${s}`).ty;
@@ -515,6 +662,35 @@ export class MannequinManager {
     const spineX = getST('spine_01').tx + getST('spine_02').tx + getST('spine_03').tx;
     setM('abs_crunch', Math.max(0, (spineX - 4) / 45) * k);
     setM('back_arch', Math.max(0, (-spineX - 4) / 38) * k);
+  }
+
+  /**
+   * Anatomy models: each pose-space corrective (Delta-Mush baked at a key pose, with the matching
+   * muscle contraction merged in) is driven by how far its joint is toward that key pose.
+   * Muscle tension scales the contraction part; correctives always stay mostly on.
+   */
+  _driveAnatomyCorrectives(fig, getST, setM, k) {
+    const ramp = (v, key) => Math.max(0, Math.min(1.15, v / key));
+    const merged = 0.6 + 0.4 * k;
+    for (const s of ['l', 'r']) {
+      const side = s === 'l' ? 1 : -1;
+      const elb = getST(`lowerarm_${s}`).tx;
+      const sh = getST(`upperarm_${s}`);
+      const hip = getST(`thigh_${s}`);
+      const knee = getST(`calf_${s}`).tx;
+      const foot = getST(`foot_${s}`).tx;
+      setM(`elbow_flex_${s}`, ramp(elb, 100) * merged);
+      setM(`shoulder_abd_${s}`, ramp(side * sh.tz, 110) * merged);
+      setM(`shoulder_flex_${s}`, ramp(sh.tx, 110) * merged);
+      setM(`hip_flex_${s}`, ramp(-hip.tx, 100) * merged);
+      setM(`hip_abd_${s}`, ramp(side * hip.tz, 45));
+      setM(`knee_flex_${s}`, ramp(knee, 130) * merged);
+      setM(`tricep_${s}`, (Math.max(0, (-elb - 8) / 30) + Math.max(0, (-sh.tx - 5) / 60)) * k);
+      setM(`calf_${s}`, Math.max(0, (foot - 4) / 38) * k);
+    }
+    const spineX = getST('spine_01').tx + getST('spine_02').tx + getST('spine_03').tx;
+    setM('spine_flex', ramp(spineX, 60) * merged);
+    setM('spine_ext', ramp(-spineX, 54) * merged);
   }
 
   exportAllSnapshot() {

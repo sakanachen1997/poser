@@ -9,14 +9,14 @@ export const HANDLE_DEFS = [
   { bone: 'upperarm_l', label: '左肩 L.Shoulder', shape: 'circle', detail: false },
   { bone: 'lowerarm_r', label: '右肘 R.Elbow', shape: 'circle', detail: false },
   { bone: 'lowerarm_l', label: '左肘 L.Elbow', shape: 'circle', detail: false },
-  { bone: 'hand_r', label: '右手腕 R.Wrist', shape: 'circle', detail: false, ikChain: 'arm_r' },
-  { bone: 'hand_l', label: '左手腕 L.Wrist', shape: 'circle', detail: false, ikChain: 'arm_l' },
+  { bone: 'hand_r', label: '右手腕 R.Wrist', shape: 'circle', detail: false, ikChain: 'arm_r', pinnable: true },
+  { bone: 'hand_l', label: '左手腕 L.Wrist', shape: 'circle', detail: false, ikChain: 'arm_l', pinnable: true },
   { bone: 'thigh_r', label: '右髋 R.Hip', shape: 'circle', detail: false, offsetLocal: [0, 0.01, 0.06] },
   { bone: 'thigh_l', label: '左髋 L.Hip', shape: 'circle', detail: false, offsetLocal: [0, 0.01, 0.06] },
   { bone: 'calf_r', label: '右膝 R.Knee', shape: 'circle', detail: false },
   { bone: 'calf_l', label: '左膝 L.Knee', shape: 'circle', detail: false },
-  { bone: 'foot_r', label: '右踝 R.Ankle', shape: 'circle', detail: false, ikChain: 'leg_r' },
-  { bone: 'foot_l', label: '左踝 L.Ankle', shape: 'circle', detail: false, ikChain: 'leg_l' },
+  { bone: 'foot_r', label: '右踝 R.Ankle', shape: 'circle', detail: false, ikChain: 'leg_r', pinnable: true },
+  { bone: 'foot_l', label: '左踝 L.Ankle', shape: 'circle', detail: false, ikChain: 'leg_l', pinnable: true },
 
   // 3 Cyan Squares (Torso centerline: chest -> abs -> navel/pelvis)
   { bone: 'spine_03', label: '上胸腔 Chest', shape: 'square', detail: false, offsetLocal: [0, 0.145, 0.085] },
@@ -37,22 +37,49 @@ const IK_CHAINS = {
   leg_r: { root: 'thigh_r', mid: 'calf_r', end: 'foot_r', isArm: false, side: -1 },
 };
 
+const LIMB_OF_END = { hand_l: 'arm_l', hand_r: 'arm_r', foot_l: 'leg_l', foot_r: 'leg_r' };
+
+/**
+ * Linked positional drag rigs (IK mode). Every handle follows the pointer; the listed
+ * ancestor bones share the motion (weight = how eagerly each bone rotates per CCD pass).
+ *  - free:      limbs whose pins are ignored while this handle is dragged (the handle's own limb)
+ *  - stabilize: bone whose world orientation is partially kept (head stays level when moving chest)
+ */
+const DRAG_RIGS = {
+  head: { chain: [['head', 0.5], ['neck_01', 0.45], ['spine_03', 0.18], ['spine_02', 0.12], ['spine_01', 0.08]] },
+  neck_01: { chain: [['neck_01', 0.3], ['spine_03', 0.42], ['spine_02', 0.3], ['spine_01', 0.2]], stabilize: ['head', 0.65] },
+  spine_03: { chain: [['spine_03', 0.32], ['spine_02', 0.45], ['spine_01', 0.35]], stabilize: ['head', 0.45] },
+  spine_01: { chain: [['spine_01', 0.75]], stabilize: ['head', 0.35] },
+  upperarm_l: { chain: [['clavicle_l', 0.75], ['spine_03', 0.12]] },
+  upperarm_r: { chain: [['clavicle_r', 0.75], ['spine_03', 0.12]] },
+  clavicle_l: { chain: [['clavicle_l', 0.8], ['spine_03', 0.1]] },
+  clavicle_r: { chain: [['clavicle_r', 0.8], ['spine_03', 0.1]] },
+  lowerarm_l: { chain: [['upperarm_l', 0.85], ['clavicle_l', 0.2], ['spine_03', 0.06]], free: ['arm_l'] },
+  lowerarm_r: { chain: [['upperarm_r', 0.85], ['clavicle_r', 0.2], ['spine_03', 0.06]], free: ['arm_r'] },
+  calf_l: { chain: [['thigh_l', 1.0]], free: ['leg_l'] },
+  calf_r: { chain: [['thigh_r', 1.0]], free: ['leg_r'] },
+  ball_l: { chain: [['foot_l', 0.9], ['calf_l', 0.25], ['thigh_l', 0.2]], free: ['leg_l'] },
+  ball_r: { chain: [['foot_r', 0.9], ['calf_r', 0.25], ['thigh_r', 0.2]], free: ['leg_r'] },
+};
+
 /**
  * Biomechanical Swing-Twist Cone & 1-DOF Hinge Limits (degrees relative to bone rest frame).
  * x = flexion/pitch swing, z = abduction/lateral swing, y = axial twist around bone Y.
+ * cone = superellipse exponent of the swing boundary (2 = ellipse, larger = squarer so that
+ * combined motions like "flexed + adducted" hip stay reachable instead of being sucked back).
  */
 export const SWING_TWIST_LIMITS = {
-  spine_01: { x: [-22, 28], z: [-20, 20], y: [-20, 20], cone: true },
-  spine_02: { x: [-20, 26], z: [-18, 18], y: [-20, 20], cone: true },
-  spine_03: { x: [-22, 26], z: [-20, 20], y: [-22, 22], cone: true },
-  neck_01: { x: [-32, 35], z: [-28, 28], y: [-38, 38], cone: true },
-  head: { x: [-32, 38], z: [-26, 26], y: [-45, 45], cone: true },
+  spine_01: { x: [-22, 28], z: [-20, 20], y: [-20, 20], cone: 2.6 },
+  spine_02: { x: [-20, 26], z: [-18, 18], y: [-20, 20], cone: 2.6 },
+  spine_03: { x: [-22, 26], z: [-20, 20], y: [-22, 22], cone: 2.6 },
+  neck_01: { x: [-32, 35], z: [-28, 28], y: [-38, 38], cone: 2.6 },
+  head: { x: [-32, 38], z: [-26, 26], y: [-45, 45], cone: 2.6 },
 
-  clavicle_l: { x: [-15, 18], z: [-12, 32], y: [-12, 12], cone: true },
-  clavicle_r: { x: [-15, 18], z: [-32, 12], y: [-12, 12], cone: true },
+  clavicle_l: { x: [-15, 18], z: [-12, 32], y: [-12, 12], cone: 3 },
+  clavicle_r: { x: [-15, 18], z: [-32, 12], y: [-12, 12], cone: 3 },
 
-  upperarm_l: { x: [-65, 135], z: [-35, 135], y: [-55, 65], cone: true },
-  upperarm_r: { x: [-65, 135], z: [-135, 35], y: [-65, 55], cone: true },
+  upperarm_l: { x: [-65, 135], z: [-35, 135], y: [-55, 65], cone: 4 },
+  upperarm_r: { x: [-65, 135], z: [-135, 35], y: [-65, 55], cone: 4 },
 
   // Elbows are strict 1-DOF hinges (+X flexes forearm onto bicep, -38 deg reaches straight arm)
   lowerarm_l: { x: [-38, 105], z: [-2, 2], y: [0, 0], hinge: true, twistTarget: 'lowerarm_twist_l' },
@@ -60,23 +87,24 @@ export const SWING_TWIST_LIMITS = {
   lowerarm_twist_l: { x: [0, 0], z: [0, 0], y: [-80, 85] },
   lowerarm_twist_r: { x: [0, 0], z: [0, 0], y: [-85, 80] },
 
-  hand_l: { x: [-60, 65], z: [-22, 28], y: [-12, 12], cone: true, twistTarget: 'lowerarm_twist_l' },
-  hand_r: { x: [-60, 65], z: [-28, 22], y: [-12, 12], cone: true, twistTarget: 'lowerarm_twist_r' },
+  hand_l: { x: [-60, 65], z: [-22, 28], y: [-12, 12], cone: 2.4, twistTarget: 'lowerarm_twist_l' },
+  hand_r: { x: [-60, 65], z: [-28, 22], y: [-12, 12], cone: 2.4, twistTarget: 'lowerarm_twist_r' },
 
-  thigh_l: { x: [-115, 42], z: [-25, 58], y: [-35, 42], cone: true },
-  thigh_r: { x: [-115, 42], z: [-58, 25], y: [-42, 35], cone: true },
+  thigh_l: { x: [-120, 35], z: [-32, 62], y: [-38, 45], cone: 4 },
+  thigh_r: { x: [-120, 35], z: [-62, 32], y: [-45, 38], cone: 4 },
 
   // Knees are strict 1-DOF hinges (+X bends shin backward toward -Z)
-  calf_l: { x: [0, 142], z: [-2, 2], y: [-10, 10], hinge: true },
-  calf_r: { x: [0, 142], z: [-2, 2], y: [-10, 10], hinge: true },
+  calf_l: { x: [0, 145], z: [-2, 2], y: [-10, 10], hinge: true },
+  calf_r: { x: [0, 145], z: [-2, 2], y: [-10, 10], hinge: true },
 
-  foot_l: { x: [-40, 48], z: [-20, 20], y: [-18, 18], cone: true },
-  foot_r: { x: [-40, 48], z: [-20, 20], y: [-18, 18], cone: true },
+  foot_l: { x: [-40, 48], z: [-20, 20], y: [-18, 18], cone: 2.4 },
+  foot_r: { x: [-40, 48], z: [-20, 20], y: [-18, 18], cone: 2.4 },
   ball_l: { x: [-45, 30], z: [-10, 10], y: [-8, 8], hinge: true },
   ball_r: { x: [-45, 30], z: [-10, 10], y: [-8, 8], hinge: true },
 };
 
 const _tmpV1 = new THREE.Vector3();
+const _Y = new THREE.Vector3(0, 1, 0);
 
 /**
  * Decompose deltaQ around local Y = (0,1,0) into swing (tilt in XZ) and twist (axial Y).
@@ -122,6 +150,40 @@ export function composeSwingTwistY(txDeg, tyDeg, tzDeg) {
   return swingQ.multiply(twistQ).normalize();
 }
 
+/** Clamp swing-twist degrees against a limit spec (pure, no side effects). */
+function clampSwingTwist(lim, st) {
+  let { tx, ty, tz } = st;
+  ty = Math.max(lim.y[0], Math.min(lim.y[1], ty));
+  tx = Math.max(lim.x[0], Math.min(lim.x[1], tx));
+  tz = Math.max(lim.z[0], Math.min(lim.z[1], tz));
+  if (!lim.hinge && lim.cone) {
+    const p = typeof lim.cone === 'number' ? lim.cone : 2;
+    const rx = tx >= 0 ? Math.max(1, lim.x[1]) : Math.max(1, -lim.x[0]);
+    const rz = tz >= 0 ? Math.max(1, lim.z[1]) : Math.max(1, -lim.z[0]);
+    const f = Math.pow(Math.abs(tx) / rx, p) + Math.pow(Math.abs(tz) / rz, p);
+    if (f > 1.0) {
+      const k = Math.pow(f, -1 / p);
+      tx *= k;
+      tz *= k;
+    }
+  }
+  return { tx, ty, tz };
+}
+
+function quatAngle(a, b) {
+  const d = Math.abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w);
+  return 2 * Math.acos(Math.min(1, d));
+}
+
+/** Signed rotation angle of a (world) quaternion about a unit axis (its twist component). */
+function twistAngleAbout(q, axis) {
+  const p = q.x * axis.x + q.y * axis.y + q.z * axis.z;
+  let a = 2 * Math.atan2(p, q.w);
+  if (a > Math.PI) a -= 2 * Math.PI;
+  if (a < -Math.PI) a += 2 * Math.PI;
+  return a;
+}
+
 export class JointController {
   constructor(studioScene, mannequinMgr, overlayEl, { onSelect, onTransform, onCommit }) {
     this.studioScene = studioScene;
@@ -139,6 +201,9 @@ export class JointController {
     this.pelvisDragMove = false;
     this.selectedBoneName = null;
     this.poleAngles = { arm_l: 0, arm_r: 0, leg_l: 0, leg_r: 0 };
+    // Pinned end effectors stay put while OTHER joints are dragged in linked (IK) mode.
+    this.pins = { hand_l: false, hand_r: false, foot_l: true, foot_r: true };
+    this._drag = null;
 
     this.transformControls = new TransformControls(studioScene.camera, studioScene.canvas);
     this.transformControls.setMode('rotate');
@@ -148,8 +213,13 @@ export class JointController {
     this.transformControls.enabled = false;
     studioScene.scene.add(this.transformControls);
 
+    this._gizmoPrevQ = null;
     this.transformControls.addEventListener('dragging-changed', (e) => {
       this.studioScene.controls.enabled = !e.value;
+      const fig = this.mannequinMgr.getActiveFigure();
+      const bone = fig && this.selectedBoneName ? fig.bones[this.selectedBoneName] : null;
+      this._gizmoPrevQ = e.value && bone ? bone.quaternion.clone() : null;
+      this._gizmoRawQ = e.value && bone ? bone.quaternion.clone() : null;
       if (!e.value && this.onCommit) {
         this.onCommit();
       }
@@ -159,7 +229,7 @@ export class JointController {
       const fig = this.mannequinMgr.getActiveFigure();
       if (!fig || !this.selectedBoneName) return;
       if (this.limitsEnabled && this.transformControls.mode === 'rotate') {
-        this.clampBoneSwingTwist(fig, this.selectedBoneName);
+        this.gizmoStep(fig, this.selectedBoneName, fig.bones[this.selectedBoneName].quaternion.clone());
       } else {
         this.mannequinMgr.updateTwistBones(fig);
       }
@@ -169,6 +239,26 @@ export class JointController {
 
     this._buildOverlayHandles();
     this._bindCanvasPick();
+  }
+
+  /**
+   * Rotation-ring step. TransformControls proposes an absolute rotation from the drag start, which
+   * can wrap past 180deg while the bone is held at its limit. We apply only the incremental ring
+   * motion to the last valid pose, so the limb stops at the limit and reverses immediately — it
+   * never teleports to the opposite limit.
+   */
+  gizmoStep(fig, boneName, rawQ) {
+    const bone = fig.bones[boneName];
+    if (!bone) return;
+    if (!this._gizmoPrevQ || !this._gizmoRawQ) {
+      this._gizmoPrevQ = bone.quaternion.clone();
+      this._gizmoRawQ = rawQ.clone();
+    }
+    const inc = this._gizmoRawQ.clone().invert().multiply(rawQ).normalize();
+    this._gizmoRawQ = rawQ.clone();
+    bone.quaternion.copy(this._gizmoPrevQ).multiply(inc).normalize();
+    this.clampBoneSwingTwist(fig, boneName, this._gizmoPrevQ);
+    this._gizmoPrevQ = bone.quaternion.clone();
   }
 
   _buildOverlayHandles() {
@@ -187,6 +277,7 @@ export class JointController {
       this.overlayEl.appendChild(el);
       this.handleMap.set(def.bone, { def, el });
     }
+    this._syncPinClasses();
   }
 
   _attachHandleDrag(el, def) {
@@ -196,10 +287,19 @@ export class JointController {
     let startY = 0;
     let lastX = 0;
     let lastY = 0;
-    let ikPlane = new THREE.Plane();
-    let ikStartTarget = new THREE.Vector3();
-    let raycaster = new THREE.Raycaster();
-    let ndc = new THREE.Vector2();
+    const raycaster = new THREE.Raycaster();
+    const ndc = new THREE.Vector2();
+
+    const pointerToTarget = (e) => {
+      if (!this._drag) return null;
+      const rect = this.studioScene.canvas.getBoundingClientRect();
+      ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(ndc, this.studioScene.camera);
+      const hit = new THREE.Vector3();
+      if (!raycaster.ray.intersectPlane(this._drag.plane, hit)) return null;
+      return hit.add(this._drag.grabOffset);
+    };
 
     el.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
@@ -217,12 +317,15 @@ export class JointController {
       this.studioScene.controls.enabled = false;
       el.setPointerCapture(e.pointerId);
 
-      const bone = fig.bones[def.bone];
-      if (bone) {
-        bone.getWorldPosition(ikStartTarget);
-        const camDir = new THREE.Vector3();
-        this.studioScene.camera.getWorldDirection(camDir);
-        ikPlane.setFromNormalAndCoplanarPoint(camDir, ikStartTarget);
+      this.beginHandleDrag(fig, def.bone);
+      // Grab offset so the joint does not jump to the exact pointer position on the first move
+      const rect = this.studioScene.canvas.getBoundingClientRect();
+      ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(ndc, this.studioScene.camera);
+      const hit = new THREE.Vector3();
+      if (this._drag && raycaster.ray.intersectPlane(this._drag.plane, hit)) {
+        this._drag.grabOffset.copy(this._drag.startPoint).sub(hit);
       }
     });
 
@@ -236,28 +339,19 @@ export class JointController {
       lastY = e.clientY;
 
       const fig = this.mannequinMgr.getActiveFigure();
-      if (!fig) return;
-      const bone = fig.bones[def.bone];
-      if (!bone) return;
+      if (!fig || !fig.bones[def.bone]) return;
 
-      if (def.ikChain && this.ikEnabled) {
-        const rect = this.studioScene.canvas.getBoundingClientRect();
-        ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-        ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-        raycaster.setFromCamera(ndc, this.studioScene.camera);
-        const hitPt = new THREE.Vector3();
-        if (raycaster.ray.intersectPlane(ikPlane, hitPt)) {
-          this.solveTwoBoneIK(fig, def.ikChain, hitPt);
-        }
+      if (this.ikEnabled) {
+        const target = pointerToTarget(e);
+        if (target) this.dragHandleTo(fig, def.bone, target);
       } else if (def.bone === 'pelvis' && this.pelvisDragMove) {
         const cam = this.studioScene.camera;
         const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
         const up = new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion);
         const dist = cam.position.distanceTo(fig.rootGroup.position);
         const factor = dist * 0.0014;
-        bone.position.addScaledVector(right, dx * factor);
-        bone.position.addScaledVector(up, -dy * factor);
-        fig.rootGroup.updateMatrixWorld(true);
+        const worldDelta = right.multiplyScalar(dx * factor).addScaledVector(up, -dy * factor);
+        this._translatePelvisWorld(fig, worldDelta);
       } else {
         this._rotateBoneScreenSpace(fig, def.bone, dx, dy);
       }
@@ -268,6 +362,7 @@ export class JointController {
     const endDrag = () => {
       if (!dragging) return;
       dragging = false;
+      this._drag = null;
       this.studioScene.controls.enabled = true;
       if (moved && this.onCommit) {
         this.onCommit();
@@ -276,6 +371,13 @@ export class JointController {
 
     el.addEventListener('pointerup', endDrag);
     el.addEventListener('pointercancel', endDrag);
+
+    if (def.pinnable) {
+      el.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        this.togglePin(def.bone);
+      });
+    }
   }
 
   _bindCanvasPick() {
@@ -314,6 +416,311 @@ export class JointController {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Pins
+  // ---------------------------------------------------------------------------
+
+  togglePin(boneName) {
+    if (!(boneName in this.pins)) return false;
+    this.pins[boneName] = !this.pins[boneName];
+    this._syncPinClasses();
+    if (this.onSelect) this.onSelect(this.selectedBoneName);
+    return this.pins[boneName];
+  }
+
+  _syncPinClasses() {
+    if (!this.handleMap) return;
+    for (const [b, item] of this.handleMap.entries()) {
+      item.el.classList.toggle('pinned', !!this.pins[b]);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Linked positional drag (IK mode) — every handle follows the pointer
+  // ---------------------------------------------------------------------------
+
+  _handleDef(boneName) {
+    return HANDLE_DEFS.find((d) => d.bone === boneName) || { bone: boneName };
+  }
+
+  _handleAnchorBone(fig, boneName) {
+    return boneName === 'spine_01' && fig.bones.spine_02 ? fig.bones.spine_02 : fig.bones[boneName];
+  }
+
+  /**
+   * Point the solver actually drives: the handle offset projected onto the bone axis. Keeping the
+   * effector on the axis means sideways drags bend/swing joints instead of secretly twisting them.
+   */
+  effectorWorldPosition(fig, boneName, out = new THREE.Vector3()) {
+    const def = this._handleDef(boneName);
+    const anchor = this._handleAnchorBone(fig, boneName);
+    if (!anchor) return out.set(0, 0, 0);
+    out.set(0, def.offsetLocal ? def.offsetLocal[1] : 0, 0);
+    return out.applyMatrix4(anchor.matrixWorld);
+  }
+
+  /** World position of the visible handle (bone origin + its local display offset). */
+  handleWorldPosition(fig, boneName, out = new THREE.Vector3()) {
+    const def = this._handleDef(boneName);
+    const anchor = this._handleAnchorBone(fig, boneName);
+    if (!anchor) return out.set(0, 0, 0);
+    if (def.offsetLocal) out.set(def.offsetLocal[0], def.offsetLocal[1], def.offsetLocal[2]);
+    else out.set(0, 0, 0);
+    return out.applyMatrix4(anchor.matrixWorld);
+  }
+
+  /** Start a linked drag: remembers drag plane and the world placement of all pinned effectors. */
+  beginHandleDrag(fig, boneName) {
+    fig.rootGroup.updateMatrixWorld(true);
+    const startPoint = this.handleWorldPosition(fig, boneName);
+    const camDir = new THREE.Vector3();
+    this.studioScene.camera.getWorldDirection(camDir);
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, startPoint);
+
+    const rig = DRAG_RIGS[boneName] || {};
+    const free = new Set(rig.free || []);
+    if (LIMB_OF_END[boneName]) free.add(LIMB_OF_END[boneName]);
+    const pinTargets = [];
+    for (const [endName, on] of Object.entries(this.pins)) {
+      if (!on || !fig.bones[endName]) continue;
+      const limb = LIMB_OF_END[endName];
+      if (free.has(limb)) continue;
+      const pos = new THREE.Vector3();
+      const q = new THREE.Quaternion();
+      fig.bones[endName].getWorldPosition(pos);
+      fig.bones[endName].getWorldQuaternion(q);
+      pinTargets.push({ limb, endName, pos, q });
+    }
+    const effStart = this.effectorWorldPosition(fig, boneName);
+    const pelvis = fig.bones.pelvis;
+    const startPose = pelvis
+      ? {
+          pelvisPos: pelvis.position.clone(),
+          pelvisQ: pelvis.quaternion.clone(),
+          spine01Q: fig.bones.spine_01 ? fig.bones.spine_01.quaternion.clone() : null,
+          handle: startPoint.clone(),
+          otherHip: (() => {
+            const o = boneName === 'thigh_l' ? fig.bones.thigh_r : fig.bones.thigh_l;
+            return o ? o.getWorldPosition(new THREE.Vector3()) : new THREE.Vector3();
+          })(),
+        }
+      : null;
+    this._drag = {
+      startPose,
+      fig,
+      boneName,
+      plane,
+      effOffset: startPoint.clone().sub(effStart),
+      startPoint: startPoint.clone(),
+      grabOffset: new THREE.Vector3(),
+      pinTargets,
+    };
+    return this._drag;
+  }
+
+  /** Move the given handle toward a world-space target, letting the upstream joints follow. */
+  dragHandleTo(fig, boneName, target) {
+    if (!this._drag || this._drag.fig !== fig || this._drag.boneName !== boneName) {
+      this.beginHandleDrag(fig, boneName);
+    }
+    const drag = this._drag;
+    // Solve for the on-axis effector; the visible handle keeps its constant offset from it
+    const effTarget = target.clone().sub(drag.effOffset);
+
+    if (IK_CHAINS[LIMB_OF_END[boneName]]) {
+      const chainKey = LIMB_OF_END[boneName];
+      if (IK_CHAINS[chainKey].isArm) this._reachAssist(fig, chainKey, target);
+      this.solveTwoBoneIK(fig, chainKey, target);
+    } else if (boneName === 'pelvis' && drag.startPose) {
+      // Absolute from drag start (stable even when pinned legs pull the pelvis back)
+      fig.bones.pelvis.position.copy(drag.startPose.pelvisPos);
+      this._translatePelvisWorld(fig, target.clone().sub(drag.startPose.handle));
+    } else if ((boneName === 'thigh_l' || boneName === 'thigh_r') && drag.startPose) {
+      this._dragHip(fig, boneName, target, drag.startPose);
+    } else if (DRAG_RIGS[boneName]) {
+      this._solveCCD(fig, boneName, effTarget, DRAG_RIGS[boneName]);
+    }
+
+    this._applyPins(fig, drag.pinTargets);
+    if (boneName === 'pelvis' || boneName === 'thigh_l' || boneName === 'thigh_r') {
+      this._settlePelvisForPins(fig, drag.pinTargets);
+    }
+    this.mannequinMgr.updateTwistBones(fig);
+    fig.rootGroup.updateMatrixWorld(true);
+  }
+
+  _solveCCD(fig, boneName, target, rig) {
+    const eff = new THREE.Vector3();
+    const jp = new THREE.Vector3();
+    const toE = new THREE.Vector3();
+    const toT = new THREE.Vector3();
+    const stab = rig.stabilize && fig.bones[rig.stabilize[0]] ? rig.stabilize : null;
+    const stabWQ = new THREE.Quaternion();
+    if (stab) fig.bones[stab[0]].getWorldQuaternion(stabWQ);
+    const startQ = rig.chain.map(([bname]) => (fig.bones[bname] ? fig.bones[bname].quaternion.clone() : null));
+
+    for (let iter = 0; iter < 14; iter++) {
+      for (const [bname, weight] of rig.chain) {
+        const bone = fig.bones[bname];
+        if (!bone) continue;
+        fig.rootGroup.updateMatrixWorld(true);
+        this.effectorWorldPosition(fig, boneName, eff);
+        if (eff.distanceToSquared(target) < 1e-7) break;
+        bone.getWorldPosition(jp);
+        toE.copy(eff).sub(jp);
+        if (toE.lengthSq() < 1e-6) continue;
+        // Tangential linearisation: only the part of (target - effector) that this joint can produce
+        // by rotating is used, so targets "behind" the joint never cause 180deg flips.
+        const dir = toE.clone().normalize();
+        const err = target.clone().sub(eff);
+        err.addScaledVector(dir, -err.dot(dir));
+        toT.copy(toE).add(err);
+        if (toT.lengthSq() < 1e-6) continue;
+        const full = new THREE.Quaternion().setFromUnitVectors(dir, toT.normalize());
+        // Cap the per-pass rotation so unreachable targets never make a joint whip around
+        const ang = quatAngle(full, new THREE.Quaternion());
+        const maxStep = THREE.MathUtils.degToRad(10);
+        const t = Math.min(weight, ang > 1e-6 ? maxStep / ang : weight);
+        const part = new THREE.Quaternion().slerp(full, t);
+        this._applyWorldDeltaToBone(fig, bname, part, { preserveTwist: 'keep', skipTwistBones: true });
+      }
+    }
+
+    // Per-event damping: when the target is unreachable the best pose can slide quickly around the
+    // limit boundary; cap each bone's change per pointer event so it glides instead of snapping.
+    const maxPerEvent = THREE.MathUtils.degToRad(rig.maxPerEventDeg || 7);
+    rig.chain.forEach(([bname], k) => {
+      const bone = fig.bones[bname];
+      if (!bone || !startQ[k]) return;
+      const ang = quatAngle(startQ[k], bone.quaternion);
+      if (ang > maxPerEvent) {
+        bone.quaternion.slerpQuaternions(startQ[k], bone.quaternion.clone(), maxPerEvent / ang);
+        if (this.limitsEnabled) this.clampBoneSwingTwist(fig, bname, startQ[k], { skipTwistBones: true });
+      }
+    });
+
+    if (stab) {
+      const sb = fig.bones[stab[0]];
+      fig.rootGroup.updateMatrixWorld(true);
+      const pwq = new THREE.Quaternion();
+      sb.parent.getWorldQuaternion(pwq);
+      const wantLocal = pwq.invert().multiply(stabWQ).normalize();
+      const prev = sb.quaternion.clone();
+      sb.quaternion.slerp(wantLocal, stab[1]);
+      if (this.limitsEnabled) this.clampBoneSwingTwist(fig, stab[0], prev, { skipTwistBones: true });
+    }
+    fig.rootGroup.updateMatrixWorld(true);
+  }
+
+  /** When the wrist target is beyond arm reach, let clavicle + spine lean toward it. */
+  _reachAssist(fig, chainKey, target) {
+    const spec = IK_CHAINS[chainKey];
+    const A = new THREE.Vector3();
+    const B = new THREE.Vector3();
+    const C = new THREE.Vector3();
+    fig.rootGroup.updateMatrixWorld(true);
+    fig.bones[spec.root].getWorldPosition(A);
+    fig.bones[spec.mid].getWorldPosition(B);
+    fig.bones[spec.end].getWorldPosition(C);
+    const reach = (A.distanceTo(B) + B.distanceTo(C)) * 0.985;
+    const dist = A.distanceTo(target);
+    if (dist <= reach) return;
+    const s = chainKey.endsWith('_l') ? 'l' : 'r';
+    const shoulderTarget = A.clone().add(target.clone().sub(A).normalize().multiplyScalar(dist - reach));
+    this._solveCCD(fig, `upperarm_${s}`, shoulderTarget, {
+      chain: [[`clavicle_${s}`, 0.6], ['spine_03', 0.35], ['spine_02', 0.3], ['spine_01', 0.2]],
+      stabilize: ['head', 0.4],
+    });
+  }
+
+  /**
+   * Hip handle: hip hike (tilt about the other hip) + hip shift (pelvis translate); the lower spine
+   * counter-rotates so the chest stays upright (contrapposto). Solved absolutely from the drag start.
+   */
+  _dragHip(fig, boneName, target, start) {
+    const pelvis = fig.bones.pelvis;
+    if (!pelvis || !pelvis.parent) return;
+    pelvis.position.copy(start.pelvisPos);
+    pelvis.quaternion.copy(start.pelvisQ);
+    if (start.spine01Q && fig.bones.spine_01) fig.bones.spine_01.quaternion.copy(start.spine01Q);
+    fig.rootGroup.updateMatrixWorld(true);
+
+    const O = start.otherHip;
+    const from = start.handle.clone().sub(O);
+    const to = target.clone().sub(O);
+    if (from.lengthSq() > 1e-6 && to.lengthSq() > 1e-6) {
+      const full = new THREE.Quaternion().setFromUnitVectors(from.normalize(), to.normalize());
+      const ang = quatAngle(full, new THREE.Quaternion());
+      const maxTilt = THREE.MathUtils.degToRad(18);
+      const tilt = new THREE.Quaternion().slerp(full, Math.min(0.6, ang > 1e-6 ? maxTilt / ang : 0.6));
+      const P = new THREE.Vector3();
+      pelvis.getWorldPosition(P);
+      const newP = P.clone().sub(O).applyQuaternion(tilt).add(O);
+      this._translatePelvisWorld(fig, newP.sub(P), { skipUpdate: true });
+      this._applyWorldDeltaToBone(fig, 'pelvis', tilt, { noLimit: true, skipTwistBones: true });
+      const counter = new THREE.Quaternion().slerp(tilt.clone().invert(), 0.8);
+      this._applyWorldDeltaToBone(fig, 'spine_01', counter, { skipTwistBones: true });
+    }
+    fig.rootGroup.updateMatrixWorld(true);
+    const H2 = this.handleWorldPosition(fig, boneName);
+    this._translatePelvisWorld(fig, target.clone().sub(H2));
+  }
+
+  _translatePelvisWorld(fig, worldDelta, { skipUpdate = false } = {}) {
+    const pelvis = fig.bones.pelvis;
+    if (!pelvis || !pelvis.parent) return;
+    fig.rootGroup.updateMatrixWorld(true);
+    const P = new THREE.Vector3();
+    pelvis.getWorldPosition(P);
+    P.add(worldDelta);
+    pelvis.parent.worldToLocal(P);
+    pelvis.position.copy(P);
+    if (!skipUpdate) fig.rootGroup.updateMatrixWorld(true);
+  }
+
+  /** Re-solve pinned limbs so their hands/feet keep world position and orientation. */
+  _applyPins(fig, pinTargets) {
+    if (!pinTargets || !pinTargets.length) return;
+    const cur = new THREE.Vector3();
+    const curQ = new THREE.Quaternion();
+    for (const pin of pinTargets) {
+      fig.rootGroup.updateMatrixWorld(true);
+      fig.bones[pin.endName].getWorldPosition(cur);
+      fig.bones[pin.endName].getWorldQuaternion(curQ);
+      // Already in place (e.g. torso drag did not affect this limb): don't touch it, so a straight
+      // leg is not bent by the IK reach margin.
+      if (cur.distanceToSquared(pin.pos) < 1e-8 && quatAngle(curQ, pin.q) < 1e-3) continue;
+      this.solveTwoBoneIK(fig, pin.limb, pin.pos, { poleMode: 'current', endWorldQ: pin.q, skipTwistBones: true });
+    }
+  }
+
+  /** If a pinned leg cannot reach its foot (pelvis pulled too far), pull the pelvis back. */
+  _settlePelvisForPins(fig, pinTargets) {
+    const legs = (pinTargets || []).filter((p) => p.limb.startsWith('leg'));
+    if (!legs.length) return;
+    const cur = new THREE.Vector3();
+    for (let i = 0; i < 4; i++) {
+      fig.rootGroup.updateMatrixWorld(true);
+      const corr = new THREE.Vector3();
+      let n = 0;
+      for (const pin of legs) {
+        fig.bones[pin.endName].getWorldPosition(cur);
+        const miss = pin.pos.clone().sub(cur);
+        if (miss.length() > 0.003) {
+          corr.add(miss);
+          n++;
+        }
+      }
+      if (!n) break;
+      this._translatePelvisWorld(fig, corr.multiplyScalar(1 / legs.length));
+      this._applyPins(fig, pinTargets);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // FK screen-space rotation (IK mode off)
+  // ---------------------------------------------------------------------------
+
   _rotateBoneScreenSpace(fig, boneName, dx, dy) {
     const lim = SWING_TWIST_LIMITS[boneName];
 
@@ -322,6 +729,7 @@ export class JointController {
       const bone = fig.bones[boneName];
       const restQ = fig.restQuats[boneName];
       if (!bone || !restQ) return;
+      const prev = bone.quaternion.clone();
       const dq = restQ.clone().invert().multiply(bone.quaternion).normalize();
       const st = decomposeSwingTwistY(dq);
       const flexDelta = (boneName.startsWith('calf_') ? dy : -dy) * 0.55;
@@ -336,7 +744,7 @@ export class JointController {
         tst.ty += dx * 0.55;
         tb.quaternion.copy(trq).multiply(composeSwingTwistY(0, tst.ty, 0)).normalize();
       }
-      this.clampBoneSwingTwist(fig, boneName);
+      this.clampBoneSwingTwist(fig, boneName, prev);
       fig.rootGroup.updateMatrixWorld(true);
       return;
     }
@@ -354,15 +762,20 @@ export class JointController {
 
     if (boneName === 'spine_01' && fig.bones.spine_02) {
       const half = new THREE.Quaternion().slerpQuaternions(new THREE.Quaternion(), worldDelta, 0.52);
-      this._applyWorldDeltaToBone(fig, 'spine_01', half);
-      this._applyWorldDeltaToBone(fig, 'spine_02', half);
+      this._applyWorldDeltaToBone(fig, 'spine_01', half, { preserveTwist: true });
+      this._applyWorldDeltaToBone(fig, 'spine_02', half, { preserveTwist: true });
       return;
     }
 
-    this._applyWorldDeltaToBone(fig, boneName, worldDelta);
+    this._applyWorldDeltaToBone(fig, boneName, worldDelta, { preserveTwist: true });
   }
 
-  _applyWorldDeltaToBone(fig, boneName, worldDelta) {
+  /**
+   * Apply a world-space rotation delta to a bone.
+   * preserveTwist: only the component of the delta about the bone's own axis changes its twist,
+   * so dragging a raised limb around never secretly accumulates axial twist (swing-twist holonomy).
+   */
+  _applyWorldDeltaToBone(fig, boneName, worldDelta, { preserveTwist = false, noLimit = false, skipTwistBones = false } = {}) {
     const bone = fig.bones[boneName];
     if (!bone || !bone.parent) return;
     fig.rootGroup.updateMatrixWorld(true);
@@ -371,92 +784,149 @@ export class JointController {
     bone.parent.getWorldQuaternion(parentWorldQ);
     const curWorldQ = new THREE.Quaternion();
     bone.getWorldQuaternion(curWorldQ);
+    const prevLocal = bone.quaternion.clone();
 
     const nextWorldQ = worldDelta.clone().multiply(curWorldQ).normalize();
     const nextLocalQ = parentWorldQ.clone().invert().multiply(nextWorldQ).normalize();
-    bone.quaternion.copy(nextLocalQ);
 
-    if (this.limitsEnabled) {
-      this.clampBoneSwingTwist(fig, boneName);
+    const restQ = fig.restQuats[boneName];
+    const lim = SWING_TWIST_LIMITS[boneName];
+    if (preserveTwist && restQ && lim && !lim.hinge) {
+      const boneAxisW = _Y.clone().applyQuaternion(curWorldQ).normalize();
+      const explicitTwistDeg = preserveTwist === 'keep' ? 0 : THREE.MathUtils.radToDeg(twistAngleAbout(worldDelta, boneAxisW));
+      const prevST = decomposeSwingTwistY(restQ.clone().invert().multiply(prevLocal));
+      const nextST = decomposeSwingTwistY(restQ.clone().invert().multiply(nextLocalQ));
+      bone.quaternion
+        .copy(restQ)
+        .multiply(composeSwingTwistY(nextST.tx, prevST.ty + explicitTwistDeg, nextST.tz))
+        .normalize();
     } else {
+      bone.quaternion.copy(nextLocalQ);
+    }
+
+    if (this.limitsEnabled && !noLimit) {
+      this.clampBoneSwingTwist(fig, boneName, prevLocal, { skipTwistBones });
+    } else if (!skipTwistBones) {
       this.mannequinMgr.updateTwistBones(fig);
     }
     fig.rootGroup.updateMatrixWorld(true);
   }
 
+  // ---------------------------------------------------------------------------
+  // Limits
+  // ---------------------------------------------------------------------------
+
+  _clampedLocal(fig, boneName, localQ) {
+    const lim = SWING_TWIST_LIMITS[boneName];
+    const restQ = fig.restQuats[boneName];
+    const st = decomposeSwingTwistY(restQ.clone().invert().multiply(localQ).normalize());
+    const c = clampSwingTwist(lim, st);
+    return {
+      q: restQ.clone().multiply(composeSwingTwistY(c.tx, c.ty, c.tz)).normalize(),
+      excessY: st.ty - c.ty,
+    };
+  }
+
   /**
    * True biomechanical Swing-Twist Cone & 1-DOF Hinge constraint + Scapulohumeral clavicle rhythm.
+   * prevQ (optional): last valid local rotation. When the plain clamp would teleport the bone
+   * (e.g. a rotation that wrapped past 180deg flips to the opposite limit), we instead stop at the
+   * last valid point on the path from prevQ, so joints never jump.
    */
-  clampBoneSwingTwist(fig, boneName) {
+  clampBoneSwingTwist(fig, boneName, prevQ = null, { skipTwistBones = false } = {}) {
     const lim = SWING_TWIST_LIMITS[boneName];
     const bone = fig.bones[boneName];
     const restQ = fig.restQuats[boneName];
     if (!lim || !bone || !restQ) {
-      this.mannequinMgr.updateTwistBones(fig);
+      if (!skipTwistBones) this.mannequinMgr.updateTwistBones(fig);
       return;
     }
 
-    const deltaQ = restQ.clone().invert().multiply(bone.quaternion).normalize();
-    let { tx, ty, tz } = decomposeSwingTwistY(deltaQ);
+    const proposed = bone.quaternion.clone();
+    let result = this._clampedLocal(fig, boneName, proposed);
+
+    if (prevQ) {
+      const angProp = quatAngle(prevQ, proposed);
+      const angClamp = quatAngle(prevQ, result.q);
+      // A clamp may slide along the boundary a little, but never further than the input moved and
+      // never more than 20deg in one event (that only happens when the clamp wrapped to the far side).
+      if (angClamp > Math.min(angProp + THREE.MathUtils.degToRad(2.5), THREE.MathUtils.degToRad(20))) {
+        // Discontinuous clamp: walk the path prev -> proposed and keep the furthest valid point
+        const within = (q) => quatAngle(this._clampedLocal(fig, boneName, q).q, q) < THREE.MathUtils.degToRad(0.4);
+        let lo = 0;
+        let hi = 1;
+        const tmp = new THREE.Quaternion();
+        for (let i = 0; i < 14; i++) {
+          const mid = (lo + hi) * 0.5;
+          tmp.slerpQuaternions(prevQ, proposed, mid);
+          if (within(tmp)) lo = mid;
+          else hi = mid;
+        }
+        tmp.slerpQuaternions(prevQ, proposed, lo);
+        result = this._clampedLocal(fig, boneName, tmp);
+        result.excessY = 0;
+      }
+    }
 
     // Route disallowed axial twist from hinge/wrist onto forearm pronation/supination
-    if (lim.twistTarget && fig.bones[lim.twistTarget]) {
-      const excessY = ty - Math.max(lim.y[0], Math.min(lim.y[1], ty));
-      if (Math.abs(excessY) > 0.01) {
-        const tb = fig.bones[lim.twistTarget];
-        const trq = fig.restQuats[lim.twistTarget];
-        const tdq = trq.clone().invert().multiply(tb.quaternion).normalize();
-        const tst = decomposeSwingTwistY(tdq);
-        const tLim = SWING_TWIST_LIMITS[lim.twistTarget];
-        const nextTY = Math.max(tLim.y[0], Math.min(tLim.y[1], tst.ty + excessY));
-        tb.quaternion.copy(trq).multiply(composeSwingTwistY(0, nextTY, 0)).normalize();
-      }
+    if (lim.twistTarget && fig.bones[lim.twistTarget] && Math.abs(result.excessY) > 0.01) {
+      const tb = fig.bones[lim.twistTarget];
+      const trq = fig.restQuats[lim.twistTarget];
+      const tst = decomposeSwingTwistY(trq.clone().invert().multiply(tb.quaternion).normalize());
+      const tLim = SWING_TWIST_LIMITS[lim.twistTarget];
+      const nextTY = Math.max(tLim.y[0], Math.min(tLim.y[1], tst.ty + result.excessY));
+      tb.quaternion.copy(trq).multiply(composeSwingTwistY(0, nextTY, 0)).normalize();
     }
 
-    // Clamp axial twist
-    ty = Math.max(lim.y[0], Math.min(lim.y[1], ty));
+    bone.quaternion.copy(result.q);
 
-    // Clamp swing (box + asymmetric elliptical cone so diagonal poses never exceed anatomical bounds)
-    if (lim.hinge) {
-      tx = Math.max(lim.x[0], Math.min(lim.x[1], tx));
-      tz = Math.max(lim.z[0], Math.min(lim.z[1], tz));
-    } else {
-      tx = Math.max(lim.x[0], Math.min(lim.x[1], tx));
-      tz = Math.max(lim.z[0], Math.min(lim.z[1], tz));
-      if (lim.cone) {
-        const rx = tx >= 0 ? Math.max(1, lim.x[1]) : Math.max(1, -lim.x[0]);
-        const rz = tz >= 0 ? Math.max(1, lim.z[1]) : Math.max(1, -lim.z[0]);
-        const ell = Math.hypot(tx / rx, tz / rz);
-        if (ell > 1.0) {
-          tx /= ell;
-          tz /= ell;
-        }
-      }
-    }
-
-    bone.quaternion.copy(restQ).multiply(composeSwingTwistY(tx, ty, tz)).normalize();
-
-    // Scapulohumeral rhythm: lifting upperarm naturally elevates clavicle
+    // Scapulohumeral rhythm: lifting upperarm naturally elevates clavicle (applied incrementally
+    // so manual clavicle edits are preserved)
     if (boneName === 'upperarm_l' || boneName === 'upperarm_r') {
-      const s = boneName.endsWith('_l') ? 'l' : 'r';
-      const clav = fig.bones[`clavicle_${s}`];
-      const clavRest = fig.restQuats[`clavicle_${s}`];
-      if (clav && clavRest) {
-        const elev = s === 'l' ? Math.max(0, tz - 10) : Math.max(0, -tz - 10);
-        const fwd = Math.max(0, tx - 20);
-        const clavZ = (s === 'l' ? 1 : -1) * Math.min(26, elev * 0.24);
-        const clavY = (s === 'l' ? -1 : 1) * Math.min(12, fwd * 0.12);
-        clav.quaternion.copy(clavRest).multiply(composeSwingTwistY(0, clavY, clavZ)).normalize();
-      }
+      this._applyClavicleRhythm(fig, boneName.endsWith('_l') ? 'l' : 'r');
     }
 
-    this.mannequinMgr.updateTwistBones(fig);
+    if (!skipTwistBones) this.mannequinMgr.updateTwistBones(fig);
   }
+
+  _rhythmQuat(fig, s) {
+    const ua = fig.bones[`upperarm_${s}`];
+    const st = decomposeSwingTwistY(fig.restQuats[`upperarm_${s}`].clone().invert().multiply(ua.quaternion));
+    const elev = s === 'l' ? Math.max(0, st.tz - 10) : Math.max(0, -st.tz - 10);
+    const fwd = Math.max(0, st.tx - 20);
+    const clavZ = (s === 'l' ? 1 : -1) * Math.min(26, elev * 0.24);
+    const clavY = (s === 'l' ? -1 : 1) * Math.min(12, fwd * 0.12);
+    return composeSwingTwistY(0, clavY, clavZ);
+  }
+
+  _applyClavicleRhythm(fig, s) {
+    const clav = fig.bones[`clavicle_${s}`];
+    if (!clav || !fig.restQuats[`clavicle_${s}`]) return;
+    if (!fig._clavRhythm) fig._clavRhythm = {};
+    const next = this._rhythmQuat(fig, s);
+    const last = fig._clavRhythm[s];
+    if (!last) {
+      // Legacy behaviour on first use: rhythm is absolute relative to the clavicle rest pose
+      // only if the clavicle is still at rest; otherwise assume current clavicle already contains it.
+      const atRest = quatAngle(clav.quaternion, fig.restQuats[`clavicle_${s}`]) < 1e-3;
+      if (atRest) clav.quaternion.copy(fig.restQuats[`clavicle_${s}`]).multiply(next).normalize();
+      fig._clavRhythm[s] = next.clone();
+      return;
+    }
+    clav.quaternion.multiply(last.clone().invert()).multiply(next).normalize();
+    fig._clavRhythm[s] = next.clone();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 2-bone IK
+  // ---------------------------------------------------------------------------
 
   /**
    * Analytic 2-Bone Limb IK with biomechanical Swing-Twist clamping and natural wrist/ankle handling.
+   * opts.poleMode: 'anatomical' (default, + pole slider) or 'current' (keep the limb's present bend plane)
+   * opts.endWorldQ: restore this world orientation on the hand/foot (used by pins)
    */
-  solveTwoBoneIK(fig, chainKey, targetWorldPos) {
+  solveTwoBoneIK(fig, chainKey, targetWorldPos, opts = {}) {
     const spec = IK_CHAINS[chainKey];
     if (!spec) return;
     const rootBone = fig.bones[spec.root];
@@ -467,6 +937,9 @@ export class JointController {
     fig.rootGroup.updateMatrixWorld(true);
     const savedEndWorldQ = new THREE.Quaternion();
     endBone.getWorldQuaternion(savedEndWorldQ);
+    const prevRoot = rootBone.quaternion.clone();
+    const prevMid = midBone.quaternion.clone();
+    const prevEnd = endBone.quaternion.clone();
 
     const A = new THREE.Vector3();
     const B = new THREE.Vector3();
@@ -498,6 +971,19 @@ export class JointController {
     const poleDeg = this.poleAngles[chainKey] || 0;
     if (Math.abs(poleDeg) > 0.1) {
       pole.applyAxisAngle(dirAT, THREE.MathUtils.degToRad(poleDeg));
+    }
+
+    if (opts.poleDir) {
+      pole = opts.poleDir.clone();
+    } else if (opts.poleMode === 'current') {
+      // Keep the present elbow/knee direction; fall back to anatomical pole when the limb is straight
+      const acDir = C.clone().sub(A).normalize();
+      const bendVec = B.clone().sub(A);
+      bendVec.addScaledVector(acDir, -bendVec.dot(acDir));
+      const bendAmt = Math.min(1, bendVec.length() / (0.12 * L1));
+      if (bendVec.lengthSq() > 1e-8) {
+        pole = pole.normalize().multiplyScalar(1 - bendAmt).addScaledVector(bendVec.normalize(), bendAmt);
+      }
     }
 
     const polePerp = pole.clone().addScaledVector(dirAT, -pole.dot(dirAT));
@@ -551,8 +1037,12 @@ export class JointController {
     this._rotateWorldUnclamped(fig, midBone, q2);
     fig.rootGroup.updateMatrixWorld(true);
 
-    // 4. Keep hand natural relative to forearm (never snap backwards); level foot softly only near floor
-    if (!spec.isArm && C.y < 0.24 && endBone.parent) {
+    // 4. End effector orientation: pinned -> restore exactly; foot near floor -> level softly
+    if (opts.endWorldQ && endBone.parent) {
+      const endParentWorldQ = new THREE.Quaternion();
+      endBone.parent.getWorldQuaternion(endParentWorldQ);
+      endBone.quaternion.copy(endParentWorldQ.invert().multiply(opts.endWorldQ).normalize());
+    } else if (!spec.isArm && C.y < 0.24 && endBone.parent) {
       const endParentWorldQ = new THREE.Quaternion();
       endBone.parent.getWorldQuaternion(endParentWorldQ);
       const curEndWQ = new THREE.Quaternion();
@@ -561,14 +1051,13 @@ export class JointController {
       endBone.quaternion.copy(endParentWorldQ.invert().multiply(blendedWQ).normalize());
     }
 
-    // 5. Enforce anatomical Swing-Twist limits & distribute twist to roll bones
+    // 5. Enforce anatomical Swing-Twist limits (continuity-aware) & distribute twist to roll bones
     if (this.limitsEnabled) {
-      this.clampBoneSwingTwist(fig, spec.root);
-      this.clampBoneSwingTwist(fig, spec.mid);
-      this.clampBoneSwingTwist(fig, spec.end);
-    } else {
-      this.mannequinMgr.updateTwistBones(fig);
+      this.clampBoneSwingTwist(fig, spec.root, prevRoot, { skipTwistBones: true });
+      this.clampBoneSwingTwist(fig, spec.mid, prevMid, { skipTwistBones: true });
+      this.clampBoneSwingTwist(fig, spec.end, opts.endWorldQ ? null : prevEnd, { skipTwistBones: true });
     }
+    if (!opts.skipTwistBones) this.mannequinMgr.updateTwistBones(fig);
 
     fig.rootGroup.updateMatrixWorld(true);
   }
@@ -669,6 +1158,9 @@ export class JointController {
     if (lim && lim.twistTarget && fig.bones[lim.twistTarget]) {
       fig.bones[lim.twistTarget].quaternion.copy(fig.restQuats[lim.twistTarget]);
     }
+    if (this.selectedBoneName.startsWith('clavicle_') || this.selectedBoneName.startsWith('upperarm_')) {
+      fig._clavRhythm = undefined;
+    }
     this.mannequinMgr.updateTwistBones(fig);
     fig.rootGroup.updateMatrixWorld(true);
   }
@@ -683,6 +1175,7 @@ export class JointController {
     if (!opp || !fig.bones[opp]) return false;
 
     this._mirrorBonePair(fig, name, opp);
+    fig._clavRhythm = undefined;
     this.mannequinMgr.updateTwistBones(fig);
     fig.rootGroup.updateMatrixWorld(true);
     return true;
@@ -721,6 +1214,7 @@ export class JointController {
         bone.updateMatrixWorld(true);
       }
     }
+    fig._clavRhythm = undefined;
     this.mannequinMgr.updateTwistBones(fig);
     fig.rootGroup.updateMatrixWorld(true);
   }
@@ -780,17 +1274,13 @@ export class JointController {
         el.style.display = 'none';
         continue;
       }
-      const anchorBone = boneName === 'spine_01' && fig.bones.spine_02 ? fig.bones.spine_02 : fig.bones[boneName];
+      const anchorBone = this._handleAnchorBone(fig, boneName);
       if (!anchorBone) {
         el.style.display = 'none';
         continue;
       }
 
-      _tmpV1.set(0, 0, 0);
-      if (def.offsetLocal) {
-        _tmpV1.set(def.offsetLocal[0], def.offsetLocal[1], def.offsetLocal[2]);
-      }
-      _tmpV1.applyMatrix4(anchorBone.matrixWorld);
+      this.handleWorldPosition(fig, boneName, _tmpV1);
       _tmpV1.project(cam);
 
       if (_tmpV1.z > 1.0 || _tmpV1.z < -1.0) {

@@ -1,4 +1,4 @@
-"""Verify binary GLB structure for all 4 models (male, female, male_pro, female_pro)."""
+"""Verify binary GLB structure for all 6 models (classic, Pro and Anatomy male/female)."""
 import json
 import math
 import struct
@@ -62,6 +62,8 @@ def main():
     audit_glb(MODELS_DIR / "female.glb", expected_morphs=0)
     audit_glb(MODELS_DIR / "male_pro.glb", expected_morphs=16)
     audit_glb(MODELS_DIR / "female_pro.glb", expected_morphs=16)
+    audit_glb(MODELS_DIR / "male_anat.glb", expected_morphs=18)
+    audit_glb(MODELS_DIR / "female_anat.glb", expected_morphs=18)
 
 
 if __name__ == "__main__":

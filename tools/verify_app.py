@@ -3,15 +3,14 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 EDGE_EXE = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
-SCRATCH_DIR = Path(
-    r"C:\Users\Thinkbook\.gemini\antigravity-cli\brain\c21df96c-048d-4409-8971-c5a9f57c4d8b\scratch"
-)
+SCRATCH_DIR = Path(tempfile.gettempdir()) / "posestudio_verify"
 TEST_PORT = 8092
 
 
@@ -50,6 +49,8 @@ def check_http_assets(base_url: str) -> None:
         "/assets/models/female.glb",
         "/assets/models/male_pro.glb",
         "/assets/models/female_pro.glb",
+        "/assets/models/male_anat.glb",
+        "/assets/models/female_anat.glb",
         "/assets/models/manifest.json",
     ]
     for p in paths:
@@ -143,7 +144,7 @@ def main() -> int:
             "--window-size=1280,800",
             "--virtual-time-budget=6500",
             f"--screenshot={shot_female}",
-            f"{base_url}?model=female_pro&pose=contrapposto",
+            f"{base_url}?model=female_anat&pose=contrapposto",
         ])
         run_edge([
             "--window-size=1280,800",

@@ -48,7 +48,7 @@ async function bootstrap() {
         mannequinMgr.removeExtraFigures();
       }
       for (let i = 0; i < targetFigs.length; i++) {
-        const targetModel = targetFigs[i].pose.modelKey || (targetFigs[i].pose.gender === 'female' ? 'female_pro' : 'male_pro');
+        const targetModel = targetFigs[i].pose.modelKey || (targetFigs[i].pose.gender === 'female' ? 'female_anat' : 'male_anat');
         if (i >= mannequinMgr.figures.length) {
           await mannequinMgr.addSecondFigure(targetModel);
         } else if (mannequinMgr.figures[i].modelKey !== targetModel) {
@@ -98,7 +98,7 @@ async function bootstrap() {
   const params = new URLSearchParams(window.location.search);
   const initModelParam = params.get('model');
   const initGenderParam = params.get('gender');
-  const initModel = initModelParam || (initGenderParam === 'female' ? 'female_pro' : 'male_pro');
+  const initModel = initModelParam || (initGenderParam === 'female' ? 'female_anat' : 'male_anat');
   const initPose = params.get('pose');
   const dualAction = params.get('dual_action') === '1' || params.get('dual_sprint') === '1';
 
@@ -119,12 +119,14 @@ async function bootstrap() {
   if (dualAction) {
     applyHandState(mannequinMgr.getActiveFigure(), 'both', [78, 94, 96, 96, 94], -6);
     applyPosePreset(mannequinMgr, mannequinMgr.getActiveFigure(), 'combat_guard', joints);
-    const fig2 = await mannequinMgr.addSecondFigure('female_pro');
+    const fig2 = await mannequinMgr.addSecondFigure('female_anat');
     applyHandState(fig2, 'both', [45, 50, 55, 60, 62], 12);
     applyPosePreset(mannequinMgr, fig2, 'sprint', joints);
     mannequinMgr.setActiveFigure(mannequinMgr.figures[0].id);
   }
   history.reset(captureSnapshot());
+  // Debug/automation handle (used by tools/verify_app.py and manual console inspection)
+  window.__poseStudio = { THREE, studioScene, mannequinMgr, joints, history, ui, lighting };
   ui.syncLightingControls();
   ui.syncGenderButtons();
 
@@ -196,23 +198,61 @@ async function runSelfTest(ctx) {
   resultEl.id = 'selftest-result';
   try {
     const figMale = ctx.mannequinMgr.getActiveFigure();
-    if (!figMale || figMale.modelKey !== 'male_pro' || Object.keys(figMale.bones).length !== 59) {
-      throw new Error(`Expected male_pro with 59 bones, got ${figMale ? figMale.modelKey : 'null'}`);
+    if (!figMale || figMale.modelKey !== 'male_anat' || Object.keys(figMale.bones).length !== 59) {
+      throw new Error(`Expected male_anat with 59 bones, got ${figMale ? figMale.modelKey : 'null'}`);
     }
     const morphDict = figMale.skinnedMesh.morphTargetDictionary || {};
-    if (Object.keys(morphDict).length !== 16) {
-      throw new Error(`Expected 16 dynamic muscle morph targets, got ${Object.keys(morphDict).length}`);
+    if (Object.keys(morphDict).length !== 18) {
+      throw new Error(`Expected 18 pose-space corrective/muscle targets, got ${Object.keys(morphDict).length}`);
     }
 
-    // Verify dynamic muscle activation on combat_guard pose
+    // Verify pose-space correctives activate on combat_guard pose
     applyPosePreset(ctx.mannequinMgr, figMale, 'combat_guard', ctx.joints);
     const inf = figMale.skinnedMesh.morphTargetInfluences;
-    const bicepL = inf[morphDict.bicep_l];
-    const quadL = inf[morphDict.quad_knee_l];
-    if (!(bicepL > 0.4 && quadL > 0.4)) {
-      throw new Error(`Dynamic muscles failed to activate: bicep_l=${bicepL}, quad_knee_l=${quadL}`);
+    const bicepL = inf[morphDict.elbow_flex_l];
+    const quadL = inf[morphDict.knee_flex_l];
+    if (!(bicepL > 0.4 && quadL > 0.15)) {
+      throw new Error(`Correctives failed to activate: elbow_flex_l=${bicepL}, knee_flex_l=${quadL}`);
     }
     ctx.mannequinMgr.resetFigurePose(figMale);
+
+    // Linked drag: pulling the pelvis down must squat with both (pinned) feet staying planted
+    const footL0 = figMale.bones.foot_l.getWorldPosition(new THREE.Vector3());
+    const pelvis0 = figMale.bones.pelvis.getWorldPosition(new THREE.Vector3());
+    ctx.joints.beginHandleDrag(figMale, 'pelvis');
+    const pStart = ctx.joints.handleWorldPosition(figMale, 'pelvis').clone();
+    for (let i = 1; i <= 20; i++) {
+      ctx.joints.dragHandleTo(figMale, 'pelvis', pStart.clone().add(new THREE.Vector3(0, -0.012 * i, 0)));
+    }
+    ctx.joints._drag = null;
+    const footDrift = figMale.bones.foot_l.getWorldPosition(new THREE.Vector3()).distanceTo(footL0);
+    const pelvisDrop = pelvis0.y - figMale.bones.pelvis.getWorldPosition(new THREE.Vector3()).y;
+    if (!(pelvisDrop > 0.15 && footDrift < 0.01)) {
+      throw new Error(`Linked pelvis drag failed: drop=${pelvisDrop.toFixed(3)} footDrift=${footDrift.toFixed(4)}`);
+    }
+    ctx.mannequinMgr.resetFigurePose(figMale);
+
+    // Rotation ring continuity: a full 360deg ring drag on the hip must never teleport the knee
+    {
+      const thigh = figMale.bones.thigh_l;
+      const start = thigh.quaternion.clone();
+      ctx.joints._gizmoPrevQ = null;
+      ctx.joints._gizmoRawQ = null;
+      let prev = figMale.bones.calf_l.getWorldPosition(new THREE.Vector3());
+      let maxStep = 0;
+      for (let d = 0; d <= 360; d += 3) {
+        const raw = start.clone().multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), THREE.MathUtils.degToRad(d)));
+        ctx.joints.gizmoStep(figMale, 'thigh_l', raw);
+        figMale.rootGroup.updateMatrixWorld(true);
+        const p = figMale.bones.calf_l.getWorldPosition(new THREE.Vector3());
+        maxStep = Math.max(maxStep, p.distanceTo(prev));
+        prev = p;
+      }
+      ctx.joints._gizmoPrevQ = null;
+      ctx.joints._gizmoRawQ = null;
+      if (maxStep > 0.05) throw new Error(`Hip rotation ring jumped ${maxStep.toFixed(3)}m`);
+      ctx.mannequinMgr.resetFigurePose(figMale);
+    }
 
     ctx.studioScene.update();
     ctx.studioScene.render();
@@ -250,7 +290,12 @@ async function runSelfTest(ctx) {
     const redoSnap = ctx.history.redo();
     await ctx.applySnapshot(redoSnap);
 
-    // Verify switching across female_pro, legacy male, and legacy female
+    // Verify switching across female_anat, Pro models, legacy male, and legacy female
+    await ctx.mannequinMgr.switchActiveModel('female_anat');
+    const figFemaleAnat = ctx.mannequinMgr.getActiveFigure();
+    if (!figFemaleAnat || figFemaleAnat.modelKey !== 'female_anat') {
+      throw new Error('Failed to switch to female_anat');
+    }
     await ctx.mannequinMgr.switchActiveModel('female_pro');
     const figFemalePro = ctx.mannequinMgr.getActiveFigure();
     if (!figFemalePro || figFemalePro.modelKey !== 'female_pro') {
@@ -279,8 +324,8 @@ async function runSelfTest(ctx) {
       throw new Error(`Runtime errors: ${ctx.runtimeErrors.join('; ')}`);
     }
 
-    // Restore clean male_pro A-Pose
-    await ctx.mannequinMgr.switchActiveModel('male_pro');
+    // Restore clean default A-Pose
+    await ctx.mannequinMgr.switchActiveModel('male_anat');
     ctx.mannequinMgr.resetFigurePose(ctx.mannequinMgr.getActiveFigure());
     ctx.lighting.applyPreset('studio_blue');
     ctx.studioScene.update();
@@ -291,9 +336,11 @@ async function runSelfTest(ctx) {
     resultEl.textContent = JSON.stringify({
       status: 'PASS',
       bones: Object.keys(figFemalePro.bones).length,
-      morphTargets: Object.keys(figFemalePro.skinnedMesh.morphTargetDictionary).length,
-      bicepActivated: Number(bicepL.toFixed(3)),
-      quadActivated: Number(quadL.toFixed(3)),
+      anatTargets: Object.keys(morphDict).length,
+      elbowCorrective: Number(bicepL.toFixed(3)),
+      kneeCorrective: Number(quadL.toFixed(3)),
+      squatDrop: Number(pelvisDrop.toFixed(3)),
+      squatFootDrift: Number(footDrift.toFixed(4)),
       visibleHandles: visibleHandles.length,
       ikMoved: Number(handAfter.distanceTo(handBefore).toFixed(3)),
       pngLength: pngData.length,

@@ -88,6 +88,74 @@
         "l": 38.77,
         "r": 38.77
       }
+    },
+    "male_anat": {
+      "file": "male_anat.glb",
+      "vertices": 56380,
+      "triangles": 108144,
+      "bones": 59,
+      "morphTargets": [
+        "elbow_flex_l",
+        "elbow_flex_r",
+        "shoulder_abd_l",
+        "shoulder_abd_r",
+        "shoulder_flex_l",
+        "shoulder_flex_r",
+        "hip_flex_l",
+        "hip_flex_r",
+        "hip_abd_l",
+        "hip_abd_r",
+        "knee_flex_l",
+        "knee_flex_r",
+        "spine_flex",
+        "spine_ext",
+        "tricep_l",
+        "tricep_r",
+        "calf_l",
+        "calf_r"
+      ],
+      "heightMeters": 1.7783,
+      "shoulderWidth": 0.3966,
+      "hipWidth": 0.2188,
+      "restElbowDeg": {
+        "l": 46.46,
+        "r": 46.46
+      },
+      "skinning": "dqs+deltamush-correctives"
+    },
+    "female_anat": {
+      "file": "female_anat.glb",
+      "vertices": 56380,
+      "triangles": 108144,
+      "bones": 59,
+      "morphTargets": [
+        "elbow_flex_l",
+        "elbow_flex_r",
+        "shoulder_abd_l",
+        "shoulder_abd_r",
+        "shoulder_flex_l",
+        "shoulder_flex_r",
+        "hip_flex_l",
+        "hip_flex_r",
+        "hip_abd_l",
+        "hip_abd_r",
+        "knee_flex_l",
+        "knee_flex_r",
+        "spine_flex",
+        "spine_ext",
+        "tricep_l",
+        "tricep_r",
+        "calf_l",
+        "calf_r"
+      ],
+      "heightMeters": 1.6589,
+      "shoulderWidth": 0.3158,
+      "hipWidth": 0.1938,
+      "restElbowDeg": {
+        "l": 38.77,
+        "r": 38.77
+      },
+      "skinning": "dqs+deltamush-correctives"
     }
   },
   "cameraDefault": {

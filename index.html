@@ -95,7 +95,7 @@
           <input type="checkbox" id="chk-grid" checked />
         </label>
         <label class="toggle-row">
-          <span>手腕/脚踝 IK 智能联动 (I)</span>
+          <span title="开启：拖动任意关节点，关节跟随鼠标、上游关节联动；关闭：拖动为单关节旋转">全关节 IK 拖拽联动 (I)</span>
           <input type="checkbox" id="chk-ik" checked />
         </label>
         <label class="toggle-row">
@@ -143,6 +143,7 @@
           <div class="joint-bar-title" id="joint-bar-name">未选择关节</div>
           <div class="joint-bar-actions">
             <button id="btn-pelvis-mode" class="mini-btn" style="display:none;">平移/旋转</button>
+            <button id="btn-joint-pin" class="mini-btn" style="display:none;" title="钉住后，拖动其他关节时这只手/脚保持不动（也可双击关节点切换）">钉住</button>
             <button id="btn-joint-reset" class="mini-btn">重置此关节</button>
             <button id="btn-joint-mirror" class="mini-btn">镜像到对侧</button>
             <button id="btn-body-flip" class="mini-btn">全身左右镜像</button>
@@ -183,7 +184,15 @@
           <div class="drawer-pane active" data-pane="models">
             <div class="section-label">人偶模型库（切换保留当前姿势）</div>
             <div class="grid-2" id="model-select-grid">
-              <button class="card-btn active" data-model="male_pro">
+              <button class="card-btn active" data-model="male_anat">
+                <span>写实男性 解剖版 (新)</span>
+                <span class="card-sub">1.78m · DQS + 姿态矫正肌肉</span>
+              </button>
+              <button class="card-btn" data-model="female_anat">
+                <span>写实女性 解剖版 (新)</span>
+                <span class="card-sub">1.66m · DQS + 姿态矫正肌肉</span>
+              </button>
+              <button class="card-btn" data-model="male_pro">
                 <span>写实男性 Pro</span>
                 <span class="card-sub">1.78m · 动态肌肉联动</span>
               </button>
@@ -201,8 +210,12 @@
               </button>
             </div>
             <div class="slider-row">
-              <div class="slider-head"><span>动态肌肉收缩强度 (Pro)</span><span id="val-muscle">100%</span></div>
+              <div class="slider-head"><span>动态肌肉收缩强度 (Pro/解剖版)</span><span id="val-muscle">100%</span></div>
               <input type="range" id="rng-muscle" min="0" max="1.6" step="0.05" value="1" />
+            </div>
+            <div class="slider-row" title="0% = 传统线性蒙皮(LBS，关节处易塌陷、扭转成糖纸)；100% = 双四元数蒙皮(DQS，弯曲/扭转时保持肢体体积)">
+              <div class="slider-head"><span>体积保持蒙皮 (DQS)</span><span id="val-dqs">100%</span></div>
+              <input type="range" id="rng-dqs" min="0" max="1" step="0.05" value="1" />
             </div>
             <div class="section-label">多人互动参考</div>
             <div class="grid-2">

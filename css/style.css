@@ -107,6 +107,24 @@ body {
   cursor: grabbing;
 }
 
+.joint-handle.pinned {
+  border-color: rgba(255, 196, 64, 0.95);
+  background: rgba(255, 186, 48, 0.28);
+  box-shadow: 0 0 8px rgba(255, 190, 60, 0.45), inset 0 0 4px rgba(255, 255, 255, 0.25);
+}
+
+.joint-handle.pinned::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: rgba(255, 200, 70, 0.95);
+}
+
 .joint-handle .joint-tag {
   position: absolute;
   left: 50%;

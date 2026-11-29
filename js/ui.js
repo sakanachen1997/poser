@@ -346,6 +346,15 @@ export class StudioUI {
       this.btnPelvisMode.classList.toggle('active', isMove);
     });
 
+    this.btnJointPin = document.getElementById('btn-joint-pin');
+    this.btnJointPin.addEventListener('click', () => {
+      const name = this.joints.selectedBoneName;
+      if (!name) return;
+      const on = this.joints.togglePin(name);
+      this.syncJointBar();
+      this.showToast(on ? '已钉住：拖动其他关节时它保持原位' : '已取消钉住');
+    });
+
     document.getElementById('btn-joint-reset').addEventListener('click', () => {
       this.joints.resetSelectedJoint();
       this.syncJointBar();
@@ -386,6 +395,14 @@ export class StudioUI {
     this.btnPelvisMode.style.display = boneName === 'pelvis' ? 'inline-block' : 'none';
     this.btnPelvisMode.textContent = this.joints.pelvisDragMove ? '当前: 平移模式' : '当前: 旋转模式';
     this.btnPelvisMode.classList.toggle('active', this.joints.pelvisDragMove);
+
+    if (this.btnJointPin) {
+      const pinnable = !!(def && def.pinnable);
+      this.btnJointPin.style.display = pinnable ? 'inline-block' : 'none';
+      const pinned = pinnable && !!this.joints.pins[boneName];
+      this.btnJointPin.textContent = pinned ? '已钉住 ✓' : '钉住';
+      this.btnJointPin.classList.toggle('active', pinned);
+    }
 
     if (def && def.ikChain && this.joints.ikEnabled) {
       this.ikPoleRow.style.display = 'flex';
@@ -441,9 +458,18 @@ export class StudioUI {
     });
     rngMuscle.addEventListener('change', () => this.history.push(this.captureSnapshot()));
 
+    const rngDqs = document.getElementById('rng-dqs');
+    const valDqs = document.getElementById('val-dqs');
+    rngDqs.addEventListener('input', () => {
+      const v = Number(rngDqs.value);
+      valDqs.textContent = `${Math.round(v * 100)}%`;
+      this.mannequinMgr.setSkinningBlend(v);
+    });
+
     document.getElementById('btn-add-second').addEventListener('click', async () => {
       const cur = this.mannequinMgr.getActiveFigure();
-      const nextKey = cur && cur.gender === 'male' ? 'female_pro' : 'male_pro';
+      const fam = cur && cur.modelKey.endsWith('_pro') ? '_pro' : cur && !cur.modelKey.includes('_') ? '' : '_anat';
+      const nextKey = (cur && cur.gender === 'male' ? 'female' : 'male') + fam;
       await this.mannequinMgr.addSecondFigure(nextKey);
       this.syncGenderButtons();
       this.joints.deselectJoint();
@@ -487,6 +513,8 @@ export class StudioUI {
     });
     const idx = this.mannequinMgr.figures.indexOf(fig) + 1;
     const labelMap = {
+      male_anat: '写实男性 解剖版',
+      female_anat: '写实女性 解剖版',
       male_pro: '写实男性 Pro',
       female_pro: '写实女性 Pro',
       male: '经典男性',
