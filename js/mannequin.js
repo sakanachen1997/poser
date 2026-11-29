@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { decomposeSwingTwistY } from './joints.js';
+import { composeSwingTwistY, decomposeSwingTwistY } from './joints.js';
 
 export const MODEL_CATALOG = {
+  studio_male: { key: 'studio_male', gender: 'male', label: 'Blender 精雕男性', file: 'studio_male.glb', pro: true, family: 'studio' },
+  studio_female: { key: 'studio_female', gender: 'female', label: 'Blender 精雕女性', file: 'studio_female.glb', pro: true, family: 'studio' },
   male_anat: { key: 'male_anat', gender: 'male', label: '写实男性 解剖版', file: 'male_anat.glb', pro: true, family: 'anat' },
   female_anat: { key: 'female_anat', gender: 'female', label: '写实女性 解剖版', file: 'female_anat.glb', pro: true, family: 'anat' },
   male_pro: { key: 'male_pro', gender: 'male', label: '写实男性 Pro', file: 'male_pro.glb', pro: true, family: 'pro' },
@@ -11,12 +13,12 @@ export const MODEL_CATALOG = {
   female: { key: 'female', gender: 'female', label: '经典女性', file: 'female.glb', pro: false, family: 'classic' },
 };
 
-export const DEFAULT_MODEL = 'male_anat';
+export const DEFAULT_MODEL = 'studio_male';
 
-/** Same model family (anat / pro / classic) in the other gender. */
+/** Same model family (studio / anat / pro / classic) in the other gender. */
 export function modelKeyFor(gender, family) {
   const hit = Object.values(MODEL_CATALOG).find((m) => m.gender === gender && m.family === family);
-  return hit ? hit.key : gender === 'female' ? 'female_anat' : 'male_anat';
+  return hit ? hit.key : gender === 'female' ? 'studio_female' : 'studio_male';
 }
 
 export const MATERIAL_MODES = {
@@ -238,11 +240,70 @@ export class MannequinManager {
       if (Number.isFinite(minY) && maxY > minY) restHeight = maxY - minY;
     }
 
+    rootGroup.updateMatrixWorld(true);
+    const restWorldQuats = {};
+    const restWorldPos = {};
+    for (const [name, bone] of Object.entries(bones)) {
+      const wq = new THREE.Quaternion();
+      const wp = new THREE.Vector3();
+      bone.getWorldQuaternion(wq);
+      bone.getWorldPosition(wp);
+      restWorldQuats[name] = wq;
+      restWorldPos[name] = wp;
+    }
+
+    // Measure rest arm/elbow angles (either from GLB mesh extras or computed from rest bones)
+    const userMeta = skinnedMesh.userData || {};
+    const elbowDeg = { l: 38, r: 38 };
+    const armDownDeg = { l: 44, r: 44 };
+    for (const s of ['l', 'r']) {
+      if (userMeta.restElbowDeg && typeof userMeta.restElbowDeg[s] === 'number') {
+        elbowDeg[s] = userMeta.restElbowDeg[s];
+      } else if (restWorldPos[`upperarm_${s}`] && restWorldPos[`lowerarm_${s}`] && restWorldPos[`hand_${s}`]) {
+        const u = restWorldPos[`lowerarm_${s}`].clone().sub(restWorldPos[`upperarm_${s}`]).normalize();
+        const v = restWorldPos[`hand_${s}`].clone().sub(restWorldPos[`lowerarm_${s}`]).normalize();
+        elbowDeg[s] = THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(u.dot(v), -1, 1)));
+      }
+      if (userMeta.restArmDownDeg && typeof userMeta.restArmDownDeg[s] === 'number') {
+        armDownDeg[s] = userMeta.restArmDownDeg[s];
+      } else if (restWorldPos[`upperarm_${s}`] && restWorldPos[`lowerarm_${s}`]) {
+        const u = restWorldPos[`lowerarm_${s}`].clone().sub(restWorldPos[`upperarm_${s}`]).normalize();
+        armDownDeg[s] = THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(-u.y, -1, 1)));
+      }
+    }
+    const restPoseMeta = {
+      elbowDeg,
+      armDownDeg,
+      elbowFlexKeyDeg: {
+        l: Math.max(45, 135 - elbowDeg.l),
+        r: Math.max(45, 135 - elbowDeg.r),
+      },
+    };
+
+    // Bone-anchored garment proportions so athletic shorts & sports top fit every model anatomy
+    const ryBone = (bname, fallback) =>
+      restWorldPos[bname] ? restWorldPos[bname].y / Math.max(restHeight, 0.5) : fallback;
+    const pelvisRy = ryBone('pelvis', 0.51);
+    const thighRy = ryBone('thigh_l', 0.49);
+    const kneeRy = ryBone('calf_l', 0.28);
+    const neckRy = ryBone('neck_01', 0.83);
+    const torsoSpan = Math.max(0.24, neckRy - pelvisRy);
+
+    const waistY = THREE.MathUtils.clamp(pelvisRy + 0.032, 0.485, 0.548);
+    const legY = THREE.MathUtils.clamp(kneeRy + (thighRy - kneeRy) * 0.60, 0.370, 0.440);
+    // Anchor sports top to pelvis->neck torso span so internal spine placement differences (e.g. MHR vs Studio) stay aligned to the bust
+    const topBot = THREE.MathUtils.clamp(pelvisRy + torsoSpan * 0.525, 0.640, 0.715);
+    const topTop = THREE.MathUtils.clamp(pelvisRy + torsoSpan * 0.835, 0.742, 0.805);
+
     const spec = MATERIAL_MODES[this.materialMode];
     const uniforms = {
       uShowGarment: { value: spec.vertexColors ? 1.0 : 0.0 },
       uIsFemale: { value: gender === 'female' ? 1.0 : 0.0 },
       uHeight: { value: restHeight },
+      uWaistY: { value: waistY },
+      uLegY: { value: legY },
+      uTopBot: { value: topBot },
+      uTopTop: { value: topTop },
       uGarmentColor: { value: new THREE.Color(0x434854) },
       uTrimColor: { value: new THREE.Color(0x252932) },
     };
@@ -276,6 +337,10 @@ export class MannequinManager {
           uniform float uShowGarment;
           uniform float uIsFemale;
           uniform float uHeight;
+          uniform float uWaistY;
+          uniform float uLegY;
+          uniform float uTopBot;
+          uniform float uTopTop;
           uniform vec3 uGarmentColor;
           uniform vec3 uTrimColor;`
         )
@@ -283,11 +348,13 @@ export class MannequinManager {
           '#include <color_fragment>',
           `#include <color_fragment>
           diffuseColor.rgb *= mix(vec3(1.0), vec3(0.66, 0.74, 0.88), (1.0 - clamp(vCavityAO, 0.6, 1.0)) * 0.85);
-          if (uShowGarment > 0.5 && vTorsoMask > 0.45) {
+          float _garmentMask = 0.0;
+          if (uShowGarment > 0.5 && vTorsoMask > 0.15) {
+            float torsoFeather = smoothstep(0.25, 0.75, vTorsoMask);
             float ry = vRestPos.y / max(uHeight, 0.5);
             float ax = abs(vRestPos.x);
-            float waistY = 0.532 - 0.012 * cos(clamp(ax / 0.16, 0.0, 1.0) * 1.5708) * step(0.0, vRestPos.z);
-            float legY = 0.415 + 0.014 * smoothstep(0.0, 0.14, ax);
+            float waistY = uWaistY - 0.012 * cos(clamp(ax / 0.16, 0.0, 1.0) * 1.5708) * step(0.0, vRestPos.z);
+            float legY = uLegY + 0.014 * smoothstep(0.0, 0.14, ax);
             float inShorts = smoothstep(legY - 0.004, legY + 0.004, ry) * (1.0 - smoothstep(waistY - 0.004, waistY + 0.004, ry)) * (1.0 - smoothstep(0.21, 0.23, ax));
             float inShortsTrim = max(
               smoothstep(waistY - 0.014, waistY - 0.010, ry) * (1.0 - smoothstep(waistY - 0.002, waistY + 0.002, ry)),
@@ -297,17 +364,22 @@ export class MannequinManager {
             float inTop = 0.0;
             float inTopTrim = 0.0;
             if (uIsFemale > 0.5) {
-              float topBot = 0.678;
-              float topTop = 0.772 - 0.024 * (1.0 - smoothstep(0.02, 0.11, ax)) * smoothstep(-0.02, 0.08, vRestPos.z);
-              inTop = smoothstep(topBot - 0.004, topBot + 0.004, ry) * (1.0 - smoothstep(topTop - 0.004, topTop + 0.004, ry)) * (1.0 - smoothstep(0.165, 0.185, ax));
+              float topBot = uTopBot;
+              float topTop = uTopTop - 0.024 * (1.0 - smoothstep(0.02, 0.11, ax)) * smoothstep(-0.02, 0.08, vRestPos.z);
+              inTop = smoothstep(topBot - 0.004, topBot + 0.004, ry) * (1.0 - smoothstep(topTop - 0.004, topTop + 0.004, ry)) * (1.0 - smoothstep(0.160, 0.180, ax));
               inTopTrim = smoothstep(topBot - 0.002, topBot + 0.002, ry) * (1.0 - smoothstep(topBot + 0.008, topBot + 0.012, ry)) * inTop;
             }
 
-            float fabricMask = clamp(max(inShorts, inTop), 0.0, 1.0);
+            _garmentMask = clamp(max(inShorts, inTop) * torsoFeather, 0.0, 1.0);
             float trimMask = clamp(max(inShortsTrim, inTopTrim), 0.0, 1.0);
             vec3 gCol = mix(uGarmentColor, uTrimColor, trimMask);
-            diffuseColor.rgb = mix(diffuseColor.rgb, gCol, fabricMask);
+            diffuseColor.rgb = mix(diffuseColor.rgb, gCol, _garmentMask);
           }`
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+          roughnessFactor = mix(roughnessFactor, 0.90, _garmentMask);`
         );
     };
     skinnedMesh.material = mat;
@@ -315,14 +387,6 @@ export class MannequinManager {
     const depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
     depthMat.onBeforeCompile = (shader) => patchShaderForDQS(shader);
     skinnedMesh.customDepthMaterial = depthMat;
-
-    rootGroup.updateMatrixWorld(true);
-    const restWorldQuats = {};
-    for (const [name, bone] of Object.entries(bones)) {
-      const wq = new THREE.Quaternion();
-      bone.getWorldQuaternion(wq);
-      restWorldQuats[name] = wq;
-    }
 
     return {
       id,
@@ -335,6 +399,7 @@ export class MannequinManager {
       restQuats,
       restPos,
       restWorldQuats,
+      restPoseMeta,
       headScale: 1.0,
       scale: 1.0,
       muscleTension: 1.0,
@@ -350,11 +415,16 @@ export class MannequinManager {
     return fig;
   }
 
-  async addSecondFigure(modelKey = 'female_anat') {
+  async addSecondFigure(modelKey = null) {
     if (this.figures.length >= 2) {
       return this.figures[1];
     }
     const primary = this.figures[0];
+    if (!modelKey) {
+      const fam = primary && MODEL_CATALOG[primary.modelKey] ? MODEL_CATALOG[primary.modelKey].family : 'studio';
+      const oppGender = primary && primary.gender === 'female' ? 'male' : 'female';
+      modelKey = modelKeyFor(oppGender, fam);
+    }
     if (primary && Math.abs(primary.rootGroup.position.x) < 0.05) {
       primary.rootGroup.position.x = -0.45;
     }
@@ -399,6 +469,29 @@ export class MannequinManager {
     const nextFig = await this._instantiateFigure(targetKey, cur.id);
     nextFig.rootGroup.position.copy(cur.rootGroup.position);
 
+    // Compensate for rest-pose arm/elbow differences across model families so world pose is preserved
+    if (savedPose && savedPose.deltas && cur.restPoseMeta && nextFig.restPoseMeta) {
+      for (const s of ['l', 'r']) {
+        const sign = s === 'l' ? 1 : -1;
+        const elbName = `lowerarm_${s}`;
+        if (savedPose.deltas[elbName]) {
+          const d = savedPose.deltas[elbName];
+          const st = decomposeSwingTwistY(new THREE.Quaternion(d[0], d[1], d[2], d[3]).normalize());
+          const adjTx = st.tx + ((cur.restPoseMeta.elbowDeg[s] || 0) - (nextFig.restPoseMeta.elbowDeg[s] || 0));
+          const nq = composeSwingTwistY(adjTx, st.ty, st.tz);
+          savedPose.deltas[elbName] = [nq.x, nq.y, nq.z, nq.w];
+        }
+        const shName = `upperarm_${s}`;
+        if (savedPose.deltas[shName]) {
+          const d = savedPose.deltas[shName];
+          const st = decomposeSwingTwistY(new THREE.Quaternion(d[0], d[1], d[2], d[3]).normalize());
+          const adjTz = st.tz + sign * ((nextFig.restPoseMeta.armDownDeg[s] || 44) - (cur.restPoseMeta.armDownDeg[s] || 44));
+          const nq = composeSwingTwistY(st.tx, st.ty, adjTz);
+          savedPose.deltas[shName] = [nq.x, nq.y, nq.z, nq.w];
+        }
+      }
+    }
+
     this.scene.remove(cur.rootGroup);
     cur.material.dispose();
 
@@ -411,7 +504,7 @@ export class MannequinManager {
 
   async switchActiveGender(newGender) {
     const cur = this.getActiveFigure();
-    const family = cur && MODEL_CATALOG[cur.modelKey] ? MODEL_CATALOG[cur.modelKey].family : 'anat';
+    const family = cur && MODEL_CATALOG[cur.modelKey] ? MODEL_CATALOG[cur.modelKey].family : 'studio';
     const targetKey = modelKeyFor(newGender, family);
     return this.switchActiveModel(targetKey);
   }
@@ -679,7 +772,8 @@ export class MannequinManager {
       const hip = getST(`thigh_${s}`);
       const knee = getST(`calf_${s}`).tx;
       const foot = getST(`foot_${s}`).tx;
-      setM(`elbow_flex_${s}`, ramp(elb, 100) * merged);
+      const elbowKeyDeg = (fig.restPoseMeta && fig.restPoseMeta.elbowFlexKeyDeg && fig.restPoseMeta.elbowFlexKeyDeg[s]) || 100;
+      setM(`elbow_flex_${s}`, ramp(elb, elbowKeyDeg) * merged);
       setM(`shoulder_abd_${s}`, ramp(side * sh.tz, 110) * merged);
       setM(`shoulder_flex_${s}`, ramp(sh.tx, 110) * merged);
       setM(`hip_flex_${s}`, ramp(-hip.tx, 100) * merged);

@@ -184,30 +184,43 @@
           <div class="drawer-pane active" data-pane="models">
             <div class="section-label">人偶模型库（切换保留当前姿势）</div>
             <div class="grid-2" id="model-select-grid">
-              <button class="card-btn active" data-model="male_anat">
-                <span>写实男性 解剖版 (新)</span>
-                <span class="card-sub">1.78m · DQS + 姿态矫正肌肉</span>
+              <button class="card-btn active" data-model="studio_male">
+                <span>Blender 精雕男性</span>
+                <span class="card-sub">1.78m · CC0 手雕解剖块面</span>
               </button>
-              <button class="card-btn" data-model="female_anat">
-                <span>写实女性 解剖版 (新)</span>
-                <span class="card-sub">1.66m · DQS + 姿态矫正肌肉</span>
+              <button class="card-btn" data-model="studio_female">
+                <span>Blender 精雕女性</span>
+                <span class="card-sub">1.66m · CC0 手雕解剖块面</span>
               </button>
-              <button class="card-btn" data-model="male_pro">
-                <span>写实男性 Pro</span>
-                <span class="card-sub">1.78m · 动态肌肉联动</span>
-              </button>
-              <button class="card-btn" data-model="female_pro">
-                <span>写实女性 Pro</span>
-                <span class="card-sub">1.66m · 动态肌肉联动</span>
-              </button>
-              <button class="card-btn" data-model="male">
-                <span>经典男性 (保留)</span>
-                <span class="card-sub">1.78m · 静态石膏</span>
-              </button>
-              <button class="card-btn" data-model="female">
-                <span>经典女性 (保留)</span>
-                <span class="card-sub">1.66m · 静态石膏</span>
-              </button>
+              <details class="legacy-models-group">
+                <summary>旧版模型归档 (MakeHuman)</summary>
+                <div class="grid-2">
+                  <button class="card-btn" data-model="male_anat">
+                    <span>MakeHuman 男性 解剖版</span>
+                    <span class="card-sub">1.78m · DQS + 姿态矫正</span>
+                  </button>
+                  <button class="card-btn" data-model="female_anat">
+                    <span>MakeHuman 女性 解剖版</span>
+                    <span class="card-sub">1.66m · DQS + 姿态矫正</span>
+                  </button>
+                  <button class="card-btn" data-model="male_pro">
+                    <span>MakeHuman 男性 Pro</span>
+                    <span class="card-sub">1.78m · 动态肌肉联动</span>
+                  </button>
+                  <button class="card-btn" data-model="female_pro">
+                    <span>MakeHuman 女性 Pro</span>
+                    <span class="card-sub">1.66m · 动态肌肉联动</span>
+                  </button>
+                  <button class="card-btn" data-model="male">
+                    <span>经典男性 (保留)</span>
+                    <span class="card-sub">1.78m · 静态石膏</span>
+                  </button>
+                  <button class="card-btn" data-model="female">
+                    <span>经典女性 (保留)</span>
+                    <span class="card-sub">1.66m · 静态石膏</span>
+                  </button>
+                </div>
+              </details>
             </div>
             <div class="slider-row">
               <div class="slider-head"><span>动态肌肉收缩强度 (Pro/解剖版)</span><span id="val-muscle">100%</span></div>

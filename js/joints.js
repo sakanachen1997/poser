@@ -103,6 +103,31 @@ export const SWING_TWIST_LIMITS = {
   ball_r: { x: [-45, 30], z: [-10, 10], y: [-8, 8], hinge: true },
 };
 
+/**
+ * Dynamic per-figure joint limits adapted to each model's rest pose (e.g. Blender Studio's ~18°
+ * elbow bend vs MHR's ~35° vs MakeHuman's ~46°) so elbows never hyperextend backward.
+ */
+export function getLimitForBone(fig, boneName) {
+  const baseLim = SWING_TWIST_LIMITS[boneName];
+  if (!baseLim) return null;
+  const meta = fig && fig.restPoseMeta;
+  if (!meta) return baseLim;
+  if (boneName === 'lowerarm_l' || boneName === 'lowerarm_r') {
+    const s = boneName.endsWith('_l') ? 'l' : 'r';
+    const e0 = meta.elbowDeg && typeof meta.elbowDeg[s] === 'number' ? meta.elbowDeg[s] : 38;
+    return { ...baseLim, x: [-(e0 + 1), 145 - e0] };
+  }
+  if (boneName === 'upperarm_l' || boneName === 'upperarm_r') {
+    const s = boneName.endsWith('_l') ? 'l' : 'r';
+    const a0 = meta.armDownDeg && typeof meta.armDownDeg[s] === 'number' ? meta.armDownDeg[s] : 44;
+    const da = a0 - 44;
+    return s === 'l'
+      ? { ...baseLim, z: [-35 + da, 135 + da] }
+      : { ...baseLim, z: [-(135 + da), -(-35 + da)] };
+  }
+  return baseLim;
+}
+
 const _tmpV1 = new THREE.Vector3();
 const _Y = new THREE.Vector3(0, 1, 0);
 
@@ -722,7 +747,7 @@ export class JointController {
   // ---------------------------------------------------------------------------
 
   _rotateBoneScreenSpace(fig, boneName, dx, dy) {
-    const lim = SWING_TWIST_LIMITS[boneName];
+    const lim = getLimitForBone(fig, boneName);
 
     // 1-DOF hinges (elbows & knees): map drag cleanly along flexion X, and horizontal drag on elbow to forearm twist
     if (lim && lim.hinge && this.limitsEnabled) {
@@ -790,7 +815,7 @@ export class JointController {
     const nextLocalQ = parentWorldQ.clone().invert().multiply(nextWorldQ).normalize();
 
     const restQ = fig.restQuats[boneName];
-    const lim = SWING_TWIST_LIMITS[boneName];
+    const lim = getLimitForBone(fig, boneName);
     if (preserveTwist && restQ && lim && !lim.hinge) {
       const boneAxisW = _Y.clone().applyQuaternion(curWorldQ).normalize();
       const explicitTwistDeg = preserveTwist === 'keep' ? 0 : THREE.MathUtils.radToDeg(twistAngleAbout(worldDelta, boneAxisW));
@@ -817,7 +842,7 @@ export class JointController {
   // ---------------------------------------------------------------------------
 
   _clampedLocal(fig, boneName, localQ) {
-    const lim = SWING_TWIST_LIMITS[boneName];
+    const lim = getLimitForBone(fig, boneName);
     const restQ = fig.restQuats[boneName];
     const st = decomposeSwingTwistY(restQ.clone().invert().multiply(localQ).normalize());
     const c = clampSwingTwist(lim, st);
@@ -834,7 +859,7 @@ export class JointController {
    * last valid point on the path from prevQ, so joints never jump.
    */
   clampBoneSwingTwist(fig, boneName, prevQ = null, { skipTwistBones = false } = {}) {
-    const lim = SWING_TWIST_LIMITS[boneName];
+    const lim = getLimitForBone(fig, boneName);
     const bone = fig.bones[boneName];
     const restQ = fig.restQuats[boneName];
     if (!lim || !bone || !restQ) {
@@ -873,7 +898,7 @@ export class JointController {
       const tb = fig.bones[lim.twistTarget];
       const trq = fig.restQuats[lim.twistTarget];
       const tst = decomposeSwingTwistY(trq.clone().invert().multiply(tb.quaternion).normalize());
-      const tLim = SWING_TWIST_LIMITS[lim.twistTarget];
+      const tLim = getLimitForBone(fig, lim.twistTarget);
       const nextTY = Math.max(tLim.y[0], Math.min(tLim.y[1], tst.ty + result.excessY));
       tb.quaternion.copy(trq).multiply(composeSwingTwistY(0, nextTY, 0)).normalize();
     }
@@ -1154,7 +1179,7 @@ export class JointController {
     if (this.selectedBoneName === 'spine_01' && fig.bones.spine_02) {
       fig.bones.spine_02.quaternion.copy(fig.restQuats.spine_02);
     }
-    const lim = SWING_TWIST_LIMITS[this.selectedBoneName];
+    const lim = getLimitForBone(fig, this.selectedBoneName);
     if (lim && lim.twistTarget && fig.bones[lim.twistTarget]) {
       fig.bones[lim.twistTarget].quaternion.copy(fig.restQuats[lim.twistTarget]);
     }

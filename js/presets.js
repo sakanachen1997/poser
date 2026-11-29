@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { composeSwingTwistY, SWING_TWIST_LIMITS } from './joints.js';
+import { composeSwingTwistY, getLimitForBone } from './joints.js';
 
 /**
  * Biomechanical pose presets using bone-local [flexionX, twistY, swingZ] degrees
@@ -258,12 +258,25 @@ export function applyPosePreset(mannequinMgr, fig, presetId, jointCtrl = null) {
   mannequinMgr.resetFigurePose(fig);
   fig.rootGroup.updateMatrixWorld(true);
 
-  for (const [bname, degs] of Object.entries(preset.bones)) {
+  for (const [bname, rawDegs] of Object.entries(preset.bones)) {
     const bone = fig.bones[bname];
     const restQ = fig.restQuats[bname];
     if (!bone || !restQ) continue;
-    bone.quaternion.copy(restQ).multiply(composeSwingTwistY(degs[0], degs[1], degs[2])).normalize();
-    if (jointCtrl && jointCtrl.limitsEnabled && SWING_TWIST_LIMITS[bname]) {
+    let [tx, ty, tz] = rawDegs;
+    const meta = fig.restPoseMeta;
+    if (meta) {
+      if (bname === 'lowerarm_l' || bname === 'lowerarm_r') {
+        const s = bname.endsWith('_l') ? 'l' : 'r';
+        const e0 = meta.elbowDeg && typeof meta.elbowDeg[s] === 'number' ? meta.elbowDeg[s] : 40;
+        tx += 40 - e0;
+      } else if (bname === 'upperarm_l' || bname === 'upperarm_r') {
+        const s = bname.endsWith('_l') ? 'l' : 'r';
+        const a0 = meta.armDownDeg && typeof meta.armDownDeg[s] === 'number' ? meta.armDownDeg[s] : 44;
+        tz += (s === 'l' ? 1 : -1) * (a0 - 44);
+      }
+    }
+    bone.quaternion.copy(restQ).multiply(composeSwingTwistY(tx, ty, tz)).normalize();
+    if (jointCtrl && jointCtrl.limitsEnabled && getLimitForBone(fig, bname)) {
       jointCtrl.clampBoneSwingTwist(fig, bname);
     }
   }

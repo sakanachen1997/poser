@@ -45,6 +45,8 @@ def check_http_assets(base_url: str) -> None:
         "/js/presets.js",
         "/js/history.js",
         "/js/ui.js",
+        "/assets/models/studio_male.glb",
+        "/assets/models/studio_female.glb",
         "/assets/models/male.glb",
         "/assets/models/female.glb",
         "/assets/models/male_pro.glb",
@@ -113,13 +115,13 @@ def main() -> int:
             print("WARN: msedge.exe not found; skipping headless WebGL check")
             return 0
 
-        # 3. Run DOM self-test (tests 53 bones, 17 cyan handles, IK, Undo/Redo, Female switch, PNG export)
+        # 3. Run DOM self-test (tests 59 bones, 17 cyan handles, IK, fist hand, Undo/Redo, 8 models switch, PNG export)
         dom_res = run_edge([
             "--window-size=540,1080",
-            "--virtual-time-budget=7000",
+            "--virtual-time-budget=12000",
             "--dump-dom",
             f"{base_url}?selftest=1",
-        ])
+        ], timeout=55)
         m = re.search(r'<div id="selftest-result" data-status="(PASS|FAIL)">(.*?)</div>', dom_res.stdout, re.S)
         if not m:
             print("Edge stdout snippet:", dom_res.stdout[-1200:])
@@ -130,32 +132,22 @@ def main() -> int:
         if status != "PASS":
             raise RuntimeError(f"Self-test failed: {payload}")
 
-        # 4. Capture visual screenshots for inspection
-        shot_male = SCRATCH_DIR / "verify_male_mobile.png"
-        shot_female = SCRATCH_DIR / "verify_female_desktop.png"
-        shot_action = SCRATCH_DIR / "verify_pro_action.png"
-        run_edge([
-            "--window-size=540,1080",
-            "--virtual-time-budget=6500",
-            f"--screenshot={shot_male}",
-            base_url,
-        ])
-        run_edge([
-            "--window-size=1280,800",
-            "--virtual-time-budget=6500",
-            f"--screenshot={shot_female}",
-            f"{base_url}?model=female_anat&pose=contrapposto",
-        ])
-        run_edge([
-            "--window-size=1280,800",
-            "--virtual-time-budget=7000",
-            f"--screenshot={shot_action}",
-            f"{base_url}?dual_action=1",
-        ])
-        assert shot_male.exists() and shot_male.stat().st_size > 15000, "Male screenshot missing/too small"
-        assert shot_female.exists() and shot_female.stat().st_size > 15000, "Female screenshot missing/too small"
-        assert shot_action.exists() and shot_action.stat().st_size > 15000, "Pro action screenshot missing/too small"
-        print(f"Screenshots saved: {shot_male} ({shot_male.stat().st_size}B), {shot_female} ({shot_female.stat().st_size}B), {shot_action} ({shot_action.stat().st_size}B)")
+        # 4. Capture visual screenshots for the Blender Studio models for inspection
+        shots = [
+            ("studio_male_apose.png", "1000,1100", ""),
+            ("studio_male_action.png", "1000,1100", "?model=studio_male&pose=combat_guard&hand=fist"),
+            ("studio_female_pose.png", "1000,1100", "?model=studio_female&pose=contrapposto"),
+        ]
+        for fname, win_sz, query in shots:
+            shot_path = SCRATCH_DIR / fname
+            run_edge([
+                f"--window-size={win_sz}",
+                "--virtual-time-budget=7000",
+                f"--screenshot={shot_path}",
+                f"{base_url}{query}",
+            ])
+            assert shot_path.exists() and shot_path.stat().st_size > 15000, f"Screenshot missing/small: {shot_path}"
+            print(f"Screenshot saved: {shot_path} ({shot_path.stat().st_size}B)")
         return 0
     finally:
         srv.terminate()

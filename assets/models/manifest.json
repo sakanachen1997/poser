@@ -1,6 +1,82 @@
 {
-  "license": "CC0 1.0 Universal (derived from MakeHuman / MPFB2 HM08 base mesh and game_engine rig)",
+  "license": "CC0 1.0 Universal (Blender Studio Human Base Meshes & MakeHuman/MPFB2)",
   "models": {
+    "studio_male": {
+      "file": "studio_male.glb",
+      "vertices": 46897,
+      "triangles": 86856,
+      "bones": 59,
+      "morphTargets": [
+        "elbow_flex_l",
+        "elbow_flex_r",
+        "shoulder_abd_l",
+        "shoulder_abd_r",
+        "shoulder_flex_l",
+        "shoulder_flex_r",
+        "hip_flex_l",
+        "hip_flex_r",
+        "hip_abd_l",
+        "hip_abd_r",
+        "knee_flex_l",
+        "knee_flex_r",
+        "spine_flex",
+        "spine_ext",
+        "tricep_l",
+        "tricep_r",
+        "calf_l",
+        "calf_r"
+      ],
+      "heightMeters": 1.78,
+      "shoulderWidth": 0.4169,
+      "hipWidth": 0.1861,
+      "restElbowDeg": {
+        "l": 17.95,
+        "r": 17.95
+      },
+      "restArmDownDeg": {
+        "l": 61.77,
+        "r": 61.77
+      },
+      "skinning": "dqs+deltamush-correctives"
+    },
+    "studio_female": {
+      "file": "studio_female.glb",
+      "vertices": 47002,
+      "triangles": 86856,
+      "bones": 59,
+      "morphTargets": [
+        "elbow_flex_l",
+        "elbow_flex_r",
+        "shoulder_abd_l",
+        "shoulder_abd_r",
+        "shoulder_flex_l",
+        "shoulder_flex_r",
+        "hip_flex_l",
+        "hip_flex_r",
+        "hip_abd_l",
+        "hip_abd_r",
+        "knee_flex_l",
+        "knee_flex_r",
+        "spine_flex",
+        "spine_ext",
+        "tricep_l",
+        "tricep_r",
+        "calf_l",
+        "calf_r"
+      ],
+      "heightMeters": 1.66,
+      "shoulderWidth": 0.3285,
+      "hipWidth": 0.1349,
+      "restElbowDeg": {
+        "l": 22.24,
+        "r": 22.24
+      },
+      "restArmDownDeg": {
+        "l": 67.23,
+        "r": 67.23
+      },
+      "skinning": "dqs+deltamush-correctives"
+    },
     "male": {
       "file": "male.glb",
       "vertices": 56380,

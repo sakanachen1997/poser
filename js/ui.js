@@ -1,5 +1,6 @@
 import { LIGHTING_PRESETS } from './lighting.js';
 import { HANDLE_DEFS } from './joints.js';
+import { MODEL_CATALOG, modelKeyFor } from './mannequin.js';
 import { POSE_PRESETS, HAND_PRESETS, FINGER_LABELS, applyPosePreset, applyHandState } from './presets.js';
 
 export class StudioUI {
@@ -468,8 +469,9 @@ export class StudioUI {
 
     document.getElementById('btn-add-second').addEventListener('click', async () => {
       const cur = this.mannequinMgr.getActiveFigure();
-      const fam = cur && cur.modelKey.endsWith('_pro') ? '_pro' : cur && !cur.modelKey.includes('_') ? '' : '_anat';
-      const nextKey = (cur && cur.gender === 'male' ? 'female' : 'male') + fam;
+      const fam = cur && MODEL_CATALOG[cur.modelKey] ? MODEL_CATALOG[cur.modelKey].family : 'studio';
+      const oppGender = cur && cur.gender === 'female' ? 'male' : 'female';
+      const nextKey = modelKeyFor(oppGender, fam);
       await this.mannequinMgr.addSecondFigure(nextKey);
       this.syncGenderButtons();
       this.joints.deselectJoint();
@@ -512,16 +514,9 @@ export class StudioUI {
       btn.classList.toggle('active', btn.dataset.model === fig.modelKey);
     });
     const idx = this.mannequinMgr.figures.indexOf(fig) + 1;
-    const labelMap = {
-      male_anat: '写实男性 解剖版',
-      female_anat: '写实女性 解剖版',
-      male_pro: '写实男性 Pro',
-      female_pro: '写实女性 Pro',
-      male: '经典男性',
-      female: '经典女性',
-    };
+    const entry = MODEL_CATALOG[fig.modelKey];
     document.getElementById('active-figure-label').textContent =
-      `当前选中：${idx} 号人偶（${labelMap[fig.modelKey] || fig.modelKey}）`;
+      `当前选中：${idx} 号人偶（${(entry && entry.label) || fig.modelKey}）`;
     document.getElementById('rng-muscle').value = fig.muscleTension ?? 1.0;
     document.getElementById('val-muscle').textContent = `${Math.round((fig.muscleTension ?? 1.0) * 100)}%`;
     document.getElementById('rng-scale').value = fig.scale;

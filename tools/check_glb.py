@@ -1,4 +1,4 @@
-"""Verify binary GLB structure for all 6 models (classic, Pro and Anatomy male/female)."""
+"""Verify binary GLB structure for all 8 models (Blender Studio CC0 and legacy MakeHuman)."""
 import json
 import math
 import struct
@@ -7,7 +7,7 @@ from pathlib import Path
 MODELS_DIR = Path(__file__).resolve().parent.parent / "assets" / "models"
 
 
-def audit_glb(path: Path, expected_morphs: int = 0):
+def audit_glb(path: Path, expected_morphs: int = 0, min_verts: int = 40000):
     assert path.exists(), f"Missing GLB: {path}"
     data = path.read_bytes()
     magic, version, total_len = struct.unpack_from("<III", data, 0)
@@ -23,8 +23,8 @@ def audit_glb(path: Path, expected_morphs: int = 0):
     accs = gltf["accessors"]
     pos_count = accs[0]["count"]
     bone_count = accs[7]["count"]
-    assert pos_count > 50000, f"Expected subdivided mesh (>50k verts), got {pos_count}"
-    assert bone_count == 59, f"Expected 59 biomechanical bones, got {bone_count}"
+    assert pos_count >= min_verts, f"{path.name}: expected >= {min_verts} verts, got {pos_count}"
+    assert bone_count == 59, f"{path.name}: expected 59 biomechanical bones, got {bone_count}"
 
     prim = gltf["meshes"][0]["primitives"][0]
     targets = prim.get("targets", [])
@@ -48,16 +48,18 @@ def audit_glb(path: Path, expected_morphs: int = 0):
     assert not any(math.isnan(v) or math.isinf(v) for v in norms), "NaN/Inf in normals"
 
     max_w_err = max(abs(sum(weights[i*4:(i+1)*4]) - 1.0) for i in range(pos_count))
-    assert max_w_err < 1e-4, f"Skin weight normalization error: {max_w_err}"
+    assert max_w_err < 1e-4, f"{path.name} skin weight normalization error: {max_w_err}"
 
     print(
-        f"OK {path.name}: verts={pos_count}, bones={bone_count}, morphs={len(targets)}, "
+        f"OK {path.name:20s}: verts={pos_count}, bones={bone_count}, morphs={len(targets)}, "
         f"min_y={min_y:.5f}, max_y={max_y:.4f}, max_weight_err={max_w_err:.2e}"
     )
     return gltf, ibms, bone_count
 
 
 def main():
+    audit_glb(MODELS_DIR / "studio_male.glb", expected_morphs=18)
+    audit_glb(MODELS_DIR / "studio_female.glb", expected_morphs=18)
     audit_glb(MODELS_DIR / "male.glb", expected_morphs=0)
     audit_glb(MODELS_DIR / "female.glb", expected_morphs=0)
     audit_glb(MODELS_DIR / "male_pro.glb", expected_morphs=16)

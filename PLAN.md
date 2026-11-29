@@ -175,3 +175,18 @@ D:\workspace\vibe项目\
 
 ### 9.6 验证
 - `tools/verify_app.py`：6 个 GLB 结构审计 + HTTP + 无头 Edge 自检（解剖版 18 目标激活、骨盆下蹲 24 cm 时钉住的脚漂移 0.5 mm、髋旋转环 360° 无跳变、IK、撤销/重做、6 模型切换、PNG 导出）。
+
+---
+
+## 10. v5 Blender Studio CC0 高精人偶升级（保留全部旧模型）
+
+1. **新增 2 款高精雕刻人偶（`assets/models/`）**：
+   - **Blender Studio 官方《Human Base Meshes v1.4.1》(CC0)**（`tools/build_blender_studio_mannequins.py`）：
+     - `studio_male.glb`（46,897 顶点 / 86,856 面）与 `studio_female.glb`（47,002 顶点 / 86,856 面）：提取自官方 `Multires` 精雕人体资产 + 独立眼球网格，默认启动模型设为 `studio_male`。
+     - 全自动高精度 53 骨定位（胯部、腋窝连通域分离、五指测地距离与指骨中轴提取）+ 10× 尺度下 Blender C++ 热权重蒙皮（`ARMATURE_AUTO`，0 空权重）。
+     - 保留全部 6 款旧版 MakeHuman 模型（`male`、`female`、`male_pro`、`female_pro`、`male_anat`、`female_anat`），共计 8 款模型。
+2. **统一 59 骨编译器与静息角自适应（`tools/rig_and_compile_glb.py`, `js/mannequin.js`, `js/joints.js`, `js/presets.js`）**：
+   - 修复接近直臂静息态下肘关节铰链轴奇异翻转问题，并在 glTF `extras` 记录 `restElbowDeg` 与 `restArmDownDeg`。
+   - 前端动态读取各模型静息肘/肩角度，使 10 套动作预设、全关节 IK/FK 限位及跨模型切换无缝兼容；短裤/背心着色器边界与骨骼高度联动，并对服装区域施加哑光粗糙度调制。
+3. **8 模型联合自动化校验（`tools/check_glb.py`, `tools/verify_app.py`）**：
+   - 全量校验 8 个 `.glb` 文件、HTTP 静态资源、Edge 无头端到端自检及多角度渲染截图人工视觉验收。

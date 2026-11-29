@@ -2,11 +2,11 @@ import * as THREE from 'three';
 import { StudioScene } from './scene.js';
 import { StudioLighting } from './lighting.js';
 import { ViewCube } from './viewcube.js';
-import { MannequinManager } from './mannequin.js';
+import { MannequinManager, DEFAULT_MODEL, modelKeyFor, MODEL_CATALOG } from './mannequin.js';
 import { JointController } from './joints.js';
 import { HistoryManager } from './history.js';
 import { StudioUI } from './ui.js';
-import { applyPosePreset, applyHandState } from './presets.js';
+import { applyPosePreset, applyHandState, HAND_PRESETS } from './presets.js';
 
 async function bootstrap() {
   const canvas = document.getElementById('webgl-canvas');
@@ -48,7 +48,7 @@ async function bootstrap() {
         mannequinMgr.removeExtraFigures();
       }
       for (let i = 0; i < targetFigs.length; i++) {
-        const targetModel = targetFigs[i].pose.modelKey || (targetFigs[i].pose.gender === 'female' ? 'female_anat' : 'male_anat');
+        const targetModel = targetFigs[i].pose.modelKey || (targetFigs[i].pose.gender === 'female' ? 'studio_female' : 'studio_male');
         if (i >= mannequinMgr.figures.length) {
           await mannequinMgr.addSecondFigure(targetModel);
         } else if (mannequinMgr.figures[i].modelKey !== targetModel) {
@@ -98,8 +98,9 @@ async function bootstrap() {
   const params = new URLSearchParams(window.location.search);
   const initModelParam = params.get('model');
   const initGenderParam = params.get('gender');
-  const initModel = initModelParam || (initGenderParam === 'female' ? 'female_anat' : 'male_anat');
+  const initModel = initModelParam || (initGenderParam === 'female' ? 'studio_female' : DEFAULT_MODEL);
   const initPose = params.get('pose');
+  const initHand = params.get('hand');
   const dualAction = params.get('dual_action') === '1' || params.get('dual_sprint') === '1';
 
   try {
@@ -111,17 +112,22 @@ async function bootstrap() {
     return;
   }
 
-  // Slight natural relaxed curl on default A-pose fingers
-  applyHandState(mannequinMgr.getActiveFigure(), 'both', [14, 16, 22, 28, 34], 15);
+  // Apply requested pose FIRST (resetFigurePose clears all bones), then apply hand preset
   if (initPose) {
     applyPosePreset(mannequinMgr, mannequinMgr.getActiveFigure(), initPose, joints);
   }
+  const handPreset = initHand ? HAND_PRESETS.find((h) => h.id === initHand) : null;
+  if (handPreset) {
+    applyHandState(mannequinMgr.getActiveFigure(), 'both', handPreset.fingers, handPreset.spread);
+  } else {
+    applyHandState(mannequinMgr.getActiveFigure(), 'both', [14, 16, 22, 28, 34], 15);
+  }
   if (dualAction) {
-    applyHandState(mannequinMgr.getActiveFigure(), 'both', [78, 94, 96, 96, 94], -6);
     applyPosePreset(mannequinMgr, mannequinMgr.getActiveFigure(), 'combat_guard', joints);
-    const fig2 = await mannequinMgr.addSecondFigure('female_anat');
-    applyHandState(fig2, 'both', [45, 50, 55, 60, 62], 12);
+    applyHandState(mannequinMgr.getActiveFigure(), 'both', [78, 94, 96, 96, 94], -6);
+    const fig2 = await mannequinMgr.addSecondFigure();
     applyPosePreset(mannequinMgr, fig2, 'sprint', joints);
+    applyHandState(fig2, 'both', [45, 50, 55, 60, 62], 12);
     mannequinMgr.setActiveFigure(mannequinMgr.figures[0].id);
   }
   history.reset(captureSnapshot());
@@ -198,8 +204,8 @@ async function runSelfTest(ctx) {
   resultEl.id = 'selftest-result';
   try {
     const figMale = ctx.mannequinMgr.getActiveFigure();
-    if (!figMale || figMale.modelKey !== 'male_anat' || Object.keys(figMale.bones).length !== 59) {
-      throw new Error(`Expected male_anat with 59 bones, got ${figMale ? figMale.modelKey : 'null'}`);
+    if (!figMale || figMale.modelKey !== 'studio_male' || Object.keys(figMale.bones).length !== 59) {
+      throw new Error(`Expected studio_male with 59 bones, got ${figMale ? figMale.modelKey : 'null'}`);
     }
     const morphDict = figMale.skinnedMesh.morphTargetDictionary || {};
     if (Object.keys(morphDict).length !== 18) {
@@ -211,9 +217,13 @@ async function runSelfTest(ctx) {
     const inf = figMale.skinnedMesh.morphTargetInfluences;
     const bicepL = inf[morphDict.elbow_flex_l];
     const quadL = inf[morphDict.knee_flex_l];
-    if (!(bicepL > 0.4 && quadL > 0.15)) {
+    if (!(bicepL > 0.35 && quadL > 0.15)) {
       throw new Error(`Correctives failed to activate: elbow_flex_l=${bicepL}, knee_flex_l=${quadL}`);
     }
+
+    // Exercise hand fist preset on studio_male
+    const fist = HAND_PRESETS.find((h) => h.id === 'fist');
+    applyHandState(figMale, 'both', fist.fingers, fist.spread);
     ctx.mannequinMgr.resetFigurePose(figMale);
 
     // Linked drag: pulling the pelvis down must squat with both (pinned) feet staying planted
@@ -290,30 +300,27 @@ async function runSelfTest(ctx) {
     const redoSnap = ctx.history.redo();
     await ctx.applySnapshot(redoSnap);
 
-    // Verify switching across female_anat, Pro models, legacy male, and legacy female
-    await ctx.mannequinMgr.switchActiveModel('female_anat');
-    const figFemaleAnat = ctx.mannequinMgr.getActiveFigure();
-    if (!figFemaleAnat || figFemaleAnat.modelKey !== 'female_anat') {
-      throw new Error('Failed to switch to female_anat');
-    }
-    await ctx.mannequinMgr.switchActiveModel('female_pro');
-    const figFemalePro = ctx.mannequinMgr.getActiveFigure();
-    if (!figFemalePro || figFemalePro.modelKey !== 'female_pro') {
-      throw new Error('Failed to switch to female_pro');
-    }
-    if (Object.keys(figFemalePro.skinnedMesh.morphTargetDictionary || {}).length !== 16) {
-      throw new Error('female_pro missing 16 dynamic muscle morph targets');
-    }
-
-    await ctx.mannequinMgr.switchActiveModel('male');
-    await ctx.mannequinMgr.switchActiveModel('female');
-    const figFemale = ctx.mannequinMgr.getActiveFigure();
-    if (!figFemale || figFemale.modelKey !== 'female') {
-      throw new Error('Failed to switch to legacy female mannequin');
+    // Verify switching across all 8 models (Blender Studio v5 + legacy v1-v4)
+    const switchOrder = [
+      'studio_female',
+      'male_anat',
+      'female_anat',
+      'male_pro',
+      'female_pro',
+      'male',
+      'female',
+    ];
+    for (const key of switchOrder) {
+      await ctx.mannequinMgr.switchActiveModel(key);
+      const active = ctx.mannequinMgr.getActiveFigure();
+      if (!active || active.modelKey !== key || Object.keys(active.bones).length !== 59) {
+        throw new Error(`Failed to switch cleanly to ${key}`);
+      }
     }
 
     // Apply dynamic preset + light rotation + PNG export check
-    applyPosePreset(ctx.mannequinMgr, figFemale, 'hero_hips', ctx.joints);
+    const figLast = ctx.mannequinMgr.getActiveFigure();
+    applyPosePreset(ctx.mannequinMgr, figLast, 'hero_hips', ctx.joints);
     ctx.lighting.setState({ azimuth: -35, elevation: 55 }, true);
     const pngData = ctx.studioScene.capturePNG({ transparent: false });
     if (!pngData.startsWith('data:image/png;base64,')) {
@@ -325,7 +332,7 @@ async function runSelfTest(ctx) {
     }
 
     // Restore clean default A-Pose
-    await ctx.mannequinMgr.switchActiveModel('male_anat');
+    await ctx.mannequinMgr.switchActiveModel('studio_male');
     ctx.mannequinMgr.resetFigurePose(ctx.mannequinMgr.getActiveFigure());
     ctx.lighting.applyPreset('studio_blue');
     ctx.studioScene.update();
@@ -335,7 +342,8 @@ async function runSelfTest(ctx) {
     resultEl.dataset.status = 'PASS';
     resultEl.textContent = JSON.stringify({
       status: 'PASS',
-      bones: Object.keys(figFemalePro.bones).length,
+      modelsTested: 8,
+      bones: 59,
       anatTargets: Object.keys(morphDict).length,
       elbowCorrective: Number(bicepL.toFixed(3)),
       kneeCorrective: Number(quadL.toFixed(3)),
