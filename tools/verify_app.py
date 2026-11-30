@@ -42,9 +42,26 @@ def check_http_assets(base_url: str) -> None:
         "/js/viewcube.js",
         "/js/mannequin.js",
         "/js/joints.js",
+        "/js/props.js",
         "/js/presets.js",
+        "/js/thumb_baker.js",
         "/js/history.js",
         "/js/ui.js",
+        "/assets/thumbs/atlas_meta.json",
+        "/assets/thumbs/poses_atlas.webp",
+        "/assets/thumbs/hands_atlas.webp",
+        "/assets/thumbs/props_atlas.webp",
+        "/assets/props/manifest.json",
+        "/assets/props/wooden_chair.glb",
+        "/assets/props/office_chair.glb",
+        "/assets/props/lounge_sofa.glb",
+        "/assets/props/wooden_table.glb",
+        "/assets/props/single_bed.glb",
+        "/assets/props/bookshelf.glb",
+        "/assets/props/pistol_handgun.glb",
+        "/assets/props/knight_shield.glb",
+        "/assets/props/recurve_bow.glb",
+        "/assets/props/coffee_mug.glb",
         "/assets/models/studio_male.glb",
         "/assets/models/studio_female.glb",
         "/assets/models/male.glb",
@@ -115,13 +132,13 @@ def main() -> int:
             print("WARN: msedge.exe not found; skipping headless WebGL check")
             return 0
 
-        # 3. Run DOM self-test (tests 59 bones, 17 cyan handles, IK, fist hand, Undo/Redo, 8 models switch, PNG export)
+        # 3. Run DOM self-test (tests 59 bones, 17 cyan handles, IK, fist hand, Undo/Redo, 8 models switch, PNG export, stress-pose integrity)
         dom_res = run_edge([
             "--window-size=540,1080",
-            "--virtual-time-budget=12000",
+            "--virtual-time-budget=16000",
             "--dump-dom",
             f"{base_url}?selftest=1",
-        ], timeout=55)
+        ], timeout=70)
         m = re.search(r'<div id="selftest-result" data-status="(PASS|FAIL)">(.*?)</div>', dom_res.stdout, re.S)
         if not m:
             print("Edge stdout snippet:", dom_res.stdout[-1200:])
@@ -132,11 +149,11 @@ def main() -> int:
         if status != "PASS":
             raise RuntimeError(f"Self-test failed: {payload}")
 
-        # 4. Capture visual screenshots for the Blender Studio models for inspection
+        # 4. Capture visual screenshots for v7.2 visual thumbnail UI + CC0 furniture + stress-pose
         shots = [
-            ("studio_male_apose.png", "1000,1100", ""),
-            ("studio_male_action.png", "1000,1100", "?model=studio_male&pose=combat_guard&hand=fist"),
-            ("studio_female_pose.png", "1000,1100", "?model=studio_female&pose=contrapposto"),
+            ("ui_poses_thumbs.png", "1080,1100", "?model=studio_male&pose=supine_rest&open_tab=poses"),
+            ("ui_props_thumbs.png", "1080,1100", "?model=studio_female&pose=seated&prop=wooden_chair&view=three_quarter&open_tab=props"),
+            ("studio_male_stress_pose.png", "1000,1100", "?model=studio_male&stress_pose=1&hud=0"),
         ]
         for fname, win_sz, query in shots:
             shot_path = SCRATCH_DIR / fname

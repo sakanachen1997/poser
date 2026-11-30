@@ -4,9 +4,40 @@ import { StudioLighting } from './lighting.js';
 import { ViewCube } from './viewcube.js';
 import { MannequinManager, DEFAULT_MODEL, modelKeyFor, MODEL_CATALOG, patchShaderForDQS } from './mannequin.js';
 import { JointController, composeSwingTwistY } from './joints.js';
+import { PropManager, PROP_CATALOG } from './props.js';
 import { HistoryManager } from './history.js';
 import { StudioUI } from './ui.js';
-import { applyPosePreset, applyHandState, HAND_PRESETS } from './presets.js';
+import { POSE_PRESETS, HAND_PRESETS, applyPosePreset, blendPosePreset, applyHandState } from './presets.js';
+import { bakeAllThumbnailAtlases } from './thumb_baker.js';
+
+function applyStressTestPose(mannequinMgr, fig, joints) {
+  mannequinMgr.resetFigurePose(fig);
+  const rotPose = {
+    pelvis: [6, 8, -10],
+    spine_01: [4, -4, 10],
+    spine_02: [4, -4, 10],
+    spine_03: [4, -4, 10],
+    neck_01: [-4, 0, -6],
+    head: [-6, 0, -6],
+    thigh_r: [-88, 34, 48],
+    calf_r: [122, 0, 0],
+    foot_r: [18, 0, 0],
+    thigh_l: [-24, -8, -10],
+    calf_l: [36, 0, 0],
+    foot_l: [-12, 0, 0],
+  };
+  for (const [bname, deg] of Object.entries(rotPose)) {
+    if (!fig.bones[bname] || !fig.restQuats[bname]) continue;
+    fig.bones[bname].quaternion.copy(fig.restQuats[bname]).multiply(composeSwingTwistY(deg[0], deg[1], deg[2])).normalize();
+    if (joints.limitsEnabled) joints.clampBoneSwingTwist(fig, bname);
+  }
+  fig.rootGroup.updateMatrixWorld(true);
+  joints.solveTwoBoneIK(fig, 'arm_l', new THREE.Vector3(0.22, 1.72, 0.28));
+  joints.solveTwoBoneIK(fig, 'arm_r', new THREE.Vector3(-0.34, 1.22, 0.28));
+  mannequinMgr.updateTwistBones(fig);
+  mannequinMgr.snapFeetToGround(fig);
+  fig.rootGroup.updateMatrixWorld(true);
+}
 
 async function bootstrap() {
   const canvas = document.getElementById('webgl-canvas');
@@ -26,6 +57,7 @@ async function bootstrap() {
   studioScene.gtaoPass.normalMaterial.onBeforeCompile = (shader) => patchShaderForDQS(shader);
   const viewCube = new ViewCube(viewcubeCanvas, studioScene);
   const mannequinMgr = new MannequinManager(studioScene);
+  const propMgr = new PropManager(studioScene);
   const history = new HistoryManager(60);
 
   let ui = null;
@@ -34,6 +66,7 @@ async function bootstrap() {
 
   const captureSnapshot = () => ({
     mannequins: mannequinMgr.exportAllSnapshot(),
+    props: propMgr.exportSnapshot(),
     lighting: lighting.getState(),
   });
 
@@ -45,14 +78,15 @@ async function bootstrap() {
     }
     if (snap.mannequins) {
       const targetFigs = snap.mannequins.figures || [];
-      // Reconcile figure count and gender if undo crossed a gender switch or add/remove
+      // Reconcile figure count and gender if undo crossed a gender/model switch or add/remove
       while (mannequinMgr.figures.length > targetFigs.length && mannequinMgr.figures.length > 1) {
-        mannequinMgr.removeExtraFigures();
+        const last = mannequinMgr.figures[mannequinMgr.figures.length - 1];
+        mannequinMgr.removeFigure(last.id);
       }
       for (let i = 0; i < targetFigs.length; i++) {
         const targetModel = targetFigs[i].pose.modelKey || (targetFigs[i].pose.gender === 'female' ? 'studio_female' : 'studio_male');
         if (i >= mannequinMgr.figures.length) {
-          await mannequinMgr.addSecondFigure(targetModel);
+          await mannequinMgr.addFigure(targetModel);
         } else if (mannequinMgr.figures[i].modelKey !== targetModel) {
           mannequinMgr.setActiveFigure(mannequinMgr.figures[i].id);
           await mannequinMgr.switchActiveModel(targetModel);
@@ -65,6 +99,10 @@ async function bootstrap() {
         ui.syncJointBar();
       }
     }
+    if (Array.isArray(snap.props)) {
+      propMgr.applySnapshot(snap.props, mannequinMgr);
+      if (ui) ui.syncPropsPanel();
+    }
   };
 
   lighting = new StudioLighting(studioScene, (state, commit) => {
@@ -73,9 +111,12 @@ async function bootstrap() {
   });
 
   joints = new JointController(studioScene, mannequinMgr, overlayEl, {
+    propMgr,
+    lighting,
     onSelect: () => {
       if (ui) {
         ui.syncGenderButtons();
+        ui.syncPropsPanel();
         ui.syncJointBar();
       }
     },
@@ -91,6 +132,7 @@ async function bootstrap() {
     studioScene,
     lighting,
     mannequinMgr,
+    propMgr,
     joints,
     history,
     captureSnapshot,
@@ -106,11 +148,22 @@ async function bootstrap() {
   const dualAction = params.get('dual_action') === '1' || params.get('dual_sprint') === '1';
 
   try {
-    await mannequinMgr.spawnPrimary(initModel);
+    await Promise.all([mannequinMgr.spawnPrimary(initModel), propMgr.preload()]);
     loadingEl.classList.add('hidden');
   } catch (err) {
     loadingText.textContent = `模型加载失败：${err.message}`;
     runtimeErrors.push(err.message);
+    return;
+  }
+
+  if (params.get('bake_thumbs') === '1') {
+    ui.hudLayer.style.display = 'none';
+    const baked = await bakeAllThumbnailAtlases({ studioScene, lighting, mannequinMgr, propMgr, joints });
+    const el = document.createElement('script');
+    el.id = 'baked-thumbs-json';
+    el.type = 'application/json';
+    el.textContent = JSON.stringify(baked);
+    document.body.appendChild(el);
     return;
   }
 
@@ -123,6 +176,16 @@ async function bootstrap() {
     applyHandState(mannequinMgr.getActiveFigure(), 'both', handPreset.fingers, handPreset.spread);
   } else {
     applyHandState(mannequinMgr.getActiveFigure(), 'both', [14, 16, 22, 28, 34], 15);
+  }
+  if (params.get('prop')) {
+    const pSpec = params.get('prop');
+    const p = propMgr.addProp(pSpec);
+    if (p) {
+      if (p.category === 'scene') propMgr.snapPropToGround(p.id);
+      else propMgr.attachPropToHand(p.id, mannequinMgr.getActiveFigure(), 'r');
+      propMgr.selectProp(null);
+      ui.syncPropsPanel();
+    }
   }
   if (dualAction) {
     applyPosePreset(mannequinMgr, mannequinMgr.getActiveFigure(), 'combat_guard', joints);
@@ -193,6 +256,9 @@ async function bootstrap() {
     fig.rootGroup.updateMatrixWorld(true);
   }
   if (params.get('study')) mannequinMgr.setStudyMode(Number(params.get('study')));
+  if (params.get('stress_pose') === '1') {
+    applyStressTestPose(mannequinMgr, mannequinMgr.getActiveFigure(), joints);
+  }
   if (params.get('outline') === '1') mannequinMgr.setOutlineVisible(true);
   if (params.get('hud') === '0') {
     ui.hudLayer.classList.add('ui-hidden');
@@ -200,11 +266,49 @@ async function bootstrap() {
     joints.setGizmoVisible(false);
     lighting.setGizmoVisible(false);
   }
+  if (params.get('open_tab')) {
+    ui.studioDrawer.classList.add('open');
+    ui.switchDrawerTab(params.get('open_tab'));
+  }
+
+  // Auto-restore last session only on clean URL (never interfere with ?selftest=1 or debug params)
+  const AUTOSAVE_KEY = 'posestudio_autosave_v7';
+  if (!window.location.search) {
+    try {
+      const savedRaw = localStorage.getItem(AUTOSAVE_KEY);
+      if (savedRaw) {
+        const saved = JSON.parse(savedRaw);
+        if (saved && saved.mannequins && Array.isArray(saved.mannequins.figures) && saved.mannequins.figures.length > 0) {
+          await applySnapshot(saved);
+          ui.showToast('已自动恢复上次编辑进度');
+        }
+      }
+    } catch {
+      // Ignore corrupt autosave
+    }
+  }
+
   history.reset(captureSnapshot());
+  if (!params.has('selftest')) {
+    let saveTimer = null;
+    history.onChange(() => {
+      if (history.index <= 0 && propMgr.props.length === 0) return;
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => {
+        try {
+          localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(captureSnapshot()));
+        } catch {
+          // Ignore quota exceeded
+        }
+      }, 600);
+    });
+  }
+
   // Debug/automation handle (used by tools/verify_app.py and manual console inspection)
-  window.__poseStudio = { THREE, studioScene, mannequinMgr, joints, history, ui, lighting };
+  window.__poseStudio = { THREE, studioScene, mannequinMgr, propMgr, joints, history, ui, lighting };
   ui.syncLightingControls();
   ui.syncGenderButtons();
+  ui.syncPropsPanel();
 
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
@@ -226,6 +330,30 @@ async function bootstrap() {
       const chk = document.getElementById('chk-light-gizmo');
       chk.checked = !chk.checked;
       lighting.setGizmoVisible(chk.checked);
+    } else if (key === 'r') {
+      const next = !joints.gizmoVisible;
+      joints.setGizmoVisible(next);
+      const chk = document.getElementById('chk-gizmo');
+      if (chk) chk.checked = next;
+      ui.syncJointBar();
+    } else if (key === 'w') {
+      if (joints.selectionMode === 'figure') {
+        joints.setWholeTransformMode('translate');
+        ui.syncJointBar();
+      } else if (joints.selectionMode === 'prop') {
+        joints.setPropTransformMode('translate');
+        ui.syncJointBar();
+        ui.syncPropsPanel();
+      }
+    } else if (key === 'e') {
+      if (joints.selectionMode === 'figure') {
+        joints.setWholeTransformMode('rotate');
+        ui.syncJointBar();
+      } else if (joints.selectionMode === 'prop') {
+        joints.setPropTransformMode('rotate');
+        ui.syncJointBar();
+        ui.syncPropsPanel();
+      }
     } else if (key === 'g') {
       const chk = document.getElementById('chk-grid');
       chk.checked = !chk.checked;
@@ -240,7 +368,12 @@ async function bootstrap() {
       joints.setGizmoVisible(!hidden && document.getElementById('chk-gizmo').checked);
       lighting.setGizmoVisible(!hidden && document.getElementById('chk-light-gizmo').checked);
     } else if (key === 'escape') {
-      joints.deselectJoint();
+      if (joints.handFocusSide && !joints.selectedBoneName) {
+        joints.exitHandFocus();
+      } else {
+        joints.clearSelection();
+      }
+      ui.syncJointBar();
     } else if (key === 'f' && !e.ctrlKey && !e.metaKey) {
       ui.frameActiveFigure();
     } else if (key === 'p' && !e.ctrlKey && !e.metaKey) {
@@ -292,13 +425,14 @@ async function bootstrap() {
     { capture: true, passive: true }
   );
 
-  // Cheap change detection: camera matrices + every bone transform + light direction/strength
+  // Cheap change detection: camera matrices + every bone transform + root rotation + outline + props + dual lights
   let sigPrev = new Float32Array(0);
   let sigCur = new Float32Array(0);
   const sceneSignature = () => {
+    if (propMgr.props.length > 0) propMgr.updateAttachedProps(mannequinMgr);
     const cam = studioScene.camera;
-    let n = 32 + 8;
-    for (const f of mannequinMgr.figures) n += 8 + Object.keys(f.bones).length * 7;
+    let n = 32 + 14 + 1 + propMgr.props.length * 18;
+    for (const f of mannequinMgr.figures) n += 10 + Object.keys(f.bones).length * 7;
     if (sigCur.length !== n) sigCur = new Float32Array(n);
     let i = 0;
     const me = cam.matrixWorld.elements;
@@ -306,24 +440,34 @@ async function bootstrap() {
     for (let k = 0; k < 16; k++) sigCur[i++] = me[k];
     for (let k = 0; k < 16; k++) sigCur[i++] = pe[k];
     const L = lighting.keyLight;
+    const R = lighting.rimLight;
     sigCur[i++] = L.position.x;
     sigCur[i++] = L.position.y;
     sigCur[i++] = L.position.z;
     sigCur[i++] = L.intensity;
-    sigCur[i++] = lighting.rimLight.intensity;
-    sigCur[i++] = lighting.hemiLight.intensity;
+    sigCur[i++] = L.color.getHex();
     sigCur[i++] = L.castShadow ? 1 : 0;
+    sigCur[i++] = R.position.x;
+    sigCur[i++] = R.position.y;
+    sigCur[i++] = R.position.z;
+    sigCur[i++] = R.intensity;
+    sigCur[i++] = R.color.getHex();
+    sigCur[i++] = lighting.hemiLight.intensity;
     sigCur[i++] = mannequinMgr.figures.length;
+    sigCur[i++] = propMgr.props.length;
+    sigCur[i++] = joints.selectionMode.length;
     for (const f of mannequinMgr.figures) {
       const rp = f.rootGroup.position;
       sigCur[i++] = f.skinnedMesh.id;
       sigCur[i++] = rp.x;
       sigCur[i++] = rp.y;
       sigCur[i++] = rp.z;
+      sigCur[i++] = f.rootGroup.rotation.y;
       sigCur[i++] = f.rootGroup.scale.x;
       sigCur[i++] = f.headScale;
-      sigCur[i++] = 0;
-      sigCur[i++] = 0;
+      sigCur[i++] = f.outline && f.outline.visible ? 1 : 0;
+      sigCur[i++] = f.outline && f.outline.material ? f.outline.material.color.getHex() : 0;
+      sigCur[i++] = f.muscleTension ?? 1;
       for (const name in f.bones) {
         const b = f.bones[name];
         sigCur[i++] = b.quaternion.x;
@@ -334,6 +478,12 @@ async function bootstrap() {
         sigCur[i++] = b.position.y;
         sigCur[i++] = b.position.z;
       }
+    }
+    for (const p of propMgr.props) {
+      sigCur[i++] = p.visible ? 1 : 0;
+      sigCur[i++] = p.mesh.material.color.getHex();
+      const pm = p.mesh.matrixWorld.elements;
+      for (let k = 0; k < 16; k++) sigCur[i++] = pm[k];
     }
     // [0,32) camera matrices, [32, n) light + figures
     let camChanged = sigPrev.length !== sigCur.length;
@@ -427,6 +577,7 @@ async function bootstrap() {
       studioScene,
       lighting,
       mannequinMgr,
+      propMgr,
       joints,
       history,
       ui,
@@ -614,17 +765,160 @@ async function runSelfTest(ctx) {
       throw new Error('PNG capture failed');
     }
 
-    if (ctx.runtimeErrors.length > 0) {
-      throw new Error(`Runtime errors: ${ctx.runtimeErrors.join('; ')}`);
-    }
-
     // Restore clean default A-Pose
     await ctx.mannequinMgr.switchActiveModel('studio_male');
-    ctx.mannequinMgr.resetFigurePose(ctx.mannequinMgr.getActiveFigure());
+    const figClean = ctx.mannequinMgr.getActiveFigure();
+    ctx.mannequinMgr.resetFigurePose(figClean);
     ctx.lighting.applyPreset('studio_blue');
     ctx.studioScene.update();
     ctx.studioScene.render();
     ctx.joints.updateOverlay();
+
+    // v7 Check 1: 48 pose presets, 20 hand presets, 24 props, and 50% pose blending interpolation
+    if (POSE_PRESETS.length !== 48 || HAND_PRESETS.length !== 20 || Object.keys(PROP_CATALOG).length !== 24) {
+      throw new Error(
+        `Expected 48 poses, 20 hands & 24 props, got ${POSE_PRESETS.length}, ${HAND_PRESETS.length}, ${Object.keys(PROP_CATALOG).length}`
+      );
+    }
+    const baseSnap = ctx.mannequinMgr.exportFigurePose(figClean);
+    blendPosePreset(ctx.mannequinMgr, figClean, 'combat_guard', 0.5, baseSnap, ctx.joints);
+    const halfElbowDeg = ctx.joints.getSelectedRelativeEulerDeg ? (() => {
+      ctx.joints.selectJoint('lowerarm_l');
+      const d = ctx.joints.getSelectedRelativeEulerDeg().x;
+      ctx.joints.clearSelection();
+      return d;
+    })() : 0;
+    if (!(halfElbowDeg > 15 && halfElbowDeg < 55)) {
+      throw new Error(`Pose blend 50% elbow out of expected mid range: ${halfElbowDeg}`);
+    }
+    ctx.mannequinMgr.resetFigurePose(figClean);
+
+    // v7 Check 2: Hand focus mode exposes 15 finger handles and exits back to 17 body handles
+    ctx.joints.enterHandFocus('l');
+    const visibleFingerHandles = [...ctx.joints.fingerHandleMap.values()].filter(
+      (item) => item.el.style.display === 'block'
+    ).length;
+    ctx.joints.exitHandFocus();
+    ctx.studioScene.tweenState = null;
+    ctx.studioScene.resetView();
+    ctx.studioScene.tweenState = null;
+    ctx.joints.updateOverlay();
+    const restoredPrimaryHandles = [...ctx.joints.handleMap.values()].filter(
+      (item) => item.el.style.display === 'block'
+    ).length;
+    if (visibleFingerHandles !== 15 || restoredPrimaryHandles !== 17) {
+      throw new Error(`Hand focus handle count mismatch: finger=${visibleFingerHandles}, primary=${restoredPrimaryHandles}`);
+    }
+
+    // v7 Check 3: Procedural 3D prop + hand attachment follows IK arm motion
+    const sword = ctx.propMgr.addProp('longsword');
+    ctx.propMgr.attachPropToHand(sword.id, figClean, 'r');
+    const swordPos0 = sword.mesh.position.clone();
+    const handR0 = figClean.bones.hand_r.getWorldPosition(new THREE.Vector3());
+    ctx.joints.solveTwoBoneIK(figClean, 'arm_r', handR0.clone().add(new THREE.Vector3(0.14, 0.36, 0.24)));
+    const swordMoved = sword.mesh.position.distanceTo(swordPos0);
+    if (swordMoved < 0.15) {
+      throw new Error(`Attached sword failed to follow hand_r IK: moved=${swordMoved.toFixed(3)}`);
+    }
+
+    // v7 Check 4: Shadow-Catcher transparent PNG + Baked DQS 3D .OBJ export
+    const shadowPng = ctx.studioScene.capturePNG({ transparent: true, shadowCatcher: true });
+    if (!shadowPng.startsWith('data:image/png;base64,')) {
+      throw new Error('Shadow-catcher transparent PNG capture failed');
+    }
+    const objText = ctx.mannequinMgr.exportSceneToOBJ(ctx.propMgr);
+    if (!objText.includes('\nv ') || !objText.includes('\nvn ') || !objText.includes('\nf ') || objText.includes('NaN')) {
+      throw new Error('Baked 3D OBJ export invalid or contained NaN');
+    }
+    ctx.propMgr.clearAll();
+    ctx.mannequinMgr.resetFigurePose(figClean);
+
+    // v7.1 Check 1: Anti-chicken-wing elbow orientation on forward/chest-height arm reach
+    const handLA0 = figClean.bones.hand_l.getWorldPosition(new THREE.Vector3());
+    ctx.joints.solveTwoBoneIK(figClean, 'arm_l', handLA0.clone().add(new THREE.Vector3(-0.10, 0.34, 0.28)));
+    const elbowL = figClean.bones.lowerarm_l.getWorldPosition(new THREE.Vector3());
+    const handLAfter = figClean.bones.hand_l.getWorldPosition(new THREE.Vector3());
+    if (!(elbowL.y < handLAfter.y - 0.05)) {
+      throw new Error(`Chicken-wing elbow flip detected: elbowY=${elbowL.y.toFixed(3)} handY=${handLAfter.y.toFixed(3)}`);
+    }
+
+    // v7.1 Check 2: Extreme stress-test pose mesh integrity (no armpit/groin balloon or tear)
+    applyStressTestPose(ctx.mannequinMgr, figClean, ctx.joints);
+    const stretchClamped = ctx.mannequinMgr.measureMaxEdgeStretch(figClean);
+    if (stretchClamped.hasNaN || stretchClamped.maxStretchMeters >= 0.06) {
+      throw new Error(
+        `Stress-pose stretch too high: ${(stretchClamped.maxStretchMeters * 100).toFixed(2)} cm (NaN=${stretchClamped.hasNaN})`
+      );
+    }
+
+    // v7.1 Check 3: Even with joint limits disabled + extreme 170deg abduction, DQS bulge stays bounded
+    const prevLim = ctx.joints.limitsEnabled;
+    ctx.joints.limitsEnabled = false;
+    ctx.mannequinMgr.resetFigurePose(figClean);
+    figClean.bones.upperarm_l.quaternion.copy(figClean.restQuats.upperarm_l).multiply(composeSwingTwistY(25, 0, 170)).normalize();
+    figClean.rootGroup.updateMatrixWorld(true);
+    const stretchUnclamped = ctx.mannequinMgr.measureMaxEdgeStretch(figClean);
+    ctx.joints.limitsEnabled = prevLim;
+    if (stretchUnclamped.hasNaN || stretchUnclamped.maxStretchMeters >= 0.065) {
+      throw new Error(
+        `Unclamped extreme abduction stretch too high: ${(stretchUnclamped.maxStretchMeters * 100).toFixed(2)} cm`
+      );
+    }
+
+    // v7.1 Check 4: Adding a handheld prop via UI attaches to hand automatically (never floats)
+    ctx.mannequinMgr.resetFigurePose(figClean);
+    ctx.joints.clearSelection();
+    document.querySelector('#prop-catalog-grid [data-prop-type="coffee_mug"]')?.click();
+    const mugProp = ctx.propMgr.props[ctx.propMgr.props.length - 1];
+    if (!mugProp || mugProp.attachTo !== 'hand_r') {
+      throw new Error(`Expected coffee_mug to auto-attach to hand_r, got attachTo=${mugProp ? mugProp.attachTo : 'null'}`);
+    }
+    ctx.propMgr.clearAll();
+
+    // v7.2 Check 1: CC0 .glb furniture asset loaded & normalized to human height + floor origin
+    const chair = ctx.propMgr.addProp('wooden_chair');
+    ctx.propMgr.snapPropToGround(chair.id);
+    const chairVerts = chair.mesh.geometry.attributes.position.count;
+    const chairBox = new THREE.Box3().setFromObject(chair.mesh);
+    const chairHeight = chairBox.max.y - chairBox.min.y;
+    if (chairVerts < 200 || Math.abs(chairBox.min.y) > 0.002 || chairHeight < 0.85 || chairHeight > 1.00) {
+      throw new Error(`wooden_chair CC0 GLB validation failed: verts=${chairVerts} minY=${chairBox.min.y.toFixed(4)} h=${chairHeight.toFixed(3)}`);
+    }
+    ctx.propMgr.clearAll();
+
+    // v7.2 Check 2: Lying preset category applies cleanly onto floor with bounded stretch
+    applyPosePreset(ctx.mannequinMgr, figClean, 'supine_rest', ctx.joints);
+    const lyingStretch = ctx.mannequinMgr.measureMaxEdgeStretch(figClean);
+    if (lyingStretch.hasNaN || lyingStretch.maxStretchMeters >= 0.06) {
+      throw new Error(`supine_rest stretch failed: ${(lyingStretch.maxStretchMeters * 100).toFixed(2)} cm`);
+    }
+
+    // v7.2 Check 3: Visual 3D thumbnail sprite cards (no .card-sub text descriptions)
+    const poseCards = document.querySelectorAll('#pose-preset-grid .thumb-card');
+    const handCards = document.querySelectorAll('#hand-preset-grid .thumb-card');
+    const propCards = document.querySelectorAll('#prop-catalog-grid .thumb-card');
+    const badSubs = document.querySelectorAll('#pose-preset-grid .card-sub, #hand-preset-grid .card-sub, #prop-catalog-grid .card-sub').length;
+    if (
+      poseCards.length !== 48 ||
+      handCards.length !== 20 ||
+      propCards.length !== 24 ||
+      badSubs !== 0 ||
+      !poseCards[0].style.backgroundImage.includes('poses_atlas.webp') ||
+      !handCards[0].style.backgroundImage.includes('hands_atlas.webp') ||
+      !propCards[0].style.backgroundImage.includes('props_atlas.webp')
+    ) {
+      throw new Error(`Thumbnail UI grid validation failed: poses=${poseCards.length} hands=${handCards.length} props=${propCards.length} badSubs=${badSubs}`);
+    }
+
+    ctx.mannequinMgr.resetFigurePose(figClean);
+    ctx.joints.clearSelection();
+    ctx.studioScene.update();
+    ctx.studioScene.render();
+    ctx.joints.updateOverlay();
+
+    if (ctx.runtimeErrors.length > 0) {
+      throw new Error(`Runtime errors: ${ctx.runtimeErrors.join('; ')}`);
+    }
 
     resultEl.dataset.status = 'PASS';
     resultEl.textContent = JSON.stringify({
@@ -640,6 +934,16 @@ async function runSelfTest(ctx) {
       ikMoved: Number(handAfter.distanceTo(handBefore).toFixed(3)),
       pngLength: pngData.length,
       skullStretchMm: Number(skullStretchMm.toFixed(3)),
+      posesCount: POSE_PRESETS.length,
+      handsCount: HAND_PRESETS.length,
+      propsCount: Object.keys(PROP_CATALOG).length,
+      chairVerts,
+      presetBlend50Elbow: halfElbowDeg,
+      handFocusHandles: visibleFingerHandles,
+      propFollowDist: Number(swordMoved.toFixed(3)),
+      objBytes: objText.length,
+      stressStretchCm: Number((stretchClamped.maxStretchMeters * 100).toFixed(2)),
+      unclamped170StretchCm: Number((stretchUnclamped.maxStretchMeters * 100).toFixed(2)),
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';

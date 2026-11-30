@@ -1,0 +1,132 @@
+{
+  "wooden_chair": {
+    "file": "wooden_chair.glb",
+    "verts": 230,
+    "tris": 170,
+    "sizeMeters": [
+      0.4,
+      0.94,
+      0.4
+    ],
+    "sourceRepo": "https://github.com/shorepine/kenney",
+    "sourcePath": "3d/furniture/chair.glb",
+    "license": "CC0 1.0 Universal (Kenney.nl)"
+  },
+  "office_chair": {
+    "file": "office_chair.glb",
+    "verts": 1698,
+    "tris": 588,
+    "sizeMeters": [
+      0.4961,
+      0.9,
+      0.4656
+    ],
+    "sourceRepo": "https://github.com/shorepine/kenney",
+    "sourcePath": "3d/furniture/chairDesk.glb",
+    "license": "CC0 1.0 Universal (Kenney.nl)"
+  },
+  "lounge_sofa": {
+    "file": "lounge_sofa.glb",
+    "verts": 392,
+    "tris": 128,
+    "sizeMeters": [
+      1.62,
+      0.7604,
+      0.6778
+    ],
+    "sourceRepo": "https://github.com/shorepine/kenney",
+    "sourcePath": "3d/furniture/loungeSofa.glb",
+    "license": "CC0 1.0 Universal (Kenney.nl)"
+  },
+  "wooden_table": {
+    "file": "wooden_table.glb",
+    "verts": 380,
+    "tris": 198,
+    "sizeMeters": [
+      1.433,
+      0.75,
+      0.7654
+    ],
+    "sourceRepo": "https://github.com/shorepine/kenney",
+    "sourcePath": "3d/furniture/desk.glb",
+    "license": "CC0 1.0 Universal (Kenney.nl)"
+  },
+  "single_bed": {
+    "file": "single_bed.glb",
+    "verts": 768,
+    "tris": 214,
+    "sizeMeters": [
+      1.0151,
+      0.6667,
+      2.0
+    ],
+    "sourceRepo": "https://github.com/shorepine/kenney",
+    "sourcePath": "3d/furniture/bedSingle.glb",
+    "license": "CC0 1.0 Universal (Kenney.nl)"
+  },
+  "bookshelf": {
+    "file": "bookshelf.glb",
+    "verts": 400,
+    "tris": 320,
+    "sizeMeters": [
+      0.7818,
+      1.72,
+      0.4886
+    ],
+    "sourceRepo": "https://github.com/shorepine/kenney",
+    "sourcePath": "3d/furniture/bookcaseOpen.glb",
+    "license": "CC0 1.0 Universal (Kenney.nl)"
+  },
+  "pistol_handgun": {
+    "file": "pistol_handgun.glb",
+    "verts": 632,
+    "tris": 368,
+    "sizeMeters": [
+      0.25,
+      0.1848,
+      0.0922
+    ],
+    "sourceRepo": "https://github.com/shorepine/kenney",
+    "sourcePath": "3d/blaster/blaster-b.glb",
+    "license": "CC0 1.0 Universal (Kenney.nl)"
+  },
+  "knight_shield": {
+    "file": "knight_shield.glb",
+    "verts": 128,
+    "tris": 76,
+    "sizeMeters": [
+      0.58,
+      0.58,
+      0.1798
+    ],
+    "sourceRepo": "https://github.com/shorepine/kenney",
+    "sourcePath": "3d/prototype/weapon-shield.glb",
+    "license": "CC0 1.0 Universal (Kenney.nl)"
+  },
+  "recurve_bow": {
+    "file": "recurve_bow.glb",
+    "verts": 136,
+    "tris": 80,
+    "sizeMeters": [
+      0.4887,
+      1.12,
+      0.2784
+    ],
+    "sourceRepo": "https://github.com/shorepine/kenney",
+    "sourcePath": "3d/mini-forest/weapon-bow.glb",
+    "license": "CC0 1.0 Universal (Kenney.nl)"
+  },
+  "coffee_mug": {
+    "file": "coffee_mug.glb",
+    "verts": 356,
+    "tris": 232,
+    "sizeMeters": [
+      0.132,
+      0.105,
+      0.1095
+    ],
+    "sourceRepo": "https://github.com/shorepine/kenney",
+    "sourcePath": "3d/food/mug.glb",
+    "license": "CC0 1.0 Universal (Kenney.nl)"
+  }
+}

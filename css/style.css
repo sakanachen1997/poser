@@ -94,6 +94,14 @@ body {
   background: rgba(145, 250, 255, 0.18);
 }
 
+.joint-handle.finger-handle {
+  width: 15px;
+  height: 15px;
+  border-width: 1.8px;
+  border-color: rgba(110, 248, 255, 0.94);
+  background: rgba(82, 242, 255, 0.22);
+}
+
 .joint-handle:hover {
   background: rgba(110, 247, 255, 0.44);
   border-color: #ffffff;
@@ -101,9 +109,9 @@ body {
 }
 
 .joint-handle.active {
-  background: rgba(255, 255, 255, 0.45);
-  border-color: #ffffff;
-  box-shadow: 0 0 0 3px rgba(82, 242, 255, 0.65), 0 0 14px rgba(82, 242, 255, 0.9);
+  background: rgba(245, 155, 35, 0.42);
+  border-color: #ffb142;
+  box-shadow: 0 0 0 3px rgba(245, 155, 35, 0.55), 0 0 14px rgba(245, 155, 35, 0.92);
   cursor: grabbing;
 }
 
@@ -369,8 +377,8 @@ body {
 #studio-drawer {
   bottom: 76px;
   right: 18px;
-  width: min(370px, calc(100vw - 36px));
-  max-height: min(68vh, 560px);
+  width: min(396px, calc(100vw - 36px));
+  max-height: min(74vh, 640px);
   display: none;
   flex-direction: column;
   overflow: hidden;
@@ -382,11 +390,34 @@ body {
 
 .drawer-tabs {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 4px;
-  padding: 10px 10px 8px;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 3px;
+  padding: 10px 8px 8px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(255, 255, 255, 0.03);
+}
+
+.pill-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.pill-filter-btn {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--hud-muted);
+  font-size: 11px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.pill-filter-btn.active {
+  background: var(--accent-cyan);
+  border-color: var(--accent-cyan);
+  color: #0b1622;
+  font-weight: 600;
 }
 
 .drawer-tab {
@@ -718,6 +749,63 @@ input[type="range"] {
 .card-sub {
   font-size: 10px;
   color: var(--hud-muted);
+}
+
+/* Visual 3D Thumbnail Cards (Poses / Hands / Props) */
+.thumb-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.thumb-card {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  width: 100%;
+  border-radius: 11px;
+  border: 1.5px solid rgba(255, 255, 255, 0.14);
+  background-color: #263040;
+  background-repeat: no-repeat;
+  overflow: hidden;
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.12s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.thumb-card:hover {
+  transform: translateY(-1px);
+  border-color: rgba(255, 255, 255, 0.42);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.thumb-card.active {
+  border-color: var(--accent-cyan);
+  box-shadow: 0 0 0 2px rgba(82, 242, 255, 0.38);
+}
+
+.thumb-card .thumb-label {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 10px 4px 3px;
+  font-size: 10px;
+  font-weight: 500;
+  color: #f3f7ff;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: linear-gradient(180deg, rgba(16, 22, 32, 0) 0%, rgba(16, 22, 32, 0.88) 72%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.thumb-card:hover .thumb-label,
+.thumb-card:focus-visible .thumb-label,
+.thumb-card.active .thumb-label {
+  opacity: 1;
 }
 
 .action-btn {

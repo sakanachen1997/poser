@@ -1,15 +1,27 @@
 import * as THREE from 'three';
 import { LIGHTING_PRESETS } from './lighting.js';
 import { StudioScene } from './scene.js';
-import { HANDLE_DEFS } from './joints.js';
+import { HANDLE_DEFS, FINGER_HANDLE_DEFS, decomposeSwingTwistY, composeSwingTwistY } from './joints.js';
 import { MODEL_CATALOG, modelKeyFor } from './mannequin.js';
-import { POSE_PRESETS, HAND_PRESETS, FINGER_LABELS, applyPosePreset, applyHandState } from './presets.js';
+import { PROP_CATALOG, PROP_COLORS, PROP_GROUPS } from './props.js';
+import {
+  POSE_CATEGORIES,
+  POSE_PRESETS,
+  HAND_PRESETS,
+  FINGER_LABELS,
+  applyPosePreset,
+  blendPosePreset,
+  applyHandState,
+  captureHandBaseQuats,
+  blendHandState,
+} from './presets.js';
 
 export class StudioUI {
   constructor({
     studioScene,
     lighting,
     mannequinMgr,
+    propMgr,
     joints,
     history,
     captureSnapshot,
@@ -18,6 +30,7 @@ export class StudioUI {
     this.studioScene = studioScene;
     this.lighting = lighting;
     this.mannequinMgr = mannequinMgr;
+    this.propMgr = propMgr;
     this.joints = joints;
     this.history = history;
     this.captureSnapshot = captureSnapshot;
@@ -26,6 +39,12 @@ export class StudioUI {
     this.handTarget = 'both';
     this.fingerCurls = [14, 16, 22, 28, 34];
     this.handSpread = 15;
+    this.activePoseCategory = 'all';
+    this.activePropGroup = 'all';
+    this._activePoseId = null;
+    this._poseBlendBase = null;
+    this._activeHandPreset = null;
+    this._handBlendBase = null;
 
     this._cacheElements();
     this._buildDynamicPresets();
@@ -36,6 +55,7 @@ export class StudioUI {
     this._bindModelsTab();
     this._bindPosesTab();
     this._bindHandsTab();
+    this._bindPropsTab();
     this._bindLightingTab();
     this._bindMaterialTab();
     this._bindDrawingAids();
@@ -59,7 +79,21 @@ export class StudioUI {
 
     this.jointBar = document.getElementById('joint-bar');
     this.jointBarName = document.getElementById('joint-bar-name');
+    this.jointSlidersEl = document.getElementById('joint-sliders');
+    this.btnBackFromHand = document.getElementById('btn-back-from-hand');
+    this.btnJointGizmo = document.getElementById('btn-joint-gizmo');
+    this.btnJointHandFocus = document.getElementById('btn-joint-hand-focus');
+    this.btnJointHandProps = document.getElementById('btn-joint-hand-props');
     this.btnPelvisMode = document.getElementById('btn-pelvis-mode');
+    this.btnJointPin = document.getElementById('btn-joint-pin');
+    this.btnJointReset = document.getElementById('btn-joint-reset');
+    this.btnJointMirror = document.getElementById('btn-joint-mirror');
+    this.btnBodyFlip = document.getElementById('btn-body-flip');
+    this.btnObjMove = document.getElementById('btn-obj-move');
+    this.btnObjRotate = document.getElementById('btn-obj-rotate');
+    this.btnObjScale = document.getElementById('btn-obj-scale');
+    this.btnObjGround = document.getElementById('btn-obj-ground');
+    this.btnObjDelete = document.getElementById('btn-obj-delete');
     this.rngJx = document.getElementById('rng-jx');
     this.rngJy = document.getElementById('rng-jy');
     this.rngJz = document.getElementById('rng-jz');
@@ -69,6 +103,12 @@ export class StudioUI {
     this.ikPoleRow = document.getElementById('ik-pole-row');
     this.rngPole = document.getElementById('rng-pole');
     this.valPole = document.getElementById('val-pole');
+    this.toeRow = document.getElementById('toe-row');
+    this.rngToe = document.getElementById('rng-toe');
+    this.valToe = document.getElementById('val-toe');
+    this.figYRotRow = document.getElementById('figure-yrot-row');
+    this.rngFigRotY = document.getElementById('rng-fig-roty');
+    this.valFigRotY = document.getElementById('val-fig-roty');
   }
 
   showToast(msg) {
@@ -84,33 +124,192 @@ export class StudioUI {
     if (except !== this.studioDrawer) this.studioDrawer.classList.remove('open');
   }
 
-  _buildDynamicPresets() {
+  _applyAtlasSprite(el, sheetUrl, idx, cols, rows) {
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    const xPct = cols > 1 ? (col / (cols - 1)) * 100 : 0;
+    const yPct = rows > 1 ? (row / (rows - 1)) * 100 : 0;
+    el.style.backgroundImage = `url('${sheetUrl}')`;
+    el.style.backgroundSize = `${cols * 100}% ${rows * 100}%`;
+    el.style.backgroundPosition = `${xPct.toFixed(4)}% ${yPct.toFixed(4)}%`;
+  }
+
+  _renderPosePresets() {
     const poseGrid = document.getElementById('pose-preset-grid');
     poseGrid.innerHTML = '';
-    for (const p of POSE_PRESETS) {
+    const list =
+      this.activePoseCategory === 'all'
+        ? POSE_PRESETS
+        : POSE_PRESETS.filter((p) => p.category === this.activePoseCategory);
+    for (const p of list) {
       const btn = document.createElement('button');
-      btn.className = 'card-btn';
+      btn.className = 'thumb-card';
+      if (this._activePoseId === p.id) btn.classList.add('active');
       btn.dataset.poseId = p.id;
-      btn.innerHTML = `<span>${p.name}</span><span class="card-sub">${p.sub}</span>`;
+      btn.title = p.name;
+      btn.setAttribute('aria-label', p.name);
+      this._applyAtlasSprite(btn, './assets/thumbs/poses_atlas.webp', POSE_PRESETS.indexOf(p), 8, 6);
+      btn.innerHTML = `<span class="thumb-label">${p.name}</span>`;
       btn.addEventListener('click', () => {
         const fig = this.mannequinMgr.getActiveFigure();
         if (!fig) return;
-        applyPosePreset(this.mannequinMgr, fig, p.id, this.joints);
+        this._poseBlendBase = this.mannequinMgr.exportFigurePose(fig);
+        this._activePoseId = p.id;
+        const rngBlend = document.getElementById('rng-pose-blend');
+        rngBlend.value = '100';
+        document.getElementById('val-pose-blend').textContent = '100%';
+        blendPosePreset(this.mannequinMgr, fig, p.id, 1.0, this._poseBlendBase, this.joints);
+        this.propMgr?.updateAttachedProps(this.mannequinMgr);
         this.joints.deselectJoint();
+        this._renderPosePresets();
         this.history.push(this.captureSnapshot());
         this.showToast(`已应用姿势：${p.name}`);
       });
       poseGrid.appendChild(btn);
     }
+  }
+
+  _renderPropCatalog() {
+    const grid = document.getElementById('prop-catalog-grid');
+    if (!grid) return;
+    grid.innerHTML = '';
+    const allKeys = Object.keys(PROP_CATALOG);
+    const list =
+      this.activePropGroup === 'all'
+        ? Object.values(PROP_CATALOG)
+        : Object.values(PROP_CATALOG).filter((s) => s.group === this.activePropGroup);
+    for (const spec of list) {
+      const btn = document.createElement('button');
+      btn.className = 'thumb-card';
+      btn.dataset.propType = spec.key;
+      btn.title = spec.name;
+      btn.setAttribute('aria-label', spec.name);
+      this._applyAtlasSprite(btn, './assets/thumbs/props_atlas.webp', allKeys.indexOf(spec.key), 6, 4);
+      btn.innerHTML = `<span class="thumb-label">${spec.name}</span>`;
+      btn.addEventListener('click', () => {
+        if (!this.propMgr) return;
+        const prop = this.propMgr.addProp(spec.key);
+        if (!prop) return;
+        if (spec.category === 'scene') {
+          this.propMgr.snapPropToGround(prop.id);
+        } else {
+          const fig = this.mannequinMgr.getActiveFigure();
+          if (fig) {
+            const selBone = this.joints.selectedBoneName || '';
+            let prefSide = 'r';
+            if (selBone.endsWith('_l') || this.joints.handFocusSide === 'l') {
+              prefSide = 'l';
+            } else if (selBone.endsWith('_r') || this.joints.handFocusSide === 'r') {
+              prefSide = 'r';
+            } else {
+              const hasRight = this.propMgr.props.some(
+                (p) => p.id !== prop.id && p.figureId === fig.id && p.attachTo === 'hand_r'
+              );
+              const hasLeft = this.propMgr.props.some(
+                (p) => p.id !== prop.id && p.figureId === fig.id && p.attachTo === 'hand_l'
+              );
+              if (hasRight && !hasLeft) prefSide = 'l';
+            }
+            this.propMgr.attachPropToHand(prop.id, fig, prefSide);
+            if (spec.recommendedHand) {
+              const hp = HAND_PRESETS.find((x) => x.id === spec.recommendedHand);
+              if (hp) applyHandState(fig, prefSide === 'l' ? 'left' : 'right', hp.fingers, hp.spread);
+            }
+            this.propMgr.updateAttachedProps(this.mannequinMgr);
+          }
+        }
+        this.joints.selectProp(prop.id);
+        this.syncPropsPanel();
+        this.history.push(this.captureSnapshot());
+        this.showToast(`已添加道具：${spec.name}`);
+      });
+      grid.appendChild(btn);
+    }
+  }
+
+  _buildSceneSlots() {
+    const box = document.getElementById('scene-slots-grid');
+    if (!box) return;
+    box.innerHTML = '';
+    for (let slot = 1; slot <= 3; slot++) {
+      const key = `posestudio_slot_${slot}`;
+      const hasData = !!localStorage.getItem(key);
+      const card = document.createElement('div');
+      card.className = 'card-btn';
+      card.style.padding = '7px 6px';
+      card.innerHTML = `
+        <span>存档 ${slot}</span>
+        <span class="card-sub">${hasData ? '已保存' : '空槽位'}</span>
+        <div style="display:flex; gap:4px; width:100%; margin-top:2px;">
+          <button class="mini-btn" data-save="${slot}" style="flex:1;">存</button>
+          <button class="mini-btn" data-load="${slot}" style="flex:1;" ${hasData ? '' : 'disabled'}>读</button>
+        </div>
+      `;
+      card.querySelector(`[data-save="${slot}"]`).addEventListener('click', (e) => {
+        e.stopPropagation();
+        try {
+          localStorage.setItem(key, JSON.stringify(this.captureSnapshot()));
+          this._buildSceneSlots();
+          this.showToast(`已保存至存档 ${slot}`);
+        } catch {
+          this.showToast('本地存储空间不足');
+        }
+      });
+      card.querySelector(`[data-load="${slot}"]`).addEventListener('click', async (e) => {
+        e.stopPropagation();
+        try {
+          const raw = localStorage.getItem(key);
+          if (!raw) return;
+          await this.applySnapshot(JSON.parse(raw));
+          this.history.push(this.captureSnapshot());
+          this.showToast(`已读取存档 ${slot}`);
+        } catch {
+          this.showToast('存档读取失败');
+        }
+      });
+      box.appendChild(card);
+    }
+  }
+
+  _buildDynamicPresets() {
+    const catBox = document.getElementById('pose-category-tabs');
+    if (catBox) {
+      catBox.innerHTML = '';
+      for (const c of POSE_CATEGORIES) {
+        const b = document.createElement('button');
+        b.className = `pill-filter-btn${c.id === this.activePoseCategory ? ' active' : ''}`;
+        b.textContent = c.name;
+        b.addEventListener('click', () => {
+          this.activePoseCategory = c.id;
+          catBox.querySelectorAll('.pill-filter-btn').forEach((x) => x.classList.toggle('active', x === b));
+          this._renderPosePresets();
+        });
+        catBox.appendChild(b);
+      }
+    }
+    this._renderPosePresets();
+    this._buildSceneSlots();
 
     const handGrid = document.getElementById('hand-preset-grid');
     handGrid.innerHTML = '';
-    for (const h of HAND_PRESETS) {
+    for (let hIdx = 0; hIdx < HAND_PRESETS.length; hIdx++) {
+      const h = HAND_PRESETS[hIdx];
       const btn = document.createElement('button');
-      btn.className = 'mini-btn';
-      btn.style.padding = '7px 4px';
-      btn.textContent = h.name;
+      btn.className = 'thumb-card';
+      btn.dataset.handId = h.id;
+      btn.title = h.name;
+      btn.setAttribute('aria-label', h.name);
+      this._applyAtlasSprite(btn, './assets/thumbs/hands_atlas.webp', hIdx, 5, 4);
+      btn.innerHTML = `<span class="thumb-label">${h.name}</span>`;
       btn.addEventListener('click', () => {
+        const fig = this.mannequinMgr.getActiveFigure();
+        if (fig) {
+          this._handBlendBase = captureHandBaseQuats(fig, this.handTarget);
+        }
+        this._activeHandPreset = h;
+        handGrid.querySelectorAll('.thumb-card').forEach((c) => c.classList.toggle('active', c === btn));
+        document.getElementById('rng-hand-blend').value = '100';
+        document.getElementById('val-hand-blend').textContent = '100%';
         this.fingerCurls = [...h.fingers];
         this.handSpread = h.spread;
         document.getElementById('rng-hand-curl').value = h.curl;
@@ -118,9 +317,9 @@ export class StudioUI {
         document.getElementById('rng-hand-spread').value = h.spread;
         document.getElementById('val-hand-spread').textContent = `${h.spread}%`;
         this._syncFingerSliders();
-        const fig = this.mannequinMgr.getActiveFigure();
         if (fig) {
           applyHandState(fig, this.handTarget, this.fingerCurls, this.handSpread);
+          this.propMgr?.updateAttachedProps(this.mannequinMgr);
           this.history.push(this.captureSnapshot());
         }
       });
@@ -145,10 +344,49 @@ export class StudioUI {
         this.fingerCurls[idx] = Number(rng.value);
         val.textContent = `${rng.value}%`;
         const fig = this.mannequinMgr.getActiveFigure();
-        if (fig) applyHandState(fig, this.handTarget, this.fingerCurls, this.handSpread);
+        if (fig) {
+          applyHandState(fig, this.handTarget, this.fingerCurls, this.handSpread);
+          this.propMgr?.updateAttachedProps(this.mannequinMgr);
+        }
       });
       rng.addEventListener('change', () => this.history.push(this.captureSnapshot()));
     });
+
+    const propCatBox = document.getElementById('prop-category-tabs');
+    if (propCatBox) {
+      propCatBox.innerHTML = '';
+      for (const g of PROP_GROUPS) {
+        const b = document.createElement('button');
+        b.className = `pill-filter-btn${g.id === this.activePropGroup ? ' active' : ''}`;
+        b.textContent = g.name;
+        b.addEventListener('click', () => {
+          this.activePropGroup = g.id;
+          propCatBox.querySelectorAll('.pill-filter-btn').forEach((x) => x.classList.toggle('active', x === b));
+          this._renderPropCatalog();
+        });
+        propCatBox.appendChild(b);
+      }
+    }
+    this._renderPropCatalog();
+
+    const propColorGrid = document.getElementById('prop-color-grid');
+    if (propColorGrid) {
+      propColorGrid.innerHTML = '';
+      for (const [ck, cs] of Object.entries(PROP_COLORS)) {
+        const b = document.createElement('button');
+        b.className = 'mini-btn';
+        b.dataset.propColor = ck;
+        b.textContent = cs.label;
+        b.addEventListener('click', () => {
+          const prop = this.propMgr?.getSelectedProp();
+          if (!prop) return;
+          this.propMgr.setPropColor(prop.id, ck);
+          this.syncPropsPanel();
+          this.history.push(this.captureSnapshot());
+        });
+        propColorGrid.appendChild(b);
+      }
+    }
 
     const lightGrid = document.getElementById('light-preset-grid');
     lightGrid.innerHTML = '';
@@ -399,17 +637,28 @@ export class StudioUI {
       const prevHandles = this.joints.handlesVisible;
       const prevGizmo = this.joints.gizmoVisible;
       const prevLightGizmo = this.lighting.state.gizmoVisible;
+      const prevTC = this.joints.transformControls.visible;
+      const includeSky = document.getElementById('chk-export-sky')?.checked ?? true;
+      const includeGround = document.getElementById('chk-export-ground')?.checked ?? true;
+      const shadowCatcher = document.getElementById('chk-export-shadow')?.checked ?? true;
       const dataUrl = this.studioScene.capturePNG({
         transparent,
+        includeSky,
+        includeGround,
+        shadowCatcher,
         scale: this.exportScale || 1,
         hideHelpers: () => {
           this.joints.setHandlesVisible(false);
           this.joints.setGizmoVisible(false);
+          this.joints.transformControls.visible = false;
+          this.mannequinMgr.setSelectionHighlightSuppressed(true);
           this.lighting.setGizmoVisible(false);
         },
         restoreHelpers: () => {
           this.joints.setHandlesVisible(prevHandles);
           this.joints.setGizmoVisible(prevGizmo);
+          this.joints.transformControls.visible = prevTC;
+          this.mannequinMgr.setSelectionHighlightSuppressed(false);
           this.lighting.setGizmoVisible(prevLightGizmo);
         },
       });
@@ -423,6 +672,19 @@ export class StudioUI {
 
     document.getElementById('btn-export-studio').addEventListener('click', () => runExport(false));
     document.getElementById('btn-export-transparent').addEventListener('click', () => runExport(true));
+
+    document.getElementById('btn-export-obj')?.addEventListener('click', () => {
+      this._closePopovers();
+      const objText = this.mannequinMgr.exportSceneToOBJ(this.propMgr);
+      const blob = new Blob([objText], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'posestudio-scene.obj';
+      a.click();
+      URL.revokeObjectURL(url);
+      this.showToast('已导出 3D 模型 (.OBJ)');
+    });
 
     document.getElementById('btn-toggle-clean-ui').addEventListener('click', () => {
       this._closePopovers();
@@ -486,13 +748,103 @@ export class StudioUI {
     });
     this.rngPole.addEventListener('change', () => this.history.push(this.captureSnapshot()));
 
+    this.btnBackFromHand.addEventListener('click', () => {
+      this.joints.exitHandFocus();
+      this.syncJointBar();
+    });
+
+    this.btnJointGizmo.addEventListener('click', () => {
+      const next = !this.joints.gizmoVisible;
+      this.joints.setGizmoVisible(next);
+      const chk = document.getElementById('chk-gizmo');
+      if (chk) chk.checked = next;
+      this.syncJointBar();
+    });
+
+    this.btnJointHandFocus.addEventListener('click', () => {
+      const b = this.joints.selectedBoneName;
+      const side = b === 'hand_r' ? 'r' : 'l';
+      this.joints.enterHandFocus(side);
+      this.syncJointBar();
+      this.showToast('已聚焦手部：可拖拽或点击 15 个指节青点');
+    });
+
+    this.btnJointHandProps.addEventListener('click', () => {
+      this._closePopovers(this.studioDrawer);
+      this.studioDrawer.classList.add('open');
+      this.switchDrawerTab('props');
+    });
+
+    this.rngToe.addEventListener('input', () => {
+      const b = this.joints.selectedBoneName;
+      if (b !== 'foot_l' && b !== 'foot_r') return;
+      const side = b.endsWith('_r') ? 'r' : 'l';
+      const fig = this.mannequinMgr.getActiveFigure();
+      const ball = fig && fig.bones[`ball_${side}`];
+      const restQ = fig && fig.restQuats[`ball_${side}`];
+      if (!ball || !restQ) return;
+      const deg = Number(this.rngToe.value);
+      this.valToe.textContent = `${deg}°`;
+      ball.quaternion.copy(restQ).multiply(composeSwingTwistY(deg, 0, 0)).normalize();
+      fig.rootGroup.updateMatrixWorld(true);
+    });
+    this.rngToe.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+
+    this.rngFigRotY.addEventListener('input', () => {
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (!fig) return;
+      const deg = Number(this.rngFigRotY.value);
+      this.valFigRotY.textContent = `${deg}°`;
+      this.mannequinMgr.setFigureRotationY(fig, deg);
+      this.propMgr?.updateAttachedProps(this.mannequinMgr);
+    });
+    this.rngFigRotY.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+
+    this.btnObjMove.addEventListener('click', () => {
+      if (this.joints.selectionMode === 'figure') this.joints.setWholeTransformMode('translate');
+      else if (this.joints.selectionMode === 'prop') this.joints.setPropTransformMode('translate');
+      this.syncJointBar();
+    });
+    this.btnObjRotate.addEventListener('click', () => {
+      if (this.joints.selectionMode === 'figure') this.joints.setWholeTransformMode('rotate');
+      else if (this.joints.selectionMode === 'prop') this.joints.setPropTransformMode('rotate');
+      this.syncJointBar();
+    });
+    this.btnObjScale.addEventListener('click', () => {
+      if (this.joints.selectionMode === 'prop') this.joints.setPropTransformMode('scale');
+      this.syncJointBar();
+    });
+    this.btnObjGround.addEventListener('click', () => {
+      if (this.joints.selectionMode === 'figure') {
+        const fig = this.mannequinMgr.getActiveFigure();
+        if (fig) this.mannequinMgr.snapFeetToGround(fig);
+        this.propMgr?.updateAttachedProps(this.mannequinMgr);
+      } else if (this.joints.selectionMode === 'prop' && this.propMgr?.selectedPropId) {
+        this.propMgr.snapPropToGround(this.propMgr.selectedPropId);
+      }
+      this.history.push(this.captureSnapshot());
+      this.showToast('已完成贴地校准');
+    });
+    this.btnObjDelete.addEventListener('click', () => {
+      if (this.joints.selectionMode === 'prop' && this.propMgr?.selectedPropId) {
+        this.propMgr.removeProp(this.propMgr.selectedPropId);
+        this.joints.clearSelection();
+        this.syncPropsPanel();
+        this.history.push(this.captureSnapshot());
+      } else if (this.joints.selectionMode === 'figure' && this.mannequinMgr.figures.length > 1) {
+        this.mannequinMgr.removeFigure();
+        this.joints.clearSelection();
+        this.syncGenderButtons();
+        this.history.push(this.captureSnapshot());
+      }
+    });
+
     this.btnPelvisMode.addEventListener('click', () => {
       const isMove = this.joints.togglePelvisMode();
       this.btnPelvisMode.textContent = isMove ? '当前: 平移模式' : '当前: 旋转模式';
       this.btnPelvisMode.classList.toggle('active', isMove);
     });
 
-    this.btnJointPin = document.getElementById('btn-joint-pin');
     this.btnJointPin.addEventListener('click', () => {
       const name = this.joints.selectedBoneName;
       if (!name) return;
@@ -501,13 +853,13 @@ export class StudioUI {
       this.showToast(on ? '已钉住：拖动其他关节时它保持原位' : '已取消钉住');
     });
 
-    document.getElementById('btn-joint-reset').addEventListener('click', () => {
+    this.btnJointReset.addEventListener('click', () => {
       this.joints.resetSelectedJoint();
       this.syncJointBar();
       this.history.push(this.captureSnapshot());
     });
 
-    document.getElementById('btn-joint-mirror').addEventListener('click', () => {
+    this.btnJointMirror.addEventListener('click', () => {
       if (this.joints.mirrorSelectedToOpposite()) {
         this.history.push(this.captureSnapshot());
         this.showToast('已镜像复制到对侧关节');
@@ -516,7 +868,7 @@ export class StudioUI {
       }
     });
 
-    document.getElementById('btn-body-flip').addEventListener('click', () => {
+    this.btnBodyFlip.addEventListener('click', () => {
       this.joints.flipEntirePose();
       this.syncJointBar();
       this.history.push(this.captureSnapshot());
@@ -524,39 +876,146 @@ export class StudioUI {
     });
 
     document.getElementById('btn-joint-close').addEventListener('click', () => {
-      this.joints.deselectJoint();
+      if (this.joints.handFocusSide && !this.joints.selectedBoneName) {
+        this.joints.exitHandFocus();
+      } else {
+        this.joints.clearSelection();
+      }
+      this.syncJointBar();
     });
   }
 
   syncJointBar() {
+    const mode = this.joints.selectionMode;
     const boneName = this.joints.selectedBoneName;
-    if (!boneName) {
-      this.jointBar.classList.remove('open');
+    const inHandFocus = !!this.joints.handFocusSide;
+
+    const hideAllOptional = () => {
+      this.jointSlidersEl.style.display = 'none';
+      this.ikPoleRow.style.display = 'none';
+      this.toeRow.style.display = 'none';
+      this.figYRotRow.style.display = 'none';
+      this.btnBackFromHand.style.display = 'none';
+      this.btnJointGizmo.style.display = 'none';
+      this.btnJointHandFocus.style.display = 'none';
+      this.btnJointHandProps.style.display = 'none';
+      this.btnPelvisMode.style.display = 'none';
+      this.btnJointPin.style.display = 'none';
+      this.btnJointReset.style.display = 'none';
+      this.btnJointMirror.style.display = 'none';
+      this.btnBodyFlip.style.display = 'none';
+      this.btnObjMove.style.display = 'none';
+      this.btnObjRotate.style.display = 'none';
+      this.btnObjScale.style.display = 'none';
+      this.btnObjGround.style.display = 'none';
+      this.btnObjDelete.style.display = 'none';
+    };
+
+    hideAllOptional();
+
+    if (mode === 'figure') {
+      const fig = this.mannequinMgr.getActiveFigure();
+      const idx = fig ? this.mannequinMgr.figures.indexOf(fig) + 1 : 1;
+      this.jointBarName.textContent = `全身选中 · ${idx} 号人偶`;
+      this.jointBar.classList.add('open');
+      this.btnObjMove.style.display = 'inline-block';
+      this.btnObjRotate.style.display = 'inline-block';
+      this.btnObjMove.classList.toggle('active', this.joints.wholeTransformMode === 'translate');
+      this.btnObjRotate.classList.toggle('active', this.joints.wholeTransformMode === 'rotate');
+      this.btnObjGround.style.display = 'inline-block';
+      this.btnBodyFlip.style.display = 'inline-block';
+      if (this.mannequinMgr.figures.length > 1) this.btnObjDelete.style.display = 'inline-block';
+      this.figYRotRow.style.display = 'flex';
+      const deg = fig ? Math.round(THREE.MathUtils.radToDeg(fig.rootGroup.rotation.y)) : 0;
+      this.rngFigRotY.value = String(deg);
+      this.valFigRotY.textContent = `${deg}°`;
       return;
     }
-    const def = HANDLE_DEFS.find((d) => d.bone === boneName);
+
+    if (mode === 'prop') {
+      const prop = this.propMgr?.getSelectedProp();
+      if (!prop) {
+        this.jointBar.classList.remove('open');
+        return;
+      }
+      this.jointBarName.textContent = `道具 · ${prop.label}${prop.attachTo ? '（已绑定手掌）' : ''}`;
+      this.jointBar.classList.add('open');
+      if (!prop.attachTo) {
+        this.btnObjMove.style.display = 'inline-block';
+        this.btnObjRotate.style.display = 'inline-block';
+        this.btnObjScale.style.display = 'inline-block';
+        this.btnObjMove.classList.toggle('active', this.joints.propTransformMode === 'translate');
+        this.btnObjRotate.classList.toggle('active', this.joints.propTransformMode === 'rotate');
+        this.btnObjScale.classList.toggle('active', this.joints.propTransformMode === 'scale');
+        this.btnObjGround.style.display = 'inline-block';
+      }
+      this.btnObjDelete.style.display = 'inline-block';
+      this.syncPropsPanel();
+      return;
+    }
+
+    if (!boneName) {
+      if (inHandFocus) {
+        const sLabel = this.joints.handFocusSide === 'r' ? '右手' : '左手';
+        this.jointBarName.textContent = `${sLabel}精细操控（拖动 15 个指节青点）`;
+        this.jointBar.classList.add('open');
+        this.btnBackFromHand.style.display = 'inline-block';
+        this.btnJointGizmo.style.display = 'inline-block';
+        this.btnJointGizmo.classList.toggle('active', this.joints.gizmoVisible);
+      } else {
+        this.jointBar.classList.remove('open');
+      }
+      return;
+    }
+
+    const def =
+      HANDLE_DEFS.find((d) => d.bone === boneName) ||
+      FINGER_HANDLE_DEFS.find((d) => d.bone === boneName);
     this.jointBarName.textContent = def ? def.label : boneName;
     this.jointBar.classList.add('open');
+    this.jointSlidersEl.style.display = 'grid';
+
+    if (inHandFocus) this.btnBackFromHand.style.display = 'inline-block';
+    this.btnJointGizmo.style.display = 'inline-block';
+    this.btnJointGizmo.classList.toggle('active', this.joints.gizmoVisible);
+    this.btnJointReset.style.display = 'inline-block';
+    this.btnJointMirror.style.display = 'inline-block';
+    this.btnBodyFlip.style.display = 'inline-block';
+
+    if (boneName === 'hand_l' || boneName === 'hand_r') {
+      if (!inHandFocus) this.btnJointHandFocus.style.display = 'inline-block';
+      this.btnJointHandProps.style.display = 'inline-block';
+    }
+
+    if (boneName === 'foot_l' || boneName === 'foot_r') {
+      const fig = this.mannequinMgr.getActiveFigure();
+      const s = boneName.endsWith('_r') ? 'r' : 'l';
+      const ball = fig && fig.bones[`ball_${s}`];
+      const restQ = fig && fig.restQuats[`ball_${s}`];
+      if (ball && restQ) {
+        const st = decomposeSwingTwistY(restQ.clone().invert().multiply(ball.quaternion).normalize());
+        const tDeg = Math.round(st.tx);
+        this.toeRow.style.display = 'flex';
+        this.rngToe.value = String(tDeg);
+        this.valToe.textContent = `${tDeg}°`;
+      }
+    }
 
     this.btnPelvisMode.style.display = boneName === 'pelvis' ? 'inline-block' : 'none';
     this.btnPelvisMode.textContent = this.joints.pelvisDragMove ? '当前: 平移模式' : '当前: 旋转模式';
     this.btnPelvisMode.classList.toggle('active', this.joints.pelvisDragMove);
 
-    if (this.btnJointPin) {
-      const pinnable = !!(def && def.pinnable);
-      this.btnJointPin.style.display = pinnable ? 'inline-block' : 'none';
-      const pinned = pinnable && !!this.joints.pins[boneName];
-      this.btnJointPin.textContent = pinned ? '已钉住 ✓' : '钉住';
-      this.btnJointPin.classList.toggle('active', pinned);
-    }
+    const pinnable = !!(def && def.pinnable);
+    this.btnJointPin.style.display = pinnable ? 'inline-block' : 'none';
+    const pinned = pinnable && !!this.joints.pins[boneName];
+    this.btnJointPin.textContent = pinned ? '已钉住 ✓' : '钉住';
+    this.btnJointPin.classList.toggle('active', pinned);
 
     if (def && def.ikChain && this.joints.ikEnabled) {
       this.ikPoleRow.style.display = 'flex';
       const pDeg = this.joints.poleAngles[def.ikChain] || 0;
       this.rngPole.value = pDeg;
       this.valPole.textContent = `${pDeg}°`;
-    } else {
-      this.ikPoleRow.style.display = 'none';
     }
 
     const e = this.joints.getSelectedRelativeEulerDeg();
@@ -568,15 +1027,16 @@ export class StudioUI {
     this.valJz.textContent = `${e.z}°`;
   }
 
-  _bindDrawerTabs() {
+  switchDrawerTab(tabKey) {
     const tabs = document.querySelectorAll('.drawer-tab');
     const panes = document.querySelectorAll('.drawer-pane');
-    tabs.forEach((tab) => {
-      tab.addEventListener('click', () => {
-        const key = tab.dataset.tab;
-        tabs.forEach((t) => t.classList.toggle('active', t === tab));
-        panes.forEach((p) => p.classList.toggle('active', p.dataset.pane === key));
-      });
+    tabs.forEach((t) => t.classList.toggle('active', t.dataset.tab === tabKey));
+    panes.forEach((p) => p.classList.toggle('active', p.dataset.pane === tabKey));
+  }
+
+  _bindDrawerTabs() {
+    document.querySelectorAll('.drawer-tab').forEach((tab) => {
+      tab.addEventListener('click', () => this.switchDrawerTab(tab.dataset.tab));
     });
   }
 
@@ -613,23 +1073,25 @@ export class StudioUI {
     });
 
     document.getElementById('btn-add-second').addEventListener('click', async () => {
-      const cur = this.mannequinMgr.getActiveFigure();
-      const fam = cur && MODEL_CATALOG[cur.modelKey] ? MODEL_CATALOG[cur.modelKey].family : 'studio';
-      const oppGender = cur && cur.gender === 'female' ? 'male' : 'female';
-      const nextKey = modelKeyFor(oppGender, fam);
-      await this.mannequinMgr.addSecondFigure(nextKey);
+      if (this.mannequinMgr.figures.length >= 4) {
+        this.showToast('最多支持 4 个人偶同框');
+        return;
+      }
+      await this.mannequinMgr.addFigure();
       this.syncGenderButtons();
-      this.joints.deselectJoint();
+      this.joints.selectWholeFigure(this.mannequinMgr.activeFigureId, 'translate');
       this.history.push(this.captureSnapshot());
-      this.showToast('已添加第二个人偶，点击人偶即可切换控制对象');
+      this.showToast('已添加新人偶，可在视口直接拖动平移或旋转');
     });
 
     document.getElementById('btn-remove-second').addEventListener('click', () => {
-      if (this.mannequinMgr.removeExtraFigures()) {
+      if (this.mannequinMgr.removeFigure()) {
         this.syncGenderButtons();
-        this.joints.deselectJoint();
+        this.joints.clearSelection();
         this.history.push(this.captureSnapshot());
-        this.showToast('已移除多余人偶');
+        this.showToast('已移除当前人偶');
+      } else {
+        this.showToast('至少保留 1 个人偶');
       }
     });
 
@@ -668,9 +1130,42 @@ export class StudioUI {
     document.getElementById('val-scale').textContent = `${Math.round(fig.scale * 100)}%`;
     document.getElementById('rng-head-scale').value = fig.headScale;
     document.getElementById('val-head-scale').textContent = `${Math.round(fig.headScale * 100)}%`;
+
+    const figList = document.getElementById('figure-list-grid');
+    if (figList) {
+      figList.innerHTML = '';
+      this.mannequinMgr.figures.forEach((f, i) => {
+        const b = document.createElement('button');
+        b.className = `mini-btn${f.id === fig.id ? ' active' : ''}`;
+        b.style.padding = '7px 6px';
+        const mLabel = MODEL_CATALOG[f.modelKey]?.label || f.modelKey;
+        b.textContent = `${i + 1}号 · ${mLabel.replace('Blender ', '')}`;
+        b.addEventListener('click', () => {
+          this.joints.selectWholeFigure(f.id, this.joints.wholeTransformMode);
+          this.syncGenderButtons();
+        });
+        figList.appendChild(b);
+      });
+    }
   }
 
   _bindPosesTab() {
+    const rngBlend = document.getElementById('rng-pose-blend');
+    const valBlend = document.getElementById('val-pose-blend');
+    if (rngBlend) {
+      rngBlend.addEventListener('input', () => {
+        const pct = Number(rngBlend.value);
+        valBlend.textContent = `${pct}%`;
+        const fig = this.mannequinMgr.getActiveFigure();
+        if (!fig || !this._activePoseId) return;
+        blendPosePreset(this.mannequinMgr, fig, this._activePoseId, pct / 100, this._poseBlendBase, this.joints);
+        this.propMgr?.updateAttachedProps(this.mannequinMgr);
+      });
+      rngBlend.addEventListener('change', () => {
+        if (this._activePoseId) this.history.push(this.captureSnapshot());
+      });
+    }
+
     document.getElementById('btn-save-pose-json').addEventListener('click', () => {
       const fig = this.mannequinMgr.getActiveFigure();
       if (!fig) return;
@@ -732,9 +1227,158 @@ export class StudioUI {
       this.handSpread = Number(rngSpread.value);
       valSpread.textContent = `${this.handSpread}%`;
       const fig = this.mannequinMgr.getActiveFigure();
-      if (fig) applyHandState(fig, this.handTarget, this.fingerCurls, this.handSpread);
+      if (fig) {
+        applyHandState(fig, this.handTarget, this.fingerCurls, this.handSpread);
+        this.propMgr?.updateAttachedProps(this.mannequinMgr);
+      }
     });
     rngSpread.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+
+    const rngHandBlend = document.getElementById('rng-hand-blend');
+    const valHandBlend = document.getElementById('val-hand-blend');
+    if (rngHandBlend) {
+      rngHandBlend.addEventListener('input', () => {
+        const pct = Number(rngHandBlend.value);
+        valHandBlend.textContent = `${pct}%`;
+        const fig = this.mannequinMgr.getActiveFigure();
+        if (!fig || !this._activeHandPreset) return;
+        blendHandState(
+          fig,
+          this.handTarget,
+          this._activeHandPreset.fingers,
+          this._activeHandPreset.spread,
+          pct / 100,
+          this._handBlendBase
+        );
+        this.propMgr?.updateAttachedProps(this.mannequinMgr);
+      });
+      rngHandBlend.addEventListener('change', () => {
+        if (this._activeHandPreset) this.history.push(this.captureSnapshot());
+      });
+    }
+
+    document.getElementById('btn-focus-hand-l')?.addEventListener('click', () => {
+      this._closePopovers();
+      this.joints.enterHandFocus('l');
+      this.syncJointBar();
+    });
+    document.getElementById('btn-focus-hand-r')?.addEventListener('click', () => {
+      this._closePopovers();
+      this.joints.enterHandFocus('r');
+      this.syncJointBar();
+    });
+  }
+
+  _bindPropsTab() {
+    document.getElementById('btn-prop-free')?.addEventListener('click', () => {
+      const prop = this.propMgr?.getSelectedProp();
+      if (!prop) return;
+      this.propMgr.attachPropToHand(prop.id, null, null);
+      this.joints.selectProp(prop.id);
+      this.syncPropsPanel();
+      this.history.push(this.captureSnapshot());
+    });
+    document.getElementById('btn-prop-bind-l')?.addEventListener('click', () => {
+      const prop = this.propMgr?.getSelectedProp();
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (!prop || !fig) return;
+      this.propMgr.attachPropToHand(prop.id, fig, 'l');
+      this.joints.selectProp(prop.id);
+      this.syncPropsPanel();
+      this.history.push(this.captureSnapshot());
+    });
+    document.getElementById('btn-prop-bind-r')?.addEventListener('click', () => {
+      const prop = this.propMgr?.getSelectedProp();
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (!prop || !fig) return;
+      this.propMgr.attachPropToHand(prop.id, fig, 'r');
+      this.joints.selectProp(prop.id);
+      this.syncPropsPanel();
+      this.history.push(this.captureSnapshot());
+    });
+    document.getElementById('btn-prop-match-hand')?.addEventListener('click', () => {
+      const prop = this.propMgr?.getSelectedProp();
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (!prop || !fig) return;
+      const spec = PROP_CATALOG[prop.typeKey];
+      const hid = (spec && spec.recommendedHand) || 'grip';
+      const hp = HAND_PRESETS.find((x) => x.id === hid) || HAND_PRESETS[0];
+      const targetSide = prop.attachTo === 'hand_l' ? 'left' : prop.attachTo === 'hand_r' ? 'right' : this.handTarget;
+      applyHandState(fig, targetSide, hp.fingers, hp.spread);
+      this.propMgr.updateAttachedProps(this.mannequinMgr);
+      this.history.push(this.captureSnapshot());
+      this.showToast(`已匹配手势：${hp.name}`);
+    });
+    document.getElementById('btn-prop-move')?.addEventListener('click', () => {
+      this.joints.setPropTransformMode('translate');
+      this.syncPropsPanel();
+      this.syncJointBar();
+    });
+    document.getElementById('btn-prop-rotate')?.addEventListener('click', () => {
+      this.joints.setPropTransformMode('rotate');
+      this.syncPropsPanel();
+      this.syncJointBar();
+    });
+    document.getElementById('btn-prop-scale')?.addEventListener('click', () => {
+      this.joints.setPropTransformMode('scale');
+      this.syncPropsPanel();
+      this.syncJointBar();
+    });
+    document.getElementById('btn-prop-ground')?.addEventListener('click', () => {
+      const prop = this.propMgr?.getSelectedProp();
+      if (!prop) return;
+      this.propMgr.snapPropToGround(prop.id);
+      this.history.push(this.captureSnapshot());
+    });
+    document.getElementById('btn-prop-delete')?.addEventListener('click', () => {
+      const prop = this.propMgr?.getSelectedProp();
+      if (!prop) return;
+      this.propMgr.removeProp(prop.id);
+      this.joints.clearSelection();
+      this.syncPropsPanel();
+      this.history.push(this.captureSnapshot());
+    });
+  }
+
+  syncPropsPanel() {
+    const listEl = document.getElementById('active-props-list');
+    const inspEl = document.getElementById('prop-inspector');
+    if (!listEl || !inspEl || !this.propMgr) return;
+    const sel = this.propMgr.getSelectedProp();
+    listEl.innerHTML = '';
+    if (!this.propMgr.props.length) {
+      listEl.innerHTML = '<div class="card-sub" style="grid-column:1/-1;">暂无场景道具，可点击上方添加</div>';
+    } else {
+      for (const p of this.propMgr.props) {
+        const b = document.createElement('button');
+        b.className = `mini-btn${sel && sel.id === p.id ? ' active' : ''}`;
+        b.style.padding = '7px 6px';
+        const tag = p.attachTo === 'hand_l' ? ' · 左手' : p.attachTo === 'hand_r' ? ' · 右手' : '';
+        b.textContent = `${p.label}${tag}`;
+        b.addEventListener('click', () => {
+          this.joints.selectProp(p.id);
+          this.syncPropsPanel();
+        });
+        listEl.appendChild(b);
+      }
+    }
+    if (!sel) {
+      inspEl.style.display = 'none';
+      return;
+    }
+    inspEl.style.display = 'flex';
+    document.getElementById('prop-selected-name').textContent = sel.label;
+    document.getElementById('prop-attach-status').textContent =
+      sel.attachTo === 'hand_l' ? '已绑至左手' : sel.attachTo === 'hand_r' ? '已绑至右手' : '自由放置';
+    document.getElementById('btn-prop-free').classList.toggle('active', !sel.attachTo);
+    document.getElementById('btn-prop-bind-l').classList.toggle('active', sel.attachTo === 'hand_l');
+    document.getElementById('btn-prop-bind-r').classList.toggle('active', sel.attachTo === 'hand_r');
+    document.getElementById('btn-prop-move').classList.toggle('active', this.joints.propTransformMode === 'translate');
+    document.getElementById('btn-prop-rotate').classList.toggle('active', this.joints.propTransformMode === 'rotate');
+    document.getElementById('btn-prop-scale').classList.toggle('active', this.joints.propTransformMode === 'scale');
+    document.querySelectorAll('#prop-color-grid [data-prop-color]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.propColor === sel.colorKey);
+    });
   }
 
   _bindLightingTab() {
@@ -745,8 +1389,14 @@ export class StudioUI {
     const rim = document.getElementById('rng-light-rim');
     const clr = document.getElementById('clr-light-main');
     const shd = document.getElementById('chk-shadows');
+    const rimClr = document.getElementById('clr-light-rim');
+    const rimFollow = document.getElementById('chk-rim-follow');
+    const rimAz = document.getElementById('rng-rim-az');
+    const rimEl = document.getElementById('rng-rim-el');
+    const rimPoint = document.getElementById('chk-rim-point');
 
-    const bindRange = (input, key, fmt) => {
+    const bindRange = (input, key) => {
+      if (!input) return;
       input.addEventListener('input', () => {
         const v = Number(input.value);
         this.lighting.setState({ [key]: v }, false);
@@ -760,11 +1410,28 @@ export class StudioUI {
     bindRange(inten, 'intensity');
     bindRange(amb, 'ambient');
     bindRange(rim, 'rim');
+    bindRange(rimAz, 'rimAzimuth');
+    bindRange(rimEl, 'rimElevation');
 
     clr.addEventListener('input', () => {
       this.lighting.setState({ color: clr.value }, false);
     });
     clr.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+
+    rimClr?.addEventListener('input', () => {
+      this.lighting.setState({ rimColor: rimClr.value }, false);
+    });
+    rimClr?.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+
+    rimFollow?.addEventListener('change', () => {
+      this.lighting.setState({ rimFollow: rimFollow.checked }, true);
+      this.syncLightingControls();
+    });
+
+    rimPoint?.addEventListener('change', () => {
+      this.lighting.setState({ rimPointMode: rimPoint.checked }, true);
+      this.syncLightingControls();
+    });
 
     shd.addEventListener('change', () => {
       this.lighting.setState({ shadows: shd.checked }, true);
@@ -785,6 +1452,25 @@ export class StudioUI {
     document.getElementById('val-light-rim').textContent = s.rim.toFixed(2);
     document.getElementById('clr-light-main').value = s.color;
     document.getElementById('chk-shadows').checked = s.shadows;
+
+    const rimClr = document.getElementById('clr-light-rim');
+    if (rimClr) rimClr.value = s.rimColor || '#aad2ff';
+    const rimFollow = document.getElementById('chk-rim-follow');
+    if (rimFollow) rimFollow.checked = s.rimFollow !== false;
+    const rimBox = document.getElementById('rim-manual-box');
+    if (rimBox) rimBox.style.display = s.rimFollow === false ? 'flex' : 'none';
+    const rimAz = document.getElementById('rng-rim-az');
+    if (rimAz) {
+      rimAz.value = s.rimAzimuth ?? -102;
+      document.getElementById('val-rim-az').textContent = `${s.rimAzimuth ?? -102}°`;
+    }
+    const rimEl = document.getElementById('rng-rim-el');
+    if (rimEl) {
+      rimEl.value = s.rimElevation ?? 24;
+      document.getElementById('val-rim-el').textContent = `${s.rimElevation ?? 24}°`;
+    }
+    const rimPoint = document.getElementById('chk-rim-point');
+    if (rimPoint) rimPoint.checked = !!s.rimPointMode;
   }
 
   _bindMaterialTab() {

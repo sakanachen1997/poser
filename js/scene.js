@@ -150,6 +150,8 @@ export class StudioScene {
     this.floorMesh.rotation.x = -Math.PI / 2;
     this.floorMesh.receiveShadow = true;
     this.floorGroup.add(this.floorMesh);
+    this.floorBaseMat = receiverMat;
+    this.shadowCatcherMat = new THREE.ShadowMaterial({ color: 0x1a2744, opacity: 0.36 });
 
     const gridGeo = new THREE.PlaneGeometry(70, 70);
     const gridMat = new THREE.ShaderMaterial({
@@ -553,7 +555,15 @@ export class StudioScene {
     this.composer.setSize(w, h);
   }
 
-  capturePNG({ transparent = false, scale = 1, hideHelpers, restoreHelpers }) {
+  capturePNG({
+    transparent = false,
+    includeSky = true,
+    includeGround = true,
+    shadowCatcher = false,
+    scale = 1,
+    hideHelpers,
+    restoreHelpers,
+  }) {
     const r = this.renderer;
     const basePR = r.getPixelRatio();
     // Exports render at the native device ratio (not the capped live-view ratio) times the scale
@@ -568,7 +578,7 @@ export class StudioScene {
       this.composer.setSize(w, h);
     }
     try {
-      return this._capturePNG({ transparent, hideHelpers, restoreHelpers });
+      return this._capturePNG({ transparent, includeSky, includeGround, shadowCatcher, hideHelpers, restoreHelpers });
     } finally {
       if (pr !== basePR) {
         r.setPixelRatio(basePR);
@@ -578,30 +588,56 @@ export class StudioScene {
     }
   }
 
-  _capturePNG({ transparent = false, hideHelpers, restoreHelpers }) {
+  _capturePNG({
+    transparent = false,
+    includeSky = true,
+    includeGround = true,
+    shadowCatcher = false,
+    hideHelpers,
+    restoreHelpers,
+  }) {
     const prevSky = this.skyMesh.visible;
     const prevFloor = this.floorGroup.visible;
+    const prevGrid = this.gridMesh.visible;
+    const prevFloorMat = this.floorMesh.material;
     const prevFog = this.scene.fog;
+    const prevClearColor = this.renderer.getClearColor(new THREE.Color());
     const prevClearAlpha = this.renderer.getClearAlpha();
 
     if (hideHelpers) hideHelpers();
 
     if (transparent) {
       this.skyMesh.visible = false;
-      this.floorGroup.visible = false;
       this.scene.fog = null;
       this.renderer.setClearColor(0x000000, 0);
+      if (shadowCatcher) {
+        this.floorGroup.visible = true;
+        this.gridMesh.visible = false;
+        this.floorMesh.material = this.shadowCatcherMat;
+        this.renderFast();
+      } else {
+        this.floorGroup.visible = false;
+        this.render();
+      }
+    } else {
+      this.skyMesh.visible = includeSky;
+      this.floorGroup.visible = includeGround;
+      this.gridMesh.visible = includeGround && prevGrid;
+      if (!includeSky) {
+        this.scene.fog = null;
+        this.renderer.setClearColor(0xe9eff7, 1);
+      }
+      this.render();
     }
 
-    this.render();
     const dataUrl = this.canvas.toDataURL('image/png');
 
-    if (transparent) {
-      this.skyMesh.visible = prevSky;
-      this.floorGroup.visible = prevFloor;
-      this.scene.fog = prevFog;
-      this.renderer.setClearAlpha(prevClearAlpha);
-    }
+    this.skyMesh.visible = prevSky;
+    this.floorGroup.visible = prevFloor;
+    this.gridMesh.visible = prevGrid;
+    this.floorMesh.material = prevFloorMat;
+    this.scene.fog = prevFog;
+    this.renderer.setClearColor(prevClearColor, prevClearAlpha);
 
     if (restoreHelpers) restoreHelpers();
     this.render();

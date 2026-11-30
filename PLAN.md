@@ -235,3 +235,63 @@ D:\workspace\vibe项目\
 - **头颈联动**（菜单开关，默认开）：旋转环 / FK 拖动转头时，45% 的转动分给 neck_01，头最终世界朝向不变；数值滑块仍为单关节精确控制。
 - **全身排查**：大腿、小腿、脚、前臂中段自身权重 0.95–1.00；膝 120°、髋屈 95°、肘 125°、肩外展 95° / 上举 150°、腕屈 60°、脊柱前屈下骨段均无变形。手指权重的「串扰」统计是骨段拟合误差造成的测量假象；实测单独弯拇指不会带动食指，而强行清理会撕裂指蹼，故未改动。
 - 自检新增：低头 40° 时头顶↔后脑距离变化需 < 0.5 mm（实测 0）。调试参数：`?bone=head:38,0,0`、`?headturn=40`、`?hn=0`、`?tx=&tz=`。
+
+---
+
+## 12. v7 基于 `com.magicposernew.apk` 深度技术与交互分析的全面升级
+
+### 12.1 `com.magicposernew.apk` 结构分析与合规边界
+1. **包体与技术栈分析**：
+   - 外层 `com.magicposernew.apk`（152.3 MB）为 Split APK 安装包，内含主包 `assets/com.magicposernew-476.apk`（VersionCode 476）、ARM64 原生引擎包 `config.arm64_v8a-476.apk`（自研 C++ 引擎 `libnative-lib.so` / `libda39.so` / `libc5f444.so`）与多语言资源包。
+   - 严格合规边界：主包内 `assets/assets.vfs`（125.3 MB）为加密私有容器，本项目**严禁**解密或拷贝任何受版权保护的资源，继续坚持 100% 原创代码与 CC0 开源人体资产（Blender Studio v1.4.1 + MakeHuman/MPFB2）。
+2. **从 APK 未加密引导教程媒体（`res/raw/hJ.mp4`～`hR.mp4`）与资源体系汲取的核心交互改进**：
+   - **默认纯净视口 + 按需旋转环（`R`）**：修复点击面部/关节立即弹出三色 `TransformControls` 遮挡五官的问题；默认关闭旋转环，在底部浮动条与快捷键 `R` 一键展开/收起；点击选中关节点切换为高辨识度暖橙色高亮。
+   - **全身选中高亮与 4 人空间编排**：点击人偶身体非关节区触发暖橙色轮廓高亮，支持在视口内直接平移（`W`）与水平旋转朝向（`E` / `rootRotY` 滑块），最多支持 4 个人偶同框编排；点击空白处自动取消选中。
+   - **手部聚焦与 15 指节视口直控（`Hand Focus`）**：选中手腕点“指节操控”或从“手势”页进入，镜头平滑推近手部并显现 15 个指节青色控制点，按手指世界掌心法向投影自然拖拽弯曲/分指；选中脚踝直接暴露“前脚掌踮脚 (Toe)”滑块。
+   - **分类姿势库（24 款）、手势库（16 款）与 0%–120% 实时混合引擎（`js/presets.js`）**：姿势按「全部 / 站姿 / 坐蹲 / 日常 / 行跑 / 格斗 / 腾空」分类，新增「预设混合强度」与「手势混合强度」实时四元数球面插值滑块。
+   - **程序化 CC0 3D 道具与手持绑定（`js/props.js`）**：内置 4 款场景支撑道具（坐姿方箱、高低踏步台、圆柱石膏台、石膏球体）与 6 款手持道具（双手长剑、武士刀、长棍/法杖、画笔/魔杖、速写本/平板、马克杯），支持一键绑定至左/右手掌随骨骼联动及自动匹配握姿。
+   - **双光源自由度、Shadow-Catcher 透明投影导出、3D `.OBJ` 烘焙导出与自动保存**：新增独立辅光颜色/角度/近距点光源模式、透明底保留柔和蓝灰地面投影（`ShadowMaterial`）、CPU 端烘焙 DQS + Morph Targets 的 `.OBJ` 导出、3 个本地快捷存档槽及 `localStorage` 防丢失自动保存。
+
+---
+
+## 13. v7.1 极限姿势反畸变：防胀气 DQS、拓扑权重去断层与生物力学 IK 校准
+
+针对用户极限大动态实测截图中暴露的腋下“飞鼠翼膜球状膨胀”、双肘反折（鸡翅肘）、髋部内收/外展限位反号及手持道具悬空穿模问题，定位并彻底修复 5 类根因（全部零修改 `.glb` 原始文件，在运行时与着色器层完成）：
+
+1. **防胀气、防对跖点撕裂的双四元数蒙皮着色器 & CPU `.OBJ` 烘焙同步（`js/mannequin.js`）**：
+   - 将 `DQS_SKINBASE` 中多骨骼半球符号对齐从“仅对齐 `r0`”改为“按累加权重和 `dqR` 顺序逐一对齐”，消除腋下 3 骨均分区的符号跳变撕裂。
+   - 在 `DQS_SKINNING` / `DQS_SKINNORMAL` 与 `_bakeFigureMeshCPU` 中引入基于 `dqLen = length(dqR)` 的平滑衰减（`smoothstep(0.71, 0.85, dqLen)`）与双曲 $C^\infty$ 螺旋位移软限幅（`maxBulge = 0.025 * dqS`）：前臂扭转（`85°` 时 `dqLen ≈ 0.93`）保留 100% 体积维持，而多骨大角度区自动向 LBS 平滑过渡并把螺旋轴膨胀截断在 2.5 cm 内。
+2. **加载时焊缝感知拓扑权重平滑 & 第 5 槽折合（`js/mannequin.js` `_refineBodyWeights`）**：
+   - 在 `_refineHeadRig` 前对全身过渡区网格（排除刚性颅骨、眼球与手指）按 0.1 mm 静止位置焊接 UV 接缝后执行 5 轮拉普拉斯权重平滑，并将腋下/腹股沟过渡区超过 4 骨激活的成对 `upperarm/upperarm_roll`、`thigh/thigh_roll` 微弱基骨权重并入 `roll` 骨，彻底消除 5-to-4 glTF 截断台阶（`studio_male` 极限抬手三角边拉伸峰值从 `35–48 cm` 降至 **3.23 cm**，即使关闭关节限制 `170°` 极端外展仍仅为 **3.47 cm**）。
+3. **肩髋关节生物力学限位、锁骨二次夹紧与重力感知 IK 极向量（`js/joints.js`、`js/presets.js`）**：
+   - 修正 `upperarm_l/r` 高举超限（上举象限启用 `overheadCone: 2.15` 球面锥帽，使 `128°` 肩上举 + `24°` 锁骨联动严格止于正上方 180° 而不穿颅），并在 `_applyClavicleRhythm` 内再次经 `_clampedLocal` 限制锁骨。
+   - 修复 `thigh_l/r` Z 轴外展/内收符号（`-Z` 为左腿向外展开，`+Z` 为右腿向外展开），收紧膝盖屈曲至 `134°`，并同步校准 `hero_hips`、`seated`、`chair_relax`、`thinker`、`cross_legged`、`crouch_low`、`archery_draw`、`hero_landing`、`high_kick` 等预设的髋部 Z 符号。
+   - 修复 `clampBoneSwingTwist` 中大步长单次 IK 跳转的连续性保护阈值误写（`Math.min` 改为 `Math.max`），并重设 `solveTwoBoneIK` 手臂极向量随抬升高度从“重力向下微外张”平滑过渡到“高举斜外前方”，在夹紧上臂/大腿后自动重新对齐并限制小臂/小腿方向，彻底根除鸡翅肘。
+4. **手持道具默认自动握持绑定（`js/ui.js`）**：
+   - 从右侧面板点击添加 `category === 'hand'` 类道具时，自动优先绑定当前手部或空闲一只手并匹配推荐手势，避免默认悬空在背景中（用户仍可通过“自由放置 / 道具贴地”随时解绑）。
+5. **极限姿势定量压测与无头截图闭环验证（`js/main.js`、`tools/verify_app.py`）**：
+   - 自检新增反鸡翅肘检测、`stress_pose=1` 网格边长畸变定量测试（`3.23 cm < 6 cm`）、无限制 `170°` 外展压测（`3.47 cm < 6.5 cm`）及手持道具自动绑定校验，并通过无头 Edge 截图肉眼复核无异常后验收。
+
+---
+
+## 14. v7.2 Magic Poser 预设动作 / 家具道具库扩充、CC0 公共 3D 资产与全缩略图卡片
+
+### 14.1 `com.magicposernew.apk` 与官方文档对照分析
+- **APK 解析边界**：`assets/assets.vfs`（125.3 MB）及 `libnative-lib.so` 的资源索引段（`MooMoo1..18`）均为加密或密文打包状态，严禁任何解包/破解行为；未加密层仅包含引导演示视频、通用 Android 框架资源与混淆接口名。
+- **官方公开预设分类与资产清单映射**：结合 Magic Poser 官方文档与教程媒体，其预设体系覆盖 **站姿 / 坐蹲 / 卧躺 / 日常 / 运动 / 格斗 / 腾空** 与独立手势库，道具体系涵盖 **家具（椅、转椅、沙发、木桌、单人床、书柜）、基础几何体（方箱、台阶、圆柱、球、锥、墙板）、武器（长剑、武士刀、长棍、手枪、盾牌、弓箭）与日常乐器道具（画笔、速写本、马克杯、手机、吉他、球棒）**。
+
+### 14.2 预设体扩充与公共 CC0 3D 资产归一化接入
+- **动作与手势扩充（`js/presets.js`）**：
+  - 全身姿势从 24 款扩充至 **48 款**，划分为 8 个筛选标签（「全部 / 站姿 / 坐蹲 / 卧躺 / 日常 / 运动 / 格斗 / 腾空」），新增完整的 **6 款卧躺类姿势**（`supine_rest`、`side_sleep`、`lounge_elbow`、`prone_props`、`fallen_sit`、`sofa_slouch`）以及运动、日常演奏、据枪/武术和腾空姿势，并优化 `cross_legged` 脚踝着地角度。
+  - 手势预设从 16 款扩充至 **20 款**，补充 `trigger_gun`、`thumbs_up`、`rock_horns`、`call_six`。
+- **公共 CC0 `.glb` 家具与道具接入（`tools/fetch_cc0_props.py`、`tools/normalize_cc0_props.py`、`assets/props/`、`js/props.js`）**：
+  - 从公开 **CC0 1.0** 公共领域资产仓库 [`shorepine/kenney`](https://github.com/shorepine/kenney)（Kenney Furniture Kit / Blaster Kit / Mini-Forest / Prototype / Food）下载 11 款原始模型，并在本地以 Python/NumPy（`tools/normalize_cc0_props.py`）归一化为单网格 `.glb` 资产（`assets/props/*.glb` + `manifest.json` + `LICENSE_CC0.md`）：**6 款家具**（靠背木椅、办公转椅、休闲沙发、书桌木台、单人床铺、书架高柜）统一按真实人体比例校准尺度、`+Z` 朝前及 `min_y = 0` 贴地原点；**4 款手持 CC0 资产**（战术手枪、骑士盾牌、反曲猎弓、马克水杯）校准握持轴心与比例；配合 14 款程序化高精几何体/武器/日用道具组成 **24 款完整道具库**（`PROP_GROUPS`：「全部 / 家具 / 几何体 / 武器 / 日常」）。
+  - `PropManager.preload()` 在启动时异步并行预加载 `.glb` 并保留程序化几何体兜底。
+
+### 14.3 3D 截图图集烘焙与纯净缩略图网格（`js/thumb_baker.js`、`tools/bake_thumbnails.py`、`assets/thumbs/`）
+- 使用自身 3D 渲染管线（2× 超采样 320→160 px WebGL 离屏绘制 + `ShadowCatcher` 地面投影）自动烘焙 3 张 WebP 雪碧图图集：
+  - [`poses_atlas.webp`](file:///D:/workspace/vibe%E9%A1%B9%E7%9B%AE/assets/thumbs/poses_atlas.webp)（8×6，48 款全身姿势真实渲染预览）
+  - [`hands_atlas.webp`](file:///D:/workspace/vibe%E9%A1%B9%E7%9B%AE/assets/thumbs/hands_atlas.webp)（5×4，20 款手掌与 15 指节近景预览，自动裁除躯干遮挡）
+  - [`props_atlas.webp`](file:///D:/workspace/vibe%E9%A1%B9%E7%9B%AE/assets/thumbs/props_atlas.webp)（6×4，24 款家具与手持道具 3D 预览）
+- **UI 改版（`index.html`、`css/style.css`、`js/ui.js`）**：姿势、手势与道具栏统一升级为 3 列正方形 `.thumb-grid` / `.thumb-card` 纯图卡片（默认零文字描述遮挡，仅在悬停或选中时底部浮现短名称标签），还原 Magic Poser 的直观视觉挑图体验。
+- **全量验证（`tools/verify_app.py`）**：43 项 HTTP 资产、无头 Edge WebGL 自测（48 姿势 / 20 手势 / 24 道具 / CC0 `wooden_chair.glb` 230 顶点加载与 0.94m 尺度 / `supine_rest` 卧躺接地 / `stressStretchCm=3.23`）全部 **PASS**，UI 与家具坐姿截图视觉校验通过。

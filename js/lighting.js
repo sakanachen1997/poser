@@ -59,6 +59,39 @@ export const LIGHTING_PRESETS = [
     ambient: 0.68,
     rim: 1.25,
     color: '#ffcf96',
+    rimColor: '#88c4ff',
+    rimFollow: true,
+    shadows: true,
+  },
+  {
+    id: 'stage_dual',
+    name: '戏剧舞台双光',
+    sub: '强对比暖橙主光 + 冰蓝辅光',
+    azimuth: 58,
+    elevation: 24,
+    intensity: 3.1,
+    ambient: 0.34,
+    rim: 1.9,
+    color: '#ffae66',
+    rimColor: '#4da6ff',
+    rimFollow: false,
+    rimAzimuth: -115,
+    rimElevation: 26,
+    rimPointMode: true,
+    shadows: true,
+  },
+  {
+    id: 'under_mystery',
+    name: '低角悬疑仰光',
+    sub: '恐怖/张力仰视打光',
+    azimuth: -28,
+    elevation: 6,
+    intensity: 2.9,
+    ambient: 0.3,
+    rim: 0.95,
+    color: '#e8efff',
+    rimColor: '#7ca8ff',
+    rimFollow: true,
     shadows: true,
   },
 ];
@@ -76,6 +109,11 @@ export class StudioLighting {
       ambient: 0.52,
       rim: 0.28,
       color: '#fbfcff',
+      rimColor: '#aad2ff',
+      rimFollow: true,
+      rimAzimuth: -102,
+      rimElevation: 24,
+      rimPointMode: false,
       shadows: true,
       gizmoVisible: true,
     };
@@ -105,10 +143,14 @@ export class StudioLighting {
     this.scene.add(this.keyLight);
     this.scene.add(this.keyLight.target);
 
-    this.rimLight = new THREE.DirectionalLight(0xaad2ff, this.state.rim);
-    this.rimLight.target.position.set(0, 1.0, 0);
-    this.scene.add(this.rimLight);
-    this.scene.add(this.rimLight.target);
+    this.rimDirLight = new THREE.DirectionalLight(this.state.rimColor, this.state.rim);
+    this.rimDirLight.target.position.set(0, 1.0, 0);
+    this.scene.add(this.rimDirLight);
+    this.scene.add(this.rimDirLight.target);
+
+    this.rimPointLight = new THREE.PointLight(this.state.rimColor, 0, 10, 1.4);
+    this.scene.add(this.rimPointLight);
+    this.rimLight = this.rimDirLight;
 
     this._buildGoldenTripleArrowGizmo();
     this._applyState();
@@ -258,9 +300,33 @@ export class StudioLighting {
       }
     });
 
-    const rimDir = new THREE.Vector3(-dir.x, Math.max(0.25, dir.y * 0.65), -dir.z).normalize();
-    this.rimLight.position.copy(targetCenter).addScaledVector(rimDir, 4.0);
-    this.rimLight.intensity = this.state.rim;
+    const rimDir = this.state.rimFollow
+      ? new THREE.Vector3(-dir.x, Math.max(0.25, dir.y * 0.65), -dir.z).normalize()
+      : (() => {
+          const raz = THREE.MathUtils.degToRad(this.state.rimAzimuth ?? -102);
+          const rel = THREE.MathUtils.degToRad(this.state.rimElevation ?? 24);
+          return new THREE.Vector3(
+            Math.cos(rel) * Math.sin(raz),
+            Math.sin(rel),
+            Math.cos(rel) * Math.cos(raz)
+          ).normalize();
+        })();
+
+    const rimClr = this.state.rimColor || '#aad2ff';
+    this.rimDirLight.color.set(rimClr);
+    this.rimPointLight.color.set(rimClr);
+
+    if (this.state.rimPointMode) {
+      this.rimDirLight.intensity = 0;
+      this.rimPointLight.position.copy(targetCenter).addScaledVector(rimDir, 2.35);
+      this.rimPointLight.intensity = this.state.rim * 3.2;
+      this.rimLight = this.rimPointLight;
+    } else {
+      this.rimPointLight.intensity = 0;
+      this.rimDirLight.position.copy(targetCenter).addScaledVector(rimDir, 4.0);
+      this.rimDirLight.intensity = this.state.rim;
+      this.rimLight = this.rimDirLight;
+    }
 
     // Position 3-arrow gizmo along the light vector inside both portrait and landscape viewports
     const anchor = new THREE.Vector3(0.02, 1.24, 0);
@@ -287,6 +353,11 @@ export class StudioLighting {
         ambient: p.ambient,
         rim: p.rim,
         color: p.color,
+        rimColor: p.rimColor || '#aad2ff',
+        rimFollow: p.rimFollow !== undefined ? p.rimFollow : true,
+        rimAzimuth: p.rimAzimuth !== undefined ? p.rimAzimuth : -102,
+        rimElevation: p.rimElevation !== undefined ? p.rimElevation : 24,
+        rimPointMode: !!p.rimPointMode,
         shadows: p.shadows,
       },
       true
@@ -301,6 +372,11 @@ export class StudioLighting {
       ambient: this.state.ambient,
       rim: this.state.rim,
       color: this.state.color,
+      rimColor: this.state.rimColor,
+      rimFollow: this.state.rimFollow,
+      rimAzimuth: this.state.rimAzimuth,
+      rimElevation: this.state.rimElevation,
+      rimPointMode: this.state.rimPointMode,
       shadows: this.state.shadows,
     };
   }

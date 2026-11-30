@@ -30,6 +30,34 @@ export const HANDLE_DEFS = [
   { bone: 'ball_l', label: '左前脚掌 L.Toe', shape: 'circle', detail: true, offsetLocal: [0, 0.02, 0] },
 ];
 
+export const FINGER_HANDLE_DEFS = (() => {
+  const defs = [];
+  const fingers = [
+    ['thumb', '拇指'],
+    ['index', '食指'],
+    ['middle', '中指'],
+    ['ring', '无名指'],
+    ['pinky', '小指'],
+  ];
+  for (const s of ['l', 'r']) {
+    const sLabel = s === 'l' ? '左' : '右';
+    for (const [fKey, fLabel] of fingers) {
+      for (let seg = 1; seg <= 3; seg++) {
+        defs.push({
+          bone: `${fKey}_0${seg}_${s}`,
+          fingerKey: fKey,
+          seg,
+          side: s,
+          label: `${sLabel}${fLabel} ${seg}`,
+        });
+      }
+    }
+  }
+  return defs;
+})();
+
+const FINGER_BONE_RE = /^(thumb|index|middle|ring|pinky)_0([123])_([lr])$/;
+
 const IK_CHAINS = {
   arm_l: { root: 'upperarm_l', mid: 'lowerarm_l', end: 'hand_l', isArm: true, side: 1 },
   arm_r: { root: 'upperarm_r', mid: 'lowerarm_r', end: 'hand_r', isArm: true, side: -1 },
@@ -78,8 +106,8 @@ export const SWING_TWIST_LIMITS = {
   clavicle_l: { x: [-15, 18], z: [-12, 32], y: [-12, 12], cone: 3 },
   clavicle_r: { x: [-15, 18], z: [-32, 12], y: [-12, 12], cone: 3 },
 
-  upperarm_l: { x: [-65, 135], z: [-35, 135], y: [-55, 65], cone: 4 },
-  upperarm_r: { x: [-65, 135], z: [-135, 35], y: [-65, 55], cone: 4 },
+  upperarm_l: { x: [-58, 124], z: [-36, 110], y: [-48, 55], cone: 2.6, overheadCone: 2.15, side: 'l' },
+  upperarm_r: { x: [-58, 124], z: [-110, 36], y: [-55, 48], cone: 2.6, overheadCone: 2.15, side: 'r' },
 
   // Elbows are strict 1-DOF hinges (+X flexes forearm onto bicep, -38 deg reaches straight arm)
   lowerarm_l: { x: [-38, 105], z: [-2, 2], y: [0, 0], hinge: true, twistTarget: 'lowerarm_twist_l' },
@@ -90,12 +118,13 @@ export const SWING_TWIST_LIMITS = {
   hand_l: { x: [-60, 65], z: [-22, 28], y: [-12, 12], cone: 2.4, twistTarget: 'lowerarm_twist_l' },
   hand_r: { x: [-60, 65], z: [-28, 22], y: [-12, 12], cone: 2.4, twistTarget: 'lowerarm_twist_r' },
 
-  thigh_l: { x: [-120, 35], z: [-32, 62], y: [-38, 45], cone: 4 },
-  thigh_r: { x: [-120, 35], z: [-62, 32], y: [-45, 38], cone: 4 },
+  // Hip abduction/adduction: on thigh_l -Z abducts outward & +Z adducts across midline (opposite on thigh_r)
+  thigh_l: { x: [-116, 34], z: [-58, 30], y: [-42, 42], cone: 2.4 },
+  thigh_r: { x: [-116, 34], z: [-30, 58], y: [-42, 42], cone: 2.4 },
 
   // Knees are strict 1-DOF hinges (+X bends shin backward toward -Z)
-  calf_l: { x: [0, 145], z: [-2, 2], y: [-10, 10], hinge: true },
-  calf_r: { x: [0, 145], z: [-2, 2], y: [-10, 10], hinge: true },
+  calf_l: { x: [0, 134], z: [-2, 2], y: [-10, 10], hinge: true },
+  calf_r: { x: [0, 134], z: [-2, 2], y: [-10, 10], hinge: true },
 
   foot_l: { x: [-40, 48], z: [-20, 20], y: [-18, 18], cone: 2.4 },
   foot_r: { x: [-40, 48], z: [-20, 20], y: [-18, 18], cone: 2.4 },
@@ -108,6 +137,18 @@ export const SWING_TWIST_LIMITS = {
  * elbow bend vs MHR's ~35° vs MakeHuman's ~46°) so elbows never hyperextend backward.
  */
 export function getLimitForBone(fig, boneName) {
+  const fm = FINGER_BONE_RE.exec(boneName);
+  if (fm) {
+    const [, fKey, seg] = fm;
+    if (fKey === 'thumb') {
+      return seg === '1'
+        ? { x: [-20, 68], z: [-28, 28], y: [-18, 18], cone: 2.5 }
+        : { x: [-15, 78], z: [-8, 8], y: [-6, 6], cone: 2 };
+    }
+    return seg === '1'
+      ? { x: [-16, 92], z: [-24, 24], y: [-6, 6], cone: 2.5 }
+      : { x: [-8, 102], z: [-4, 4], y: [-4, 4], hinge: true };
+  }
   const baseLim = SWING_TWIST_LIMITS[boneName];
   if (!baseLim) return null;
   const meta = fig && fig.restPoseMeta;
@@ -122,8 +163,8 @@ export function getLimitForBone(fig, boneName) {
     const a0 = meta.armDownDeg && typeof meta.armDownDeg[s] === 'number' ? meta.armDownDeg[s] : 44;
     const da = a0 - 44;
     return s === 'l'
-      ? { ...baseLim, z: [-35 + da, 135 + da] }
-      : { ...baseLim, z: [-(135 + da), -(-35 + da)] };
+      ? { ...baseLim, z: [Math.min(-24, -36 + da), 110 + da] }
+      : { ...baseLim, z: [-(110 + da), -Math.min(-24, -36 + da)] };
   }
   return baseLim;
 }
@@ -182,7 +223,10 @@ function clampSwingTwist(lim, st) {
   tx = Math.max(lim.x[0], Math.min(lim.x[1], tx));
   tz = Math.max(lim.z[0], Math.min(lim.z[1], tz));
   if (!lim.hinge && lim.cone) {
-    const p = typeof lim.cone === 'number' ? lim.cone : 2;
+    let p = typeof lim.cone === 'number' ? lim.cone : 2;
+    if (lim.overheadCone && ((lim.side === 'l' && tz > 0) || (lim.side === 'r' && tz < 0))) {
+      p = lim.overheadCone;
+    }
     const rx = tx >= 0 ? Math.max(1, lim.x[1]) : Math.max(1, -lim.x[0]);
     const rz = tz >= 0 ? Math.max(1, lim.z[1]) : Math.max(1, -lim.z[0]);
     const f = Math.pow(Math.abs(tx) / rx, p) + Math.pow(Math.abs(tz) / rz, p);
@@ -210,9 +254,11 @@ function twistAngleAbout(q, axis) {
 }
 
 export class JointController {
-  constructor(studioScene, mannequinMgr, overlayEl, { onSelect, onTransform, onCommit }) {
+  constructor(studioScene, mannequinMgr, overlayEl, { propMgr = null, lighting = null, onSelect, onTransform, onCommit } = {}) {
     this.studioScene = studioScene;
     this.mannequinMgr = mannequinMgr;
+    this.propMgr = propMgr;
+    this.lighting = lighting;
     this.overlayEl = overlayEl;
     this.onSelect = onSelect;
     this.onTransform = onTransform;
@@ -220,10 +266,15 @@ export class JointController {
 
     this.handlesVisible = true;
     this.detailVisible = false;
-    this.gizmoVisible = true;
+    this.gizmoVisible = false;
     this.ikEnabled = true;
     this.limitsEnabled = true;
     this.pelvisDragMove = false;
+    this.selectionMode = 'none'; // 'none' | 'joint' | 'figure' | 'prop'
+    this.wholeTransformMode = 'translate'; // 'translate' | 'rotate'
+    this.propTransformMode = 'translate'; // 'translate' | 'rotate' | 'scale'
+    this.handFocusSide = null; // null | 'l' | 'r'
+    this._preHandCam = null;
     this.selectedBoneName = null;
     this.poleAngles = { arm_l: 0, arm_r: 0, leg_l: 0, leg_r: 0 };
     // Pinned end effectors stay put while OTHER joints are dragged in linked (IK) mode.
@@ -252,6 +303,20 @@ export class JointController {
     });
 
     this.transformControls.addEventListener('objectChange', () => {
+      if (this.selectionMode === 'figure') {
+        const fig = this.mannequinMgr.getActiveFigure();
+        if (!fig) return;
+        fig.rootGroup.updateMatrixWorld(true);
+        this.propMgr?.updateAttachedProps(this.mannequinMgr);
+        if (this.onTransform) this.onTransform('__figure__');
+        return;
+      }
+      if (this.selectionMode === 'prop') {
+        const prop = this.propMgr?.getSelectedProp();
+        if (prop) prop.mesh.updateMatrixWorld(true);
+        if (this.onTransform) this.onTransform('__prop__');
+        return;
+      }
       const fig = this.mannequinMgr.getActiveFigure();
       if (!fig || !this.selectedBoneName) return;
       if (this.limitsEnabled && this.transformControls.mode === 'rotate') {
@@ -260,6 +325,7 @@ export class JointController {
         this.mannequinMgr.updateTwistBones(fig);
       }
       fig.rootGroup.updateMatrixWorld(true);
+      this.propMgr?.updateAttachedProps(this.mannequinMgr);
       if (this.onTransform) this.onTransform(this.selectedBoneName);
     });
 
@@ -331,7 +397,106 @@ export class JointController {
       this.overlayEl.appendChild(el);
       this.handleMap.set(def.bone, { def, el });
     }
+
+    this.fingerHandleMap = new Map();
+    for (const def of FINGER_HANDLE_DEFS) {
+      const el = document.createElement('div');
+      el.className = 'joint-handle circle finger-handle';
+      el.dataset.bone = def.bone;
+      el.style.display = 'none';
+
+      const tag = document.createElement('span');
+      tag.className = 'joint-tag';
+      tag.textContent = def.label;
+      el.appendChild(tag);
+
+      this._attachFingerHandleDrag(el, def);
+      this.overlayEl.appendChild(el);
+      this.fingerHandleMap.set(def.bone, { def, el });
+    }
     this._syncPinClasses();
+  }
+
+  _attachFingerHandleDrag(el, def) {
+    let dragging = false;
+    let moved = false;
+    let startX = 0;
+    let startY = 0;
+    let lastX = 0;
+    let lastY = 0;
+
+    el.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      if (e.button !== 0) return;
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (!fig) return;
+      this.selectJoint(def.bone);
+      dragging = true;
+      moved = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      this.studioScene.controls.enabled = false;
+      el.setPointerCapture(e.pointerId);
+    });
+
+    el.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      if (!moved && Math.hypot(e.clientX - startX, e.clientY - startY) < 3) return;
+      moved = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+
+      const fig = this.mannequinMgr.getActiveFigure();
+      const bone = fig && fig.bones[def.bone];
+      const restQ = fig && fig.restQuats[def.bone];
+      if (!bone || !restQ) return;
+
+      // Project bone's +Z (into-palm flexion) and +X (spread) onto screen space so dragging
+      // toward the palm ALWAYS curls the finger naturally from any viewing angle.
+      fig.rootGroup.updateMatrixWorld(true);
+      const cam = this.studioScene.camera;
+      const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
+      const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion);
+      const bwq = bone.getWorldQuaternion(new THREE.Quaternion());
+      const palmInW = new THREE.Vector3(0, 0, 1).applyQuaternion(bwq);
+      const spreadW = new THREE.Vector3(1, 0, 0).applyQuaternion(bwq);
+
+      const palmScreenX = palmInW.dot(camRight);
+      const palmScreenY = palmInW.dot(camUp);
+      const spreadScreenX = spreadW.dot(camRight);
+      const spreadScreenY = spreadW.dot(camUp);
+
+      const moveVecX = dx;
+      const moveVecY = -dy;
+      const curlDot = moveVecX * palmScreenX + moveVecY * palmScreenY;
+      const spreadDot = moveVecX * spreadScreenX + moveVecY * spreadScreenY;
+      const curlStep = (Math.abs(palmScreenX) + Math.abs(palmScreenY) > 0.15 ? curlDot : -dy) * 0.72;
+
+      const prevQ = bone.quaternion.clone();
+      const st = decomposeSwingTwistY(restQ.clone().invert().multiply(bone.quaternion).normalize());
+      st.tx += curlStep;
+      if (def.seg === 1) {
+        st.tz += spreadDot * 0.38;
+      }
+      bone.quaternion.copy(restQ).multiply(composeSwingTwistY(st.tx, st.ty, st.tz)).normalize();
+      if (this.limitsEnabled) this.clampBoneSwingTwist(fig, def.bone, prevQ, { skipTwistBones: true });
+      fig.rootGroup.updateMatrixWorld(true);
+      this.propMgr?.updateAttachedProps(this.mannequinMgr);
+      if (this.onTransform) this.onTransform(def.bone);
+    });
+
+    const endDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      this.studioScene.controls.enabled = true;
+      if (moved && this.onCommit) this.onCommit();
+    };
+    el.addEventListener('pointerup', endDrag);
+    el.addEventListener('pointercancel', endDrag);
   }
 
   _attachHandleDrag(el, def) {
@@ -438,6 +603,7 @@ export class JointController {
     const canvas = this.studioScene.canvas;
     const raycaster = new THREE.Raycaster();
     const ndc = new THREE.Vector2();
+    const tmpBox = new THREE.Box3();
     let downX = 0;
     let downY = 0;
 
@@ -450,24 +616,59 @@ export class JointController {
       if (e.button !== 0) return;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
       if (this.transformControls.dragging) return;
-      // Picking only switches the active figure; skip the CPU-skinned raycast (47k verts) when alone
-      if (this.mannequinMgr.figures.length < 2) return;
+      if (this.lighting && this.lighting.hitTest && this.lighting.hitTest(e.clientX, e.clientY)) return;
 
       const rect = canvas.getBoundingClientRect();
       ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(ndc, this.studioScene.camera);
 
-      const meshes = this.mannequinMgr.figures.map((f) => f.skinnedMesh);
-      const hits = raycaster.intersectObjects(meshes, false);
-      if (hits.length > 0) {
-        const hitMesh = hits[0].object;
-        const fig = this.mannequinMgr.figures.find((f) => f.skinnedMesh === hitMesh);
-        if (fig && fig.id !== this.mannequinMgr.activeFigureId) {
-          this.mannequinMgr.setActiveFigure(fig.id);
-          this.deselectJoint();
-          if (this.onSelect) this.onSelect(null);
+      // 1. Check visible 3D props first
+      if (this.propMgr && this.propMgr.props.length > 0) {
+        const propMeshes = this.propMgr.props.filter((p) => p.visible).map((p) => p.mesh);
+        if (propMeshes.length) {
+          const propHits = raycaster.intersectObjects(propMeshes, false);
+          if (propHits.length > 0) {
+            const propId = propHits[0].object.userData.propId;
+            if (propId) {
+              this.selectProp(propId);
+              return;
+            }
+          }
         }
+      }
+
+      // 2. Fast bounding-box pre-filter before expensive CPU-skinned raycast
+      const candidates = [];
+      for (const fig of this.mannequinMgr.figures) {
+        tmpBox.setFromObject(fig.skinnedMesh);
+        tmpBox.expandByScalar(0.28);
+        if (raycaster.ray.intersectsBox(tmpBox)) {
+          candidates.push(fig.skinnedMesh);
+        }
+      }
+
+      if (candidates.length > 0) {
+        const hits = raycaster.intersectObjects(candidates, false);
+        if (hits.length > 0) {
+          const hitMesh = hits[0].object;
+          const fig = this.mannequinMgr.figures.find((f) => f.skinnedMesh === hitMesh);
+          if (fig) {
+            if (this.handFocusSide) {
+              this.selectJoint(null);
+            } else {
+              this.selectWholeFigure(fig.id);
+            }
+            return;
+          }
+        }
+      }
+
+      // 3. Clicked empty space -> clear selection
+      if (this.handFocusSide) {
+        this.selectJoint(null);
+      } else {
+        this.clearSelection();
       }
     });
   }
@@ -606,6 +807,7 @@ export class JointController {
     }
     this.mannequinMgr.updateTwistBones(fig);
     fig.rootGroup.updateMatrixWorld(true);
+    this.propMgr?.updateAttachedProps(this.mannequinMgr);
   }
 
   _solveCCD(fig, boneName, target, rig) {
@@ -912,9 +1114,9 @@ export class JointController {
     if (prevQ) {
       const angProp = quatAngle(prevQ, proposed);
       const angClamp = quatAngle(prevQ, result.q);
-      // A clamp may slide along the boundary a little, but never further than the input moved and
-      // never more than 20deg in one event (that only happens when the clamp wrapped to the far side).
-      if (angClamp > Math.min(angProp + THREE.MathUtils.degToRad(2.5), THREE.MathUtils.degToRad(20))) {
+      // A clamp may slide along the boundary a little, but never much further than the input moved
+      // (wrapping past 180deg jumps >20deg beyond angProp).
+      if (angClamp > Math.max(angProp + THREE.MathUtils.degToRad(2.5), THREE.MathUtils.degToRad(20))) {
         // Discontinuous clamp: walk the path prev -> proposed and keep the furthest valid point
         const within = (q) => quatAngle(this._clampedLocal(fig, boneName, q).q, q) < THREE.MathUtils.degToRad(0.4);
         let lo = 0;
@@ -974,10 +1176,16 @@ export class JointController {
       // only if the clavicle is still at rest; otherwise assume current clavicle already contains it.
       const atRest = quatAngle(clav.quaternion, fig.restQuats[`clavicle_${s}`]) < 1e-3;
       if (atRest) clav.quaternion.copy(fig.restQuats[`clavicle_${s}`]).multiply(next).normalize();
+      if (this.limitsEnabled) {
+        clav.quaternion.copy(this._clampedLocal(fig, `clavicle_${s}`, clav.quaternion).q);
+      }
       fig._clavRhythm[s] = next.clone();
       return;
     }
     clav.quaternion.multiply(last.clone().invert()).multiply(next).normalize();
+    if (this.limitsEnabled) {
+      clav.quaternion.copy(this._clampedLocal(fig, `clavicle_${s}`, clav.quaternion).q);
+    }
     fig._clavRhythm[s] = next.clone();
   }
 
@@ -1027,10 +1235,17 @@ export class JointController {
     (fig.bones.pelvis || fig.rootGroup).getWorldQuaternion(pelvisWorldQ);
     const figFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(pelvisWorldQ).normalize();
     const figRight = new THREE.Vector3(1, 0, 0).applyQuaternion(pelvisWorldQ).normalize();
+    const figUp = new THREE.Vector3(0, 1, 0).applyQuaternion(pelvisWorldQ).normalize();
 
-    let pole = spec.isArm
-      ? figFwd.clone().multiplyScalar(-0.85).addScaledVector(figRight, spec.side * 0.45)
-      : figFwd.clone();
+    let pole;
+    if (spec.isArm) {
+      const poleLow = figUp.clone().multiplyScalar(-0.80).addScaledVector(figFwd, -0.35).addScaledVector(figRight, spec.side * 0.50);
+      const poleHigh = figRight.clone().multiplyScalar(spec.side * 0.75).addScaledVector(figFwd, 0.40).addScaledVector(figUp, -0.15);
+      const elev = THREE.MathUtils.smoothstep(dirAT.dot(figUp), 0.20, 0.75);
+      pole = poleLow.lerp(poleHigh, elev).normalize();
+    } else {
+      pole = figFwd.clone();
+    }
 
     const poleDeg = this.poleAngles[chainKey] || 0;
     if (Math.abs(poleDeg) > 0.1) {
@@ -1101,7 +1316,26 @@ export class JointController {
     this._rotateWorldUnclamped(fig, midBone, q2);
     fig.rootGroup.updateMatrixWorld(true);
 
-    // 4. End effector orientation: pinned -> restore exactly; foot near floor -> level softly
+    // 4. Enforce Swing-Twist limits on rootBone first, then re-aim & clamp midBone so
+    // shoulder/hip clamping never leaves the elbow/wrist or knee/ankle skewed off-target
+    if (this.limitsEnabled) {
+      this.clampBoneSwingTwist(fig, spec.root, prevRoot, { skipTwistBones: true });
+      fig.rootGroup.updateMatrixWorld(true);
+      midBone.getWorldPosition(B);
+      endBone.getWorldPosition(C);
+      const curBC3 = C.clone().sub(B);
+      const newBC3 = desiredC.clone().sub(B);
+      if (curBC3.lengthSq() > 1e-6 && newBC3.lengthSq() > 1e-6) {
+        const q2Fix = new THREE.Quaternion().setFromUnitVectors(curBC3.normalize(), newBC3.normalize());
+        this._rotateWorldUnclamped(fig, midBone, q2Fix);
+        fig.rootGroup.updateMatrixWorld(true);
+      }
+      this.clampBoneSwingTwist(fig, spec.mid, prevMid, { skipTwistBones: true });
+      fig.rootGroup.updateMatrixWorld(true);
+    }
+
+    // 5. End effector orientation: pinned -> restore exactly; foot near floor -> level softly
+    endBone.getWorldPosition(C);
     if (opts.endWorldQ && endBone.parent) {
       const endParentWorldQ = new THREE.Quaternion();
       endBone.parent.getWorldQuaternion(endParentWorldQ);
@@ -1115,13 +1349,13 @@ export class JointController {
       endBone.quaternion.copy(endParentWorldQ.invert().multiply(blendedWQ).normalize());
     }
 
-    // 5. Enforce anatomical Swing-Twist limits (continuity-aware) & distribute twist to roll bones
     if (this.limitsEnabled) {
-      this.clampBoneSwingTwist(fig, spec.root, prevRoot, { skipTwistBones: true });
-      this.clampBoneSwingTwist(fig, spec.mid, prevMid, { skipTwistBones: true });
       this.clampBoneSwingTwist(fig, spec.end, opts.endWorldQ ? null : prevEnd, { skipTwistBones: true });
     }
-    if (!opts.skipTwistBones) this.mannequinMgr.updateTwistBones(fig);
+    if (!opts.skipTwistBones) {
+      this.mannequinMgr.updateTwistBones(fig);
+      this.propMgr?.updateAttachedProps(this.mannequinMgr);
+    }
 
     fig.rootGroup.updateMatrixWorld(true);
   }
@@ -1135,11 +1369,22 @@ export class JointController {
     bone.quaternion.copy(pwq.invert().multiply(worldDelta).multiply(cwq).normalize());
   }
 
+  _resetGizmoAxes() {
+    this.transformControls.showX = true;
+    this.transformControls.showY = true;
+    this.transformControls.showZ = true;
+  }
+
   selectJoint(boneName) {
     const fig = this.mannequinMgr.getActiveFigure();
     this.selectedBoneName = boneName;
+    this.selectionMode = boneName ? 'joint' : 'none';
+    this.mannequinMgr.updateSelectionHighlight(null);
 
     for (const [b, item] of this.handleMap.entries()) {
+      item.el.classList.toggle('active', b === boneName);
+    }
+    for (const [b, item] of this.fingerHandleMap.entries()) {
       item.el.classList.toggle('active', b === boneName);
     }
 
@@ -1147,11 +1392,15 @@ export class JointController {
       this.transformControls.detach();
       this.transformControls.visible = false;
       this.transformControls.enabled = false;
+      this._resetGizmoAxes();
       if (this.onSelect) this.onSelect(null);
       return;
     }
 
     const bone = fig.bones[boneName];
+    this._resetGizmoAxes();
+    this.transformControls.setSpace('local');
+    this.transformControls.setSize(FINGER_BONE_RE.test(boneName) ? 0.34 : 0.68);
     if (boneName !== 'pelvis') {
       this.transformControls.setMode('rotate');
     } else {
@@ -1164,16 +1413,171 @@ export class JointController {
     if (this.onSelect) this.onSelect(boneName);
   }
 
+  selectWholeFigure(figId = null, mode = this.wholeTransformMode) {
+    if (figId) this.mannequinMgr.setActiveFigure(figId);
+    const fig = this.mannequinMgr.getActiveFigure();
+    if (!fig) return;
+    this.selectedBoneName = null;
+    this.selectionMode = 'figure';
+    this.wholeTransformMode = mode === 'rotate' ? 'rotate' : 'translate';
+    this.mannequinMgr.updateSelectionHighlight(fig.id);
+
+    for (const item of this.handleMap.values()) item.el.classList.remove('active');
+    for (const item of this.fingerHandleMap.values()) item.el.classList.remove('active');
+
+    this.transformControls.attach(fig.rootGroup);
+    this.transformControls.setSize(0.76);
+    if (this.wholeTransformMode === 'rotate') {
+      this.transformControls.setMode('rotate');
+      this.transformControls.setSpace('local');
+      this.transformControls.showX = false;
+      this.transformControls.showZ = false;
+      this.transformControls.showY = true;
+    } else {
+      this.transformControls.setMode('translate');
+      this.transformControls.setSpace('world');
+      this._resetGizmoAxes();
+    }
+    this.transformControls.visible = true;
+    this.transformControls.enabled = true;
+    if (this.onSelect) this.onSelect('__figure__');
+  }
+
+  selectProp(propId, mode = this.propTransformMode) {
+    const prop = this.propMgr ? this.propMgr.selectProp(propId) : null;
+    this.selectedBoneName = null;
+    this.mannequinMgr.updateSelectionHighlight(null);
+    for (const item of this.handleMap.values()) item.el.classList.remove('active');
+    for (const item of this.fingerHandleMap.values()) item.el.classList.remove('active');
+
+    if (!prop) {
+      this.selectionMode = 'none';
+      this.transformControls.detach();
+      this.transformControls.visible = false;
+      this.transformControls.enabled = false;
+      this._resetGizmoAxes();
+      if (this.onSelect) this.onSelect(null);
+      return;
+    }
+
+    this.selectionMode = 'prop';
+    this.propTransformMode = ['translate', 'rotate', 'scale'].includes(mode) ? mode : 'translate';
+    this._resetGizmoAxes();
+    if (prop.attachTo) {
+      this.transformControls.detach();
+      this.transformControls.visible = false;
+      this.transformControls.enabled = false;
+    } else {
+      this.transformControls.attach(prop.mesh);
+      this.transformControls.setSize(0.62);
+      this.transformControls.setMode(this.propTransformMode);
+      this.transformControls.setSpace(this.propTransformMode === 'translate' ? 'world' : 'local');
+      this.transformControls.visible = true;
+      this.transformControls.enabled = true;
+    }
+    if (this.onSelect) this.onSelect('__prop__');
+  }
+
+  clearSelection() {
+    this.selectedBoneName = null;
+    this.selectionMode = 'none';
+    this.mannequinMgr.updateSelectionHighlight(null);
+    if (this.propMgr) this.propMgr.selectProp(null);
+    for (const item of this.handleMap.values()) item.el.classList.remove('active');
+    for (const item of this.fingerHandleMap.values()) item.el.classList.remove('active');
+    this.transformControls.detach();
+    this.transformControls.visible = false;
+    this.transformControls.enabled = false;
+    this._resetGizmoAxes();
+    if (this.onSelect) this.onSelect(null);
+  }
+
   deselectJoint() {
-    this.selectJoint(null);
+    this.clearSelection();
+  }
+
+  enterHandFocus(side = 'l') {
+    const s = side === 'r' ? 'r' : 'l';
+    const fig = this.mannequinMgr.getActiveFigure();
+    if (!fig || !fig.bones[`hand_${s}`]) return false;
+    if (!this.handFocusSide) {
+      this._preHandCam = {
+        pos: this.studioScene.camera.position.clone(),
+        target: this.studioScene.controls.target.clone(),
+      };
+    }
+    this.handFocusSide = s;
+    this.selectedBoneName = null;
+    this.selectionMode = 'joint';
+    this.mannequinMgr.updateSelectionHighlight(null);
+    this.transformControls.detach();
+    this.transformControls.visible = false;
+    this.transformControls.enabled = false;
+
+    fig.rootGroup.updateMatrixWorld(true);
+    const box = new THREE.Box3();
+    const wp = new THREE.Vector3();
+    fig.bones[`hand_${s}`].getWorldPosition(wp);
+    box.expandByPoint(wp);
+    for (const def of FINGER_HANDLE_DEFS) {
+      if (def.side !== s || !fig.bones[def.bone]) continue;
+      fig.bones[def.bone].getWorldPosition(wp);
+      box.expandByPoint(wp);
+    }
+    box.expandByScalar(0.085);
+    this.studioScene.frameBox(box, 260);
+    this.updateOverlay();
+    if (this.onSelect) this.onSelect(null);
+    return true;
+  }
+
+  exitHandFocus() {
+    if (!this.handFocusSide) return false;
+    this.handFocusSide = null;
+    this.selectedBoneName = null;
+    this.selectionMode = 'none';
+    this.transformControls.detach();
+    this.transformControls.visible = false;
+    this.transformControls.enabled = false;
+    if (this._preHandCam) {
+      this.studioScene.tweenState = {
+        kind: 'frame',
+        startTime: performance.now(),
+        duration: 280,
+        startTarget: this.studioScene.controls.target.clone(),
+        endTarget: this._preHandCam.target.clone(),
+        startPos: this.studioScene.camera.position.clone(),
+        endPos: this._preHandCam.pos.clone(),
+      };
+      this._preHandCam = null;
+    }
+    this.updateOverlay();
+    if (this.onSelect) this.onSelect(null);
+    return true;
   }
 
   togglePelvisMode() {
     this.pelvisDragMove = !this.pelvisDragMove;
-    if (this.selectedBoneName === 'pelvis') {
+    if (this.selectionMode === 'joint' && this.selectedBoneName === 'pelvis') {
       this.transformControls.setMode(this.pelvisDragMove ? 'translate' : 'rotate');
     }
     return this.pelvisDragMove;
+  }
+
+  setWholeTransformMode(mode) {
+    this.wholeTransformMode = mode === 'rotate' ? 'rotate' : 'translate';
+    if (this.selectionMode === 'figure') {
+      this.selectWholeFigure(null, this.wholeTransformMode);
+    }
+    return this.wholeTransformMode;
+  }
+
+  setPropTransformMode(mode) {
+    this.propTransformMode = ['translate', 'rotate', 'scale'].includes(mode) ? mode : 'translate';
+    if (this.selectionMode === 'prop' && this.propMgr?.selectedPropId) {
+      this.selectProp(this.propMgr.selectedPropId, this.propTransformMode);
+    }
+    return this.propTransformMode;
   }
 
   getSelectedRelativeEulerDeg() {
@@ -1206,6 +1610,7 @@ export class JointController {
       this.mannequinMgr.updateTwistBones(fig);
     }
     fig.rootGroup.updateMatrixWorld(true);
+    this.propMgr?.updateAttachedProps(this.mannequinMgr);
   }
 
   resetSelectedJoint() {
@@ -1227,6 +1632,7 @@ export class JointController {
     }
     this.mannequinMgr.updateTwistBones(fig);
     fig.rootGroup.updateMatrixWorld(true);
+    this.propMgr?.updateAttachedProps(this.mannequinMgr);
   }
 
   mirrorSelectedToOpposite() {
@@ -1242,6 +1648,7 @@ export class JointController {
     fig._clavRhythm = undefined;
     this.mannequinMgr.updateTwistBones(fig);
     fig.rootGroup.updateMatrixWorld(true);
+    this.propMgr?.updateAttachedProps(this.mannequinMgr);
     return true;
   }
 
@@ -1281,6 +1688,7 @@ export class JointController {
     fig._clavRhythm = undefined;
     this.mannequinMgr.updateTwistBones(fig);
     fig.rootGroup.updateMatrixWorld(true);
+    this.propMgr?.updateAttachedProps(this.mannequinMgr);
   }
 
   _mirrorBonePair(fig, srcName, dstName) {
@@ -1311,10 +1719,10 @@ export class JointController {
   }
 
   setGizmoVisible(visible) {
-    this.gizmoVisible = visible;
-    if (this.selectedBoneName) {
-      this.transformControls.visible = visible;
-      this.transformControls.enabled = visible;
+    this.gizmoVisible = !!visible;
+    if (this.selectionMode === 'joint' && this.selectedBoneName) {
+      this.transformControls.visible = this.gizmoVisible;
+      this.transformControls.enabled = this.gizmoVisible;
     }
   }
 
@@ -1331,6 +1739,34 @@ export class JointController {
     const w = window.innerWidth;
     const h = window.innerHeight;
     fig.rootGroup.updateMatrixWorld(true);
+
+    if (this.handFocusSide) {
+      for (const item of this.handleMap.values()) {
+        item.el.style.display = 'none';
+      }
+      for (const [boneName, item] of this.fingerHandleMap.entries()) {
+        const { def, el } = item;
+        if (def.side !== this.handFocusSide || !fig.bones[boneName]) {
+          el.style.display = 'none';
+          continue;
+        }
+        // Position handle slightly toward the distal end of the phalanx (along bone +Y ~ 1.2 cm)
+        _tmpV1.set(0, def.seg === 3 ? 0.015 : 0.008, 0).applyMatrix4(fig.bones[boneName].matrixWorld);
+        _tmpV1.project(cam);
+        if (_tmpV1.z > 1.0 || _tmpV1.z < -1.0) {
+          el.style.display = 'none';
+          continue;
+        }
+        el.style.display = 'block';
+        el.style.left = `${((_tmpV1.x * 0.5 + 0.5) * w).toFixed(1)}px`;
+        el.style.top = `${((-_tmpV1.y * 0.5 + 0.5) * h).toFixed(1)}px`;
+      }
+      return;
+    }
+
+    for (const item of this.fingerHandleMap.values()) {
+      item.el.style.display = 'none';
+    }
 
     for (const [boneName, item] of this.handleMap.entries()) {
       const { def, el } = item;
