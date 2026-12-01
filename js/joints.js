@@ -18,14 +18,17 @@ export const HANDLE_DEFS = [
   { bone: 'foot_r', label: '右踝 R.Ankle', shape: 'circle', detail: false, ikChain: 'leg_r', pinnable: true },
   { bone: 'foot_l', label: '左踝 L.Ankle', shape: 'circle', detail: false, ikChain: 'leg_l', pinnable: true },
 
+  // Clavicles are default joints (shrug / protract the shoulder girdle); handle sits mid-clavicle
+  // so it does not overlap the neck handle.
+  { bone: 'clavicle_r', label: '右锁骨 R.Clavicle', shape: 'circle', detail: false, offsetLocal: [0, 0.085, 0.015] },
+  { bone: 'clavicle_l', label: '左锁骨 L.Clavicle', shape: 'circle', detail: false, offsetLocal: [0, 0.085, 0.015] },
+
   // 3 Cyan Squares (Torso centerline: chest -> abs -> navel/pelvis)
   { bone: 'spine_03', label: '上胸腔 Chest', shape: 'square', detail: false, offsetLocal: [0, 0.145, 0.085] },
   { bone: 'spine_01', label: '腰腹部 Waist', shape: 'square', detail: false, offsetLocal: [0, 0.015, 0.095] },
   { bone: 'pelvis', label: '骨盆重心 Pelvis', shape: 'square', detail: false, offsetLocal: [0, 0.045, 0.105] },
 
-  // 4 Optional Detail Handles
-  { bone: 'clavicle_r', label: '右锁骨 R.Clavicle', shape: 'circle', detail: true, offsetLocal: [0, 0.04, 0] },
-  { bone: 'clavicle_l', label: '左锁骨 L.Clavicle', shape: 'circle', detail: true, offsetLocal: [0, 0.04, 0] },
+  // 2 Optional Detail Handles
   { bone: 'ball_r', label: '右前脚掌 R.Toe', shape: 'circle', detail: true, offsetLocal: [0, 0.02, 0] },
   { bone: 'ball_l', label: '左前脚掌 L.Toe', shape: 'circle', detail: true, offsetLocal: [0, 0.02, 0] },
 ];
@@ -103,11 +106,18 @@ export const SWING_TWIST_LIMITS = {
   neck_01: { x: [-32, 35], z: [-28, 28], y: [-38, 38], cone: 2.6 },
   head: { x: [-32, 38], z: [-26, 26], y: [-45, 45], cone: 2.6 },
 
-  clavicle_l: { x: [-15, 18], z: [-12, 32], y: [-12, 12], cone: 3 },
-  clavicle_r: { x: [-15, 18], z: [-32, 12], y: [-12, 12], cone: 3 },
+  clavicle_l: { x: [-14, 28], z: [-10, 38], y: [-10, 10], cone: 3 },
+  clavicle_r: { x: [-14, 28], z: [-38, 10], y: [-10, 10], cone: 3 },
 
-  upperarm_l: { x: [-58, 124], z: [-36, 110], y: [-48, 55], cone: 2.6, overheadCone: 2.15, side: 'l' },
-  upperarm_r: { x: [-58, 124], z: [-110, 36], y: [-55, 48], cone: 2.6, overheadCone: 2.15, side: 'r' },
+  // flexAdduct: extra adduction unlocked as the arm flexes forward/up (horizontal adduction across
+  // the chest, upper arm beside the head when overhead), with a squarer cone (flexAdductCone) so
+  // "high + adducted" is not pulled back down; flexAdductMaxX caps flexion while adducting so a raised
+  // arm stops beside the head instead of sweeping over it (the A-pose rest is ~22 deg abducted, so pure
+  // flexion already drifts medially near the top). twistWide: humeral rotation range once elevated; the
+  // external side is wide because reaching straight up needs ~90+ deg of it (Codman's paradox: swing
+  // through abduction + external rotation), otherwise the elbow plane is forced and the hand falls short.
+  upperarm_l: { x: [-58, 152], z: [-38, 125], y: [-48, 55], cone: 2.6, overheadCone: 2.15, side: 'l', flexAdduct: 58, flexAdductCone: 6, flexAdductMaxX: 140, twistWide: [-152, 90] },
+  upperarm_r: { x: [-58, 152], z: [-125, 38], y: [-55, 48], cone: 2.6, overheadCone: 2.15, side: 'r', flexAdduct: 58, flexAdductCone: 6, flexAdductMaxX: 140, twistWide: [-90, 152] },
 
   // Elbows are strict 1-DOF hinges (+X flexes forearm onto bicep, -38 deg reaches straight arm)
   lowerarm_l: { x: [-38, 105], z: [-2, 2], y: [0, 0], hinge: true, twistTarget: 'lowerarm_twist_l' },
@@ -217,18 +227,45 @@ export function composeSwingTwistY(txDeg, tyDeg, tzDeg) {
 }
 
 /** Clamp swing-twist degrees against a limit spec (pure, no side effects). */
+const _smooth01 = (a, b, x) => {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+
 function clampSwingTwist(lim, st) {
   let { tx, ty, tz } = st;
-  ty = Math.max(lim.y[0], Math.min(lim.y[1], ty));
+  let yLo = lim.y[0];
+  let yHi = lim.y[1];
+  if (lim.twistWide) {
+    // An elevated humerus rotates much further about its axis than a hanging one
+    const w = _smooth01(35, 95, Math.hypot(tx, tz)); // the girdle takes part of an overhead raise
+    yLo += (lim.twistWide[0] - yLo) * w;
+    yHi += (lim.twistWide[1] - yHi) * w;
+  }
+  ty = Math.max(yLo, Math.min(yHi, ty));
   tx = Math.max(lim.x[0], Math.min(lim.x[1], tx));
-  tz = Math.max(lim.z[0], Math.min(lim.z[1], tz));
+  // Adduction side of z: -z on the left arm, +z on the right arm
+  const adducting = lim.flexAdduct && ((lim.side === 'l' && tz < 0) || (lim.side === 'r' && tz > 0));
+  let zLo = lim.z[0];
+  let zHi = lim.z[1];
+  if (adducting && tx > 0) {
+    const extra = lim.flexAdduct * _smooth01(15, 90, tx);
+    if (lim.side === 'l') zLo = Math.min(zLo, -extra);
+    else zHi = Math.max(zHi, extra);
+  }
+  tz = Math.max(zLo, Math.min(zHi, tz));
   if (!lim.hinge && lim.cone) {
     let p = typeof lim.cone === 'number' ? lim.cone : 2;
     if (lim.overheadCone && ((lim.side === 'l' && tz > 0) || (lim.side === 'r' && tz < 0))) {
       p = lim.overheadCone;
     }
-    const rx = tx >= 0 ? Math.max(1, lim.x[1]) : Math.max(1, -lim.x[0]);
-    const rz = tz >= 0 ? Math.max(1, lim.z[1]) : Math.max(1, -lim.z[0]);
+    if (adducting && tx > 0 && lim.flexAdductCone) p = lim.flexAdductCone;
+    let rx = tx >= 0 ? Math.max(1, lim.x[1]) : Math.max(1, -lim.x[0]);
+    if (adducting && tx > 0 && lim.flexAdductMaxX) {
+      // blend in over the first 15 deg of adduction so crossing tz = 0 never jumps
+      rx += (lim.flexAdductMaxX - rx) * _smooth01(0, 15, Math.abs(tz));
+    }
+    const rz = tz >= 0 ? Math.max(1, zHi) : Math.max(1, -zLo);
     const f = Math.pow(Math.abs(tx) / rx, p) + Math.pow(Math.abs(tz) / rz, p);
     if (f > 1.0) {
       const k = Math.pow(f, -1 / p);
@@ -612,6 +649,8 @@ export class JointController {
       downY = e.clientY;
     });
 
+    this._bindDirectDragMove(canvas);
+
     canvas.addEventListener('pointerup', (e) => {
       if (e.button !== 0) return;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
@@ -671,6 +710,146 @@ export class JointController {
         this.clearSelection();
       }
     });
+  }
+
+  /**
+   * Direct drag-to-move: press on the SELECTED figure or free prop and drag to slide it across the
+   * floor (height stays; use the gizmo for Y). Horizontal mouse motion moves it sideways on screen at
+   * exactly the grabbed point's depth; vertical motion pushes it away / pulls it closer. Depth gain
+   * matches a floor-plane drag when looking down, but is capped near eye level, where a plane
+   * through the grab point would be edge-on and turn a few pixels into metres.
+   * Pressing on anything unselected, or with Shift/Ctrl/right button / pan mode, still orbits or
+   * pans the camera as before. Registered in the capture phase so it runs before OrbitControls and
+   * can disable it for the duration of the drag.
+   */
+  _bindDirectDragMove(canvas) {
+    const raycaster = new THREE.Raycaster();
+    const ndc = new THREE.Vector2();
+    const tmpBox = new THREE.Box3();
+    let drag = null;
+
+    const toNdc = (e) => {
+      const rect = canvas.getBoundingClientRect();
+      ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+      raycaster.setFromCamera(ndc, this.studioScene.camera);
+    };
+
+    /** The object the press grabbed: { obj, kind, point } for the selected figure / free prop, else null. */
+    const grabTarget = () => {
+      if (this.selectionMode === 'figure' && !this.handFocusSide) {
+        const fig = this.mannequinMgr.getActiveFigure();
+        if (!fig) return null;
+        tmpBox.setFromObject(fig.skinnedMesh).expandByScalar(0.05);
+        if (!raycaster.ray.intersectsBox(tmpBox)) return null;
+        const hit = raycaster.intersectObject(fig.skinnedMesh, false)[0];
+        return hit ? { obj: fig.rootGroup, kind: 'figure', point: hit.point } : null;
+      }
+      if (this.selectionMode === 'prop') {
+        const prop = this.propMgr?.getSelectedProp();
+        if (!prop || prop.attachTo || !prop.visible) return null;
+        const hit = raycaster.intersectObject(prop.mesh, true)[0];
+        return hit ? { obj: prop.mesh, kind: 'prop', point: hit.point } : null;
+      }
+      return null;
+    };
+
+    /** Ground-plane axes for screen-right / screen-up and metres per pixel at the grab point. */
+    const dragFrame = (point) => {
+      const cam = this.studioScene.camera;
+      cam.updateMatrixWorld();
+      const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0).setY(0);
+      const camUp = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1).setY(0);
+      const fwd = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 2).negate().setY(0);
+      // screen-up on the floor = "away from the camera" whether looking level (fwd) or top-down (camUp)
+      const away = camUp.add(fwd);
+      if (right.lengthSq() < 1e-8 || away.lengthSq() < 1e-8) return null;
+      right.normalize();
+      away.normalize();
+      const h = canvas.getBoundingClientRect().height || 1;
+      let mpp;
+      if (cam.isOrthographicCamera) {
+        mpp = (cam.top - cam.bottom) / (cam.zoom || 1) / h;
+      } else {
+        const depth = point.clone().sub(cam.position).dot(new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 2).negate());
+        mpp = (2 * Math.max(depth, 0.05) * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2)) / (cam.zoom || 1) / h;
+      }
+      const viewDir = point.clone().sub(cam.position).normalize();
+      const depthGain = 1 / Math.max(Math.abs(viewDir.y), 0.35); // floor foreshortening, capped at ~2.9x
+      return { right, away, mpp, depthGain };
+    };
+
+    canvas.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (drag || e.button !== 0 || !e.isPrimary) return;
+        if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || this.studioScene.panMode) return;
+        if (this.selectionMode !== 'figure' && this.selectionMode !== 'prop') return;
+        if (this.lighting?.hitTest && this.lighting.hitTest(e.clientX, e.clientY)) return;
+        toNdc(e);
+        // Gizmo handles win: let TransformControls take presses on its arrows / rings
+        const tc = this.transformControls;
+        if (tc.visible && tc.enabled && tc.object) {
+          tc.pointerHover({ x: ndc.x, y: ndc.y, button: 0 });
+          if (tc.axis !== null) return;
+        }
+        const target = grabTarget();
+        if (!target) return;
+        const frame = dragFrame(target.point);
+        if (!frame) return;
+
+        drag = {
+          ...target,
+          ...frame,
+          pointerId: e.pointerId,
+          startPos: target.obj.position.clone(),
+          moved: false,
+          x0: e.clientX,
+          y0: e.clientY,
+          orbitWasEnabled: this.studioScene.controls.enabled,
+        };
+        this.studioScene.controls.enabled = false; // OrbitControls' own pointerdown now ignores this press
+        try {
+          canvas.setPointerCapture(e.pointerId);
+        } catch (_) {
+          /* synthetic events have no capturable pointer */
+        }
+        canvas.style.cursor = 'grabbing';
+      },
+      { capture: true }
+    );
+
+    canvas.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      const dx = e.clientX - drag.x0;
+      const dy = e.clientY - drag.y0;
+      if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+      drag.moved = true;
+      const p = drag.startPos.clone()
+        .addScaledVector(drag.right, dx * drag.mpp)
+        .addScaledVector(drag.away, -dy * drag.mpp * drag.depthGain);
+      drag.obj.position.set(p.x, drag.startPos.y, p.z);
+      drag.obj.updateMatrixWorld(true);
+      this.propMgr?.updateAttachedProps(this.mannequinMgr);
+      this.studioScene.requestRender?.();
+      if (this.onTransform) this.onTransform(drag.kind === 'figure' ? '__figure__' : '__prop__');
+    });
+
+    const endDrag = (e) => {
+      if (!drag || (e && e.pointerId !== drag.pointerId)) return;
+      const d = drag;
+      drag = null;
+      this.studioScene.controls.enabled = d.orbitWasEnabled;
+      canvas.style.cursor = '';
+      try {
+        canvas.releasePointerCapture(d.pointerId);
+      } catch (_) {
+        /* already released */
+      }
+      if (d.moved && this.onCommit) this.onCommit();
+    };
+    canvas.addEventListener('pointerup', endDrag);
+    canvas.addEventListener('pointercancel', endDrag);
+    canvas.addEventListener('lostpointercapture', endDrag);
   }
 
   // ---------------------------------------------------------------------------
@@ -1147,28 +1326,64 @@ export class JointController {
     bone.quaternion.copy(result.q);
 
     // Scapulohumeral rhythm: lifting upperarm naturally elevates clavicle (applied incrementally
-    // so manual clavicle edits are preserved)
+    // so manual clavicle edits are preserved). Interactive edits (prevQ given: drag, ring, IK) keep the
+    // arm pointing where the user put it -- the girdle only lifts the shoulder; presets and numeric
+    // sliders keep their exact local angles.
     if (boneName === 'upperarm_l' || boneName === 'upperarm_r') {
-      this._applyClavicleRhythm(fig, boneName.endsWith('_l') ? 'l' : 'r');
+      this._applyClavicleRhythm(fig, boneName.endsWith('_l') ? 'l' : 'r', { compensate: !!prevQ });
     }
 
     if (!skipTwistBones) this.mannequinMgr.updateTwistBones(fig);
   }
 
-  _rhythmQuat(fig, s) {
+  /** armLocalQ: upper-arm rotation in the rhythm-free clavicle frame (defaults to the bone's own). */
+  _rhythmQuat(fig, s, armLocalQ = null) {
     const ua = fig.bones[`upperarm_${s}`];
-    const st = decomposeSwingTwistY(fig.restQuats[`upperarm_${s}`].clone().invert().multiply(ua.quaternion));
-    const elev = s === 'l' ? Math.max(0, st.tz - 10) : Math.max(0, -st.tz - 10);
-    const fwd = Math.max(0, st.tx - 20);
-    const clavZ = (s === 'l' ? 1 : -1) * Math.min(26, elev * 0.24);
-    const clavY = (s === 'l' ? -1 : 1) * Math.min(12, fwd * 0.12);
-    return composeSwingTwistY(0, clavY, clavZ);
+    const la = fig.bones[`lowerarm_${s}`];
+    const clavRest = fig.restQuats[`clavicle_${s}`];
+    const k = s === 'l' ? 1 : -1;
+    // Arm direction in the thorax frame (clavicle at rest), and the same at the rest pose. Using the real
+    // humeral elevation makes the girdle respond the same in every plane.
+    const unit = la.position.clone().normalize();
+    const dir = unit.clone().applyQuaternion(armLocalQ || ua.quaternion).applyQuaternion(clavRest);
+    const dir0 = unit.clone().applyQuaternion(fig.restQuats[`upperarm_${s}`]).applyQuaternion(clavRest);
+    const deg = (v) => THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(-v.y, -1, 1)));
+    const elev = deg(dir);
+    const e = Math.max(0, elev - Math.max(deg(dir0), 24));
+    if (!fig.shoulderFixed) {
+      // Legacy non-relocated clavicles slope downward; cap rhythm elevation so they never over-flare
+      return composeSwingTwistY(0, 0, k * Math.min(24, e * 0.20));
+    }
+    const clavZ = k * Math.min(35, e * 0.27 + 0.05 * Math.max(0, elev - 95));
+    // Reaching forward / across midline protracts the scapula along canonical +tx (for both L and R)
+    const fwdReach = Math.max(0, dir.z - dir0.z) * 22 + Math.max(0, -dir.x * k) * 16 * _smooth01(-0.02, 0.35, dir.z);
+    const backReach = Math.max(0, dir0.z - dir.z - 0.1) * 10;
+    const ohFade = 1 - 0.50 * _smooth01(120, 165, elev) * (1 - _smooth01(0.15, 0.55, dir.z));
+    const clavX = Math.min(26, fwdReach * ohFade) - Math.min(10, backReach);
+    return composeSwingTwistY(clavX, 0, clavZ);
   }
 
-  _applyClavicleRhythm(fig, s) {
+  _applyClavicleRhythm(fig, s, { compensate = false } = {}) {
     const clav = fig.bones[`clavicle_${s}`];
     if (!clav || !fig.restQuats[`clavicle_${s}`]) return;
     if (!fig._clavRhythm) fig._clavRhythm = {};
+    const ua = fig.bones[`upperarm_${s}`];
+    if (compensate && ua) {
+      // clavicle = base * last. Arm orientation in the base frame: total = last * ua. Re-derive the
+      // rhythm from that, swap it into the clavicle, and give the arm next^-1 * total so
+      // clavicle * upperarm (the arm's world direction) is unchanged.
+      const last = fig._clavRhythm[s] || new THREE.Quaternion();
+      const total = last.clone().multiply(ua.quaternion);
+      const base = clav.quaternion.clone().multiply(last.clone().invert());
+      let clavNew = base.clone().multiply(this._rhythmQuat(fig, s, total)).normalize();
+      if (this.limitsEnabled) clavNew = this._clampedLocal(fig, `clavicle_${s}`, clavNew).q;
+      const nextEff = base.clone().invert().multiply(clavNew).normalize();
+      clav.quaternion.copy(clavNew);
+      ua.quaternion.copy(nextEff.clone().invert().multiply(total)).normalize();
+      if (this.limitsEnabled) ua.quaternion.copy(this._clampedLocal(fig, `upperarm_${s}`, ua.quaternion).q);
+      fig._clavRhythm[s] = nextEff;
+      return;
+    }
     const next = this._rhythmQuat(fig, s);
     const last = fig._clavRhythm[s];
     if (!last) {
@@ -1240,7 +1455,9 @@ export class JointController {
     let pole;
     if (spec.isArm) {
       const poleLow = figUp.clone().multiplyScalar(-0.80).addScaledVector(figFwd, -0.35).addScaledVector(figRight, spec.side * 0.50);
-      const poleHigh = figRight.clone().multiplyScalar(spec.side * 0.75).addScaledVector(figFwd, 0.40).addScaledVector(figUp, -0.15);
+      // Reaching up / medially: the elbow points cleanly forward so the upper arm tucks beside the head
+      const medial = THREE.MathUtils.clamp(-targetWorldPos.clone().sub(A).dot(figRight) * spec.side / 0.16, 0, 1);
+      const poleHigh = figRight.clone().multiplyScalar(spec.side * 0.42 * (1 - 0.82 * medial)).addScaledVector(figFwd, 0.90).addScaledVector(figUp, -0.06);
       const elev = THREE.MathUtils.smoothstep(dirAT.dot(figUp), 0.20, 0.75);
       pole = poleLow.lerp(poleHigh, elev).normalize();
     } else {

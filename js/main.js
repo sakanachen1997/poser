@@ -39,6 +39,59 @@ function applyStressTestPose(mannequinMgr, fig, joints) {
   fig.rootGroup.updateMatrixWorld(true);
 }
 
+function applyHandupRefPose(mannequinMgr, fig, joints) {
+  mannequinMgr.resetFigurePose(fig);
+  fig._clavRhythm = undefined;
+  fig.rootGroup.updateMatrixWorld(true);
+  const posAttr = fig.skinnedMesh.geometry.attributes.position;
+  let minY = Infinity, maxY = -Infinity;
+  for (let i = 0; i < posAttr.count; i += 4) {
+    const y = posAttr.getY(i);
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const restH = Number.isFinite(minY) && maxY > minY ? maxY - minY : (fig.gender === 'female' ? 1.66 : 1.78);
+  const hScale = (restH * (fig.scale || 1)) / 1.78;
+  const target = new THREE.Vector3(0.030 * hScale, 1.865 * hScale, 0.235 * hScale);
+  target.applyMatrix4(fig.rootGroup.matrixWorld);
+  for (let i = 0; i < 4; i++) joints.solveTwoBoneIK(fig, 'arm_l', target);
+  if (fig.bones.lowerarm_twist_l && fig.restQuats.lowerarm_twist_l) {
+    fig.bones.lowerarm_twist_l.quaternion
+      .copy(fig.restQuats.lowerarm_twist_l)
+      .multiply(composeSwingTwistY(0, -30, 0))
+      .normalize();
+  }
+  applyHandState(fig, 'l', [6, 8, 10, 12, 14], 15);
+  mannequinMgr.updateTwistBones(fig);
+  mannequinMgr.snapFeetToGround(fig);
+  fig.rootGroup.updateMatrixWorld(true);
+  return target;
+}
+
+function applyElbowRefPose(mannequinMgr, fig, joints) {
+  applyHandupRefPose(mannequinMgr, fig, joints);
+  const restE = (fig.restPoseMeta && fig.restPoseMeta.elbowDeg && fig.restPoseMeta.elbowDeg.r) || 24;
+  const flexDelta = Math.max(20, 108 - restE);
+  if (fig.bones.upperarm_r && fig.restQuats.upperarm_r) {
+    fig.bones.upperarm_r.quaternion
+      .copy(fig.restQuats.upperarm_r)
+      .multiply(composeSwingTwistY(8, 15, 22))
+      .normalize();
+    if (joints.limitsEnabled) joints.clampBoneSwingTwist(fig, 'upperarm_r');
+  }
+  if (fig.bones.lowerarm_r && fig.restQuats.lowerarm_r) {
+    fig.bones.lowerarm_r.quaternion
+      .copy(fig.restQuats.lowerarm_r)
+      .multiply(composeSwingTwistY(flexDelta, 0, 0))
+      .normalize();
+    if (joints.limitsEnabled) joints.clampBoneSwingTwist(fig, 'lowerarm_r');
+  }
+  applyHandState(fig, 'r', [24, 30, 34, 38, 42], 18);
+  mannequinMgr.updateTwistBones(fig);
+  mannequinMgr.snapFeetToGround(fig);
+  fig.rootGroup.updateMatrixWorld(true);
+}
+
 async function bootstrap() {
   const canvas = document.getElementById('webgl-canvas');
   const overlayEl = document.getElementById('joint-overlay');
@@ -258,6 +311,12 @@ async function bootstrap() {
   if (params.get('study')) mannequinMgr.setStudyMode(Number(params.get('study')));
   if (params.get('stress_pose') === '1') {
     applyStressTestPose(mannequinMgr, mannequinMgr.getActiveFigure(), joints);
+  }
+  if (params.get('handup_pose') === '1') {
+    applyHandupRefPose(mannequinMgr, mannequinMgr.getActiveFigure(), joints);
+  }
+  if (params.get('elbow_pose') === '1') {
+    applyElbowRefPose(mannequinMgr, mannequinMgr.getActiveFigure(), joints);
   }
   if (params.get('outline') === '1') mannequinMgr.setOutlineVisible(true);
   if (params.get('hud') === '0') {
@@ -597,8 +656,10 @@ async function runSelfTest(ctx) {
       throw new Error(`Expected studio_male with 59 bones, got ${figMale ? figMale.modelKey : 'null'}`);
     }
     const morphDict = figMale.skinnedMesh.morphTargetDictionary || {};
-    if (Object.keys(morphDict).length !== 18) {
-      throw new Error(`Expected 18 pose-space corrective/muscle targets, got ${Object.keys(morphDict).length}`);
+    // 18 baked correctives + 2 procedural deltoid + 2 procedural trapezius + 10 load-time Delta-Mush overhead
+    const extraTargets = ['deltoid_l', 'deltoid_r', 'trapezius_l', 'trapezius_r', 'abduct90_l', 'abduct90_r', 'overhead_l', 'overhead_r', 'overflex_l', 'overflex_r', 'overcross_l', 'overcross_r', 'overreach_l', 'overreach_r'];
+    if (Object.keys(morphDict).length !== 32 || extraTargets.some((t) => morphDict[t] === undefined)) {
+      throw new Error(`Expected 32 pose-space corrective/muscle targets (incl. ${extraTargets.join('/')}), got ${Object.keys(morphDict).length}`);
     }
 
     // Verify pose-space correctives activate on combat_guard pose
@@ -660,8 +721,8 @@ async function runSelfTest(ctx) {
     const visibleHandles = [...ctx.joints.handleMap.values()].filter(
       (item) => item.el.style.display === 'block'
     );
-    if (visibleHandles.length !== 17) {
-      throw new Error(`Expected 17 visible primary cyan handles, got ${visibleHandles.length}`);
+    if (visibleHandles.length !== 19) {
+      throw new Error(`Expected 19 visible primary cyan handles (17 + 2 clavicles), got ${visibleHandles.length}`);
     }
 
     // Exercise 2-bone wrist IK
@@ -793,7 +854,7 @@ async function runSelfTest(ctx) {
     }
     ctx.mannequinMgr.resetFigurePose(figClean);
 
-    // v7 Check 2: Hand focus mode exposes 15 finger handles and exits back to 17 body handles
+    // v7 Check 2: Hand focus mode exposes 15 finger handles and exits back to 19 body handles
     ctx.joints.enterHandFocus('l');
     const visibleFingerHandles = [...ctx.joints.fingerHandleMap.values()].filter(
       (item) => item.el.style.display === 'block'
@@ -806,7 +867,7 @@ async function runSelfTest(ctx) {
     const restoredPrimaryHandles = [...ctx.joints.handleMap.values()].filter(
       (item) => item.el.style.display === 'block'
     ).length;
-    if (visibleFingerHandles !== 15 || restoredPrimaryHandles !== 17) {
+    if (visibleFingerHandles !== 15 || restoredPrimaryHandles !== 19) {
       throw new Error(`Hand focus handle count mismatch: finger=${visibleFingerHandles}, primary=${restoredPrimaryHandles}`);
     }
 
@@ -840,6 +901,210 @@ async function runSelfTest(ctx) {
     const handLAfter = figClean.bones.hand_l.getWorldPosition(new THREE.Vector3());
     if (!(elbowL.y < handLAfter.y - 0.05)) {
       throw new Error(`Chicken-wing elbow flip detected: elbowY=${elbowL.y.toFixed(3)} handY=${handLAfter.y.toFixed(3)}`);
+    }
+
+    // v7.4 Check: hand overhead and toward the head -- the shoulder adducts (upper arm leans in beside
+    // the head, elbow forward) instead of being forced out into abduction, and the hand gets there
+    {
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean._clavRhythm = undefined;
+      figClean.rootGroup.updateMatrixWorld(true);
+      const sh = figClean.bones.upperarm_l.getWorldPosition(new THREE.Vector3());
+      const tgt = sh.clone().add(new THREE.Vector3(-0.17, 0.5, 0.08));
+      for (let i = 0; i < 3; i++) ctx.joints.solveTwoBoneIK(figClean, 'arm_l', tgt);
+      const sh2 = figClean.bones.upperarm_l.getWorldPosition(new THREE.Vector3());
+      const el = figClean.bones.lowerarm_l.getWorldPosition(new THREE.Vector3());
+      const miss = figClean.bones.hand_l.getWorldPosition(new THREE.Vector3()).distanceTo(tgt);
+      if (miss > 0.015 || el.x - sh2.x > -0.03) {
+        throw new Error(`Overhead adduction failed: hand miss=${(miss * 100).toFixed(1)} cm, elbow lateral offset=${((el.x - sh2.x) * 100).toFixed(1)} cm`);
+      }
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean._clavRhythm = undefined;
+    }
+
+    // v7.5/7.6 Check: load-time Delta-Mush overhead correctives (one per key arm direction) are bounded;
+    // driven by arm direction they are off at rest and fully on at their key pose. Reaching straight up,
+    // the wrist IK gets there (wide external humeral twist) and the shoulder girdle shrugs.
+    {
+      const dict = figClean.skinnedMesh.morphTargetDictionary;
+      const g = figClean.skinnedMesh.geometry;
+      const keyNames = ['abduct90', 'overhead', 'overflex', 'overcross', 'overreach'];
+      for (const kn of keyNames) {
+        for (const s of ['l', 'r']) {
+          const arr = g.morphAttributes.position[dict[`${kn}_${s}`]].array;
+          let mx = 0;
+          for (let j = 0; j < arr.length; j += 3) {
+            const l = Math.hypot(arr[j], arr[j + 1], arr[j + 2]);
+            if (!Number.isFinite(l)) throw new Error(`${kn}_${s} corrective contains NaN`);
+            if (l > mx) mx = l;
+          }
+          if (mx < 0.002 || mx > 0.08) throw new Error(`${kn}_${s} corrective magnitude out of range: ${(mx * 100).toFixed(2)} cm`);
+        }
+      }
+      const inf = figClean.skinnedMesh.morphTargetInfluences;
+      const sumOver = (s) => keyNames.reduce((acc, kn) => acc + inf[dict[`${kn}_${s}`]], 0);
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean._clavRhythm = undefined;
+      ctx.mannequinMgr.updateTwistBones(figClean);
+      if (sumOver('l') > 1e-3 || sumOver('r') > 1e-3) throw new Error('overhead correctives active at rest');
+      if (inf[dict.trapezius_l] > 1e-3 || inf[dict.trapezius_r] > 1e-3) throw new Error('trapezius bunching active at rest');
+      figClean.rootGroup.updateMatrixWorld(true);
+      for (const s of ['l', 'r']) {
+        const k = s === 'l' ? 1 : -1;
+        const sh = figClean.bones[`upperarm_${s}`].getWorldPosition(new THREE.Vector3());
+        const tgt = sh.clone().add(new THREE.Vector3(0.03 * k, 0.56, 0.03));
+        for (let i = 0; i < 5; i++) ctx.joints.solveTwoBoneIK(figClean, `arm_${s}`, tgt);
+        const miss = figClean.bones[`hand_${s}`].getWorldPosition(new THREE.Vector3()).distanceTo(tgt);
+        const rise = figClean.bones[`upperarm_${s}`].getWorldPosition(new THREE.Vector3()).y - sh.y;
+        if (miss > 0.02 || rise < 0.06) {
+          throw new Error(`Straight-up reach (${s}): hand miss=${(miss * 100).toFixed(1)} cm, shoulder rise=${(rise * 100).toFixed(1)} cm`);
+        }
+      }
+      ctx.mannequinMgr.updateTwistBones(figClean);
+      for (const s of ['l', 'r']) {
+        const w = inf[dict[`overhead_${s}`]];
+        if (w < 0.9 || sumOver(s) > 1.001) throw new Error(`overhead correctives not driven (${s}): overhead=${w.toFixed(2)} sum=${sumOver(s).toFixed(2)}`);
+        if (inf[dict[`trapezius_${s}`]] < 0.9) throw new Error(`trapezius bunching not driven overhead (${s}): ${inf[dict[`trapezius_${s}`]].toFixed(2)}`);
+      }
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean._clavRhythm = undefined;
+    }
+
+    // v7.8 Check: Magic Poser handup.obj Ground-Truth Calibration
+    {
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean._clavRhythm = undefined;
+      ctx.mannequinMgr.updateTwistBones(figClean);
+      figClean.rootGroup.updateMatrixWorld(true);
+      const shRest = figClean.bones.upperarm_l.getWorldPosition(new THREE.Vector3());
+      const restBaked = ctx.mannequinMgr._bakeFigureMeshCPU(figClean).outPos;
+      const neckVerts = [];
+      for (let i = 0; i < restBaked.length; i += 3) {
+        const rx = restBaked[i], ry = restBaked[i + 1], rz = restBaked[i + 2];
+        if (rx >= 0.065 && rx <= 0.090 && ry >= 1.44 && ry <= 1.56 && Math.abs(rz) < 0.06) {
+          neckVerts.push([i, ry]);
+        }
+      }
+      const refTarget = applyHandupRefPose(ctx.mannequinMgr, figClean, ctx.joints);
+      const wristPos = figClean.bones.hand_l.getWorldPosition(new THREE.Vector3());
+      const shAfter = figClean.bones.upperarm_l.getWorldPosition(new THREE.Vector3());
+      const elAfter = figClean.bones.lowerarm_l.getWorldPosition(new THREE.Vector3());
+      const wristErr = wristPos.distanceTo(refTarget);
+      const shDx = shAfter.x - shRest.x;
+      const shDy = shAfter.y - shRest.y;
+      const shDz = shAfter.z - shRest.z;
+      if (wristErr > 0.015 || shDy <= 0.055 || shDx >= -0.012 || shDz <= 0.035) {
+        throw new Error(
+          `handup.obj shoulder/wrist calibration failed: wristErr=${(wristErr * 100).toFixed(2)}cm shDelta=(${(shDx * 100).toFixed(2)}, ${(shDy * 100).toFixed(2)}, ${(shDz * 100).toFixed(2)})cm`
+        );
+      }
+      if (elAfter.x > shAfter.x + 0.005 || elAfter.z <= shAfter.z + 0.12) {
+        throw new Error(
+          `handup.obj elbow alignment failed: el=(${elAfter.x.toFixed(3)},${elAfter.z.toFixed(3)}) vs sh=(${shAfter.x.toFixed(3)},${shAfter.z.toFixed(3)})`
+        );
+      }
+      const handupStretch = ctx.mannequinMgr.measureMaxEdgeStretch(figClean);
+      if (handupStretch.hasNaN || handupStretch.maxStretchMeters >= 0.055) {
+        throw new Error(`handup.obj stretch too high: ${(handupStretch.maxStretchMeters * 100).toFixed(2)} cm`);
+      }
+      const posedBaked = ctx.mannequinMgr._bakeFigureMeshCPU(figClean).outPos;
+      let maxNeckDy = -Infinity;
+      for (const [idx3, ry] of neckVerts) {
+        const dy = posedBaked[idx3 + 1] - ry;
+        if (dy > maxNeckDy) maxNeckDy = dy;
+      }
+      if (neckVerts.length === 0 || maxNeckDy >= 0.022) {
+        throw new Error(`handup.obj neck-side horn check failed: n=${neckVerts.length} maxNeckDy=${(maxNeckDy * 100).toFixed(2)} cm`);
+      }
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean._clavRhythm = undefined;
+    }
+
+    // v7.9 Check: Magic Poser Untitled (1).obj Elbow, Cubital Fossa & Forearm Twist Calibration
+    {
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean._clavRhythm = undefined;
+      figClean.rootGroup.updateMatrixWorld(true);
+      const nj = figClean.bones.upperarm_l.getWorldPosition(new THREE.Vector3());
+      const ne = figClean.bones.lowerarm_l.getWorldPosition(new THREE.Vector3());
+      const w0 = figClean.bones.hand_l.getWorldPosition(new THREE.Vector3());
+      const L1 = nj.distanceTo(ne);
+      const L2 = ne.distanceTo(w0);
+      const lRatio = L1 / (L1 + L2);
+      if (!(lRatio >= 0.48 && lRatio <= 0.56)) {
+        throw new Error(`Elbow hinge segment ratio out of range: L1=${L1.toFixed(4)} L2=${L2.toFixed(4)} ratio=${lRatio.toFixed(3)}`);
+      }
+
+      const m = figClean.skinnedMesh;
+      const sk = m.skeleton;
+      const gEl = m.geometry;
+      const twIdx = sk.bones.indexOf(figClean.bones.lowerarm_twist_l);
+      const jiEl = gEl.attributes.skinIndex;
+      const wiEl = gEl.attributes.skinWeight;
+      const posEl = gEl.attributes.position;
+      const emL = m.userData.elbowRigMeta && m.userData.elbowRigMeta.l;
+      const uAxL = new THREE.Vector3().fromArray(emL.uAx).normalize();
+      const fYL = new THREE.Vector3().fromArray(emL.fY).normalize();
+      const bisL = uAxL.clone().add(fYL).normalize();
+      const zNL = new THREE.Vector3().fromArray(emL.zN).normalize();
+      const antL = zNL.clone().addScaledVector(bisL, -zNL.dot(bisL)).normalize();
+      const wpEl = new THREE.Vector3();
+      const relEl = new THREE.Vector3();
+      let twSum = 0, twCnt = 0;
+      for (let i = 0; i < posEl.count; i++) {
+        wpEl.fromBufferAttribute(posEl, i).applyMatrix4(m.bindMatrix);
+        relEl.copy(wpEl).sub(ne);
+        if (Math.abs(relEl.dot(bisL)) < 0.025 && relEl.length() < 0.09) {
+          for (let k = 0; k < 4; k++) if (jiEl.getComponent(i, k) === twIdx) twSum += wiEl.getComponent(i, k);
+          twCnt++;
+        }
+      }
+      const meanTwistAtElbow = twCnt ? twSum / twCnt : 1;
+      if (!twCnt || meanTwistAtElbow >= 0.03) {
+        throw new Error(`Forearm twist bleeding into cubital fossa: mean=${meanTwistAtElbow.toFixed(4)} (${twCnt}v)`);
+      }
+
+      const efAttr = gEl.morphAttributes.position[morphDict.elbow_flex_l];
+      let maxEf = 0, fosAntSum = 0, fosCnt = 0;
+      for (let i = 0; i < posEl.count; i++) {
+        const dx = efAttr.getX(i), dy = efAttr.getY(i), dz = efAttr.getZ(i);
+        const l = Math.hypot(dx, dy, dz);
+        if (!Number.isFinite(l)) throw new Error('elbow_flex_l corrective contains NaN');
+        if (l > maxEf) maxEf = l;
+        wpEl.fromBufferAttribute(posEl, i).applyMatrix4(m.bindMatrix).sub(ne);
+        if (Math.abs(wpEl.dot(bisL)) < 0.025 && wpEl.length() < 0.09 && wpEl.dot(antL) > 0.008) {
+          fosAntSum += dx * antL.x + dy * antL.y + dz * antL.z;
+          fosCnt++;
+        }
+      }
+      const meanFossaAnt = fosCnt ? fosAntSum / fosCnt : 1;
+      if (maxEf < 0.004 || maxEf > 0.025 || !fosCnt || meanFossaAnt >= 0.002) {
+        throw new Error(`elbow_flex_l validation failed: max=${(maxEf * 100).toFixed(2)}cm fossaAnt=${(meanFossaAnt * 100).toFixed(3)}cm`);
+      }
+
+      const restER = (figClean.restPoseMeta && figClean.restPoseMeta.elbowDeg && figClean.restPoseMeta.elbowDeg.r) || 24;
+      const restEL = (figClean.restPoseMeta && figClean.restPoseMeta.elbowDeg && figClean.restPoseMeta.elbowDeg.l) || 24;
+      figClean.bones.lowerarm_r.quaternion.copy(figClean.restQuats.lowerarm_r).multiply(composeSwingTwistY(108 - restER, 0, 0)).normalize();
+      figClean.bones.lowerarm_twist_r.quaternion.copy(figClean.restQuats.lowerarm_twist_r).multiply(composeSwingTwistY(0, -78, 0)).normalize();
+      figClean.bones.lowerarm_l.quaternion.copy(figClean.restQuats.lowerarm_l).multiply(composeSwingTwistY(132 - restEL, 0, 0)).normalize();
+      figClean.bones.lowerarm_twist_l.quaternion.copy(figClean.restQuats.lowerarm_twist_l).multiply(composeSwingTwistY(0, 78, 0)).normalize();
+      ctx.mannequinMgr.updateTwistBones(figClean);
+      figClean.rootGroup.updateMatrixWorld(true);
+      const handPro = figClean.bones.hand_r.getWorldPosition(new THREE.Vector3());
+      const elbowStretch = ctx.mannequinMgr.measureMaxEdgeStretch(figClean);
+      if (elbowStretch.hasNaN || elbowStretch.maxStretchMeters >= 0.045) {
+        throw new Error(`Elbow flex+twist stretch too high: ${(elbowStretch.maxStretchMeters * 100).toFixed(2)} cm`);
+      }
+      figClean.bones.lowerarm_twist_r.quaternion.copy(figClean.restQuats.lowerarm_twist_r).multiply(composeSwingTwistY(0, 78, 0)).normalize();
+      ctx.mannequinMgr.updateTwistBones(figClean);
+      figClean.rootGroup.updateMatrixWorld(true);
+      const handSup = figClean.bones.hand_r.getWorldPosition(new THREE.Vector3());
+      const twistShift = handPro.distanceTo(handSup);
+      if (twistShift >= 0.005) {
+        throw new Error(`Concentric forearm twist shifted wrist by ${(twistShift * 1000).toFixed(2)} mm`);
+      }
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean._clavRhythm = undefined;
     }
 
     // v7.1 Check 2: Extreme stress-test pose mesh integrity (no armpit/groin balloon or tear)
@@ -908,6 +1173,84 @@ async function runSelfTest(ctx) {
       !propCards[0].style.backgroundImage.includes('props_atlas.webp')
     ) {
       throw new Error(`Thumbnail UI grid validation failed: poses=${poseCards.length} hands=${handCards.length} props=${propCards.length} badSubs=${badSubs}`);
+    }
+
+    // v7.3 Check 1: Deltoid cap follows the arm (lateral shoulder skin no longer bound to the clavicle)
+    {
+      const m = figClean.skinnedMesh;
+      const sk = m.skeleton;
+      const ci = sk.bones.indexOf(figClean.bones.clavicle_r);
+      const ui = sk.bones.indexOf(figClean.bones.upperarm_r);
+      const J = new THREE.Vector3().setFromMatrixPosition(sk.boneInverses[ui].clone().invert());
+      const ji = m.geometry.attributes.skinIndex;
+      const wi = m.geometry.attributes.skinWeight;
+      const p = new THREE.Vector3();
+      let sum = 0;
+      let cnt = 0;
+      for (let i = 0; i < ji.count; i++) {
+        p.fromBufferAttribute(m.geometry.attributes.position, i).applyMatrix4(m.bindMatrix);
+        // lateral deltoid belly: 2-5 cm out from the (relocated) pivot, 1-8 cm below it
+        const dx = J.x - p.x;
+        const dy = p.y - J.y;
+        if (dx < 0.02 || dx > 0.05 || dy < -0.08 || dy > -0.01 || Math.abs(p.z - J.z) > 0.04) continue;
+        for (let k = 0; k < 4; k++) if (ji.getComponent(i, k) === ci) sum += wi.getComponent(i, k);
+        cnt++;
+      }
+      const capClav = cnt ? sum / cnt : 1;
+      if (!cnt || capClav > 0.25) {
+        throw new Error(`Deltoid cap still clavicle-bound: mean clavicle weight ${capClav.toFixed(2)} over ${cnt} verts`);
+      }
+    }
+
+    // v7.3 Check 2: Press-and-drag on the selected figure slides it on the floor (one undo step);
+    // dragging an unselected figure orbits the camera instead of moving it.
+    {
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      ctx.studioScene.tweenState = null;
+      ctx.studioScene.resetView();
+      ctx.studioScene.tweenState = null;
+      ctx.studioScene.update();
+      figClean.rootGroup.updateMatrixWorld(true);
+      const canvas = ctx.studioScene.canvas;
+      const rect = canvas.getBoundingClientRect();
+      const chest = new THREE.Vector3();
+      figClean.bones.spine_02.getWorldPosition(chest);
+      chest.z += 0.06;
+      const scr = chest.clone().project(ctx.studioScene.camera);
+      const cx = rect.left + ((scr.x + 1) / 2) * rect.width;
+      const cy = rect.top + ((1 - scr.y) / 2) * rect.height;
+      const fire = (type, x, y) =>
+        canvas.dispatchEvent(
+          new PointerEvent(type, { clientX: x, clientY: y, button: 0, buttons: type === 'pointerup' ? 0 : 1, pointerId: 1, pointerType: 'mouse', isPrimary: true, bubbles: true })
+        );
+      const dragBy = (dx) => {
+        fire('pointerdown', cx, cy);
+        for (let k = 1; k <= 4; k++) fire('pointermove', cx + (dx * k) / 4, cy);
+        fire('pointerup', cx + dx, cy);
+      };
+
+      ctx.joints.clearSelection();
+      const p0 = figClean.rootGroup.position.clone();
+      dragBy(60);
+      if (figClean.rootGroup.position.distanceTo(p0) > 1e-6) {
+        throw new Error('Unselected figure moved on drag (should orbit instead)');
+      }
+      ctx.studioScene.tweenState = null;
+      ctx.studioScene.resetView();
+      ctx.studioScene.tweenState = null;
+      ctx.studioScene.update();
+
+      ctx.joints.selectWholeFigure(figClean.id, 'translate');
+      const histLen = ctx.history.index;
+      dragBy(80);
+      const moved = figClean.rootGroup.position.clone().sub(p0);
+      if (moved.length() < 0.05 || Math.abs(moved.y) > 1e-6 || !ctx.studioScene.controls.enabled || ctx.history.index !== histLen + 1) {
+        throw new Error(
+          `Direct drag-move failed: moved=${moved.toArray().map((v) => v.toFixed(3))} orbit=${ctx.studioScene.controls.enabled} hist=${histLen}->${ctx.history.index}`
+        );
+      }
+      figClean.rootGroup.position.copy(p0);
+      figClean.rootGroup.updateMatrixWorld(true);
     }
 
     ctx.mannequinMgr.resetFigurePose(figClean);
