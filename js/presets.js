@@ -275,21 +275,24 @@ export const POSE_PRESETS = [
     sub: '盘膝席地 · 骨盆稳定',
     pelvisY: 0,
     bones: {
-      pelvis: [-8, 0, 0],
-      spine_01: [6, 0, 0],
-      spine_02: [4, 0, 0],
-      spine_03: [2, 0, 0],
+      // pelvis rolled back onto the sit bones; thighs (joint coordinates, hipJCSFromST) flexed ~88,
+      // abducted ~44, externally rotated ~80 with the knees a little above the hips, so the shins slope
+      // down across each other and the feet rest on their outer edges
+      // (tools/probes/cross_legged.js abd=45 elev=-10 knee=140 cross=0.35 tilt=-14 foot=-30,0,0).
+      // Arms stay at rest: the hands then fall onto the knees.
+      pelvis: [-14, 0, 0],
+      spine_01: [10, 0, 0],
+      spine_02: [6, 0, 0],
+      spine_03: [4, 0, 0],
       head: [6, 0, 0],
-      thigh_l: [-76, -38, -32],
-      calf_l: [122, 0, 0],
-      foot_l: [-12, 0, 0],
-      thigh_r: [-72, 38, 32],
-      calf_r: [122, 0, 0],
-      foot_r: [-12, 0, 0],
-      upperarm_l: [18, -10, 12],
-      lowerarm_l: [28, 0, 0],
-      upperarm_r: [18, 10, -12],
-      lowerarm_r: [28, 0, 0],
+      thigh_l: [-63, -123, -62],
+      calf_l: [137, 0, 0],
+      foot_l: [-30, 0, 0],
+      thigh_r: [-62, 120, 61],
+      calf_r: [134, 0, 0],
+      foot_r: [-30, 0, 0],
+      lowerarm_l: [10, 0, 0],
+      lowerarm_r: [10, 0, 0],
     },
   },
   {

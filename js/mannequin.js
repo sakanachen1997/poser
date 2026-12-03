@@ -8,8 +8,8 @@ export const MODEL_CATALOG = {
   // ~3 cm too low; it is moved to the atlanto-occipital joint at load time (see _refineHeadRig).
   // fixShoulderPivot: the shoulder joint sat ~11 cm under the top of the shoulder (in the armpit
   // region), so a raised arm swung up beneath a stationary shoulder cap; see _fixShoulderPivot.
-  studio_male: { key: 'studio_male', gender: 'male', label: 'Blender 精雕男性', file: 'studio_male.glb', pro: true, family: 'studio', detailMap: 'studio_male_detail.webp', garmentAnchor: 'crotch', fixHeadPivot: true, fixShoulderPivot: true },
-  studio_female: { key: 'studio_female', gender: 'female', label: 'Blender 精雕女性', file: 'studio_female.glb', pro: true, family: 'studio', detailMap: 'studio_female_detail.webp', garmentAnchor: 'crotch', fixHeadPivot: true, fixShoulderPivot: true },
+  studio_male: { key: 'studio_male', gender: 'male', label: 'Blender 精雕男性', file: 'studio_male.glb', pro: true, family: 'studio', detailMap: 'studio_male_detail.webp', garmentAnchor: 'crotch', fixHeadPivot: true, fixShoulderPivot: true, fixAnklePivot: true },
+  studio_female: { key: 'studio_female', gender: 'female', label: 'Blender 精雕女性', file: 'studio_female.glb', pro: true, family: 'studio', detailMap: 'studio_female_detail.webp', garmentAnchor: 'crotch', fixHeadPivot: true, fixShoulderPivot: true, fixAnklePivot: true },
   male_anat: { key: 'male_anat', gender: 'male', label: '写实男性 解剖版', file: 'male_anat.glb', pro: true, family: 'anat' },
   female_anat: { key: 'female_anat', gender: 'female', label: '写实女性 解剖版', file: 'female_anat.glb', pro: true, family: 'anat' },
   male_pro: { key: 'male_pro', gender: 'male', label: '写实男性 Pro', file: 'male_pro.glb', pro: true, family: 'pro' },
@@ -1144,6 +1144,257 @@ export class MannequinManager {
    * Append a relative morph target (mesh-space position deltas) with matching normal deltas, extending
    * the existing name dictionary (glTF target names would be lost by mesh.updateMorphTargets()).
    */
+  /**
+   * Ankle (talocrural) pivot + calf/foot weights (v8.2, studio models).
+   * The auto-rig put `foot_*` at the narrowest part of the lower leg (13-15 cm up), 5-6 cm above the
+   * malleoli, and centred the calf->foot blend there (8-18 cm). Pointing or flexing the foot therefore
+   * bent the shin above the ankle: the malleoli swung with the foot, the skin behind the ankle was crushed
+   * into the heel and the ankle read as a thick, kinked sock. The pivot moves down the tibial axis to
+   * 0.046 H (between the malleoli); `ball_*` keeps its world placement and the rest pose is unchanged.
+   * Weights are rebuilt around it: the heel is all foot, the posterior blend (Achilles crease) is short
+   * and sits just above the joint, the anterior blend is wider so the instep can stretch.
+   */
+  _fixAnklePivot(mesh, bones) {
+    const g = mesh.geometry;
+    const pos = g.attributes.position;
+    const ji = g.attributes.skinIndex;
+    const wi = g.attributes.skinWeight;
+    const skel = mesh.skeleton;
+    if (!pos || !ji || !wi) return false;
+    mesh.updateMatrixWorld(true);
+    let minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    const H = maxY - minY;
+    const smooth01 = (a, b, x) => {
+      const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    };
+    const V = new THREE.Vector3();
+    let changed = false;
+    const meta = {};
+    for (const s of ['l', 'r']) {
+      const calf = bones[`calf_${s}`];
+      const foot = bones[`foot_${s}`];
+      const ball = bones[`ball_${s}`];
+      if (!calf || !foot || foot.parent !== calf) continue;
+      calf.updateWorldMatrix(true, true);
+      const K = new THREE.Vector3().setFromMatrixPosition(calf.matrixWorld);
+      const F0 = new THREE.Vector3().setFromMatrixPosition(foot.matrixWorld);
+      const yJ = minY + 0.046 * H;
+      if (!(F0.y > yJ + 0.01) || !(K.y > F0.y)) continue;
+      // Point on the tibial axis at the joint height; medio-lateral centre between the malleoli
+      const P = K.clone().lerp(F0, (yJ - K.y) / (F0.y - K.y));
+      let x0 = Infinity, x1 = -Infinity;
+      for (let i = 0; i < pos.count; i++) {
+        V.fromBufferAttribute(pos, i).applyMatrix4(mesh.bindMatrix);
+        if (Math.abs(V.y - yJ) > 0.004 || Math.abs(V.z - P.z) > 0.06 || Math.abs(V.x - P.x) > 0.08) continue;
+        if (Math.sign(V.x) !== Math.sign(P.x)) continue;
+        x0 = Math.min(x0, V.x);
+        x1 = Math.max(x1, V.x);
+      }
+      if (Number.isFinite(x0) && x1 - x0 > 0.03) P.x = 0.5 * (x0 + x1);
+
+      const moving = [foot, ball].filter(Boolean);
+      const products = moving.map((b) => {
+        const i = skel.bones.indexOf(b);
+        return i < 0 ? null : [i, new THREE.Matrix4().multiplyMatrices(b.matrixWorld, skel.boneInverses[i])];
+      });
+      const childWorld = foot.children.map((c) => [c, c.matrixWorld.clone()]);
+      foot.position.copy(calf.worldToLocal(P.clone()));
+      foot.updateWorldMatrix(false, false);
+      const footInv = foot.matrixWorld.clone().invert();
+      for (const [c, w] of childWorld) {
+        new THREE.Matrix4().multiplyMatrices(footInv, w).decompose(c.position, c.quaternion, c.scale);
+      }
+      foot.updateWorldMatrix(false, true);
+      for (const entry of products) {
+        if (!entry) continue;
+        const [i, prod] = entry;
+        skel.boneInverses[i].copy(skel.bones[i].matrixWorld).invert().multiply(prod);
+      }
+
+      // --- calf / foot weights around the new pivot ---
+      const ci = skel.bones.indexOf(calf);
+      const fi = skel.bones.indexOf(foot);
+      const up = K.clone().sub(P).normalize();
+      const B = ball ? new THREE.Vector3().setFromMatrixPosition(ball.matrixWorld) : P.clone().add(new THREE.Vector3(0, 0, 0.1));
+      const fwd = B.clone().sub(P);
+      fwd.addScaledVector(up, -fwd.dot(up));
+      fwd.normalize();
+      let n = 0;
+      for (let i = 0; i < pos.count; i++) {
+        let wc = 0, wf = 0;
+        for (let k = 0; k < 4; k++) {
+          const b = ji.getComponent(i, k);
+          if (b === ci) wc += wi.getComponent(i, k);
+          else if (b === fi) wf += wi.getComponent(i, k);
+        }
+        const tot = wc + wf;
+        if (tot < 1e-4) continue;
+        V.fromBufferAttribute(pos, i).applyMatrix4(mesh.bindMatrix).sub(P);
+        const h = V.dot(up);
+        if (h < -0.06 || h > 0.16) continue;
+        // 0 = behind the joint (heel / Achilles), 1 = in front (instep)
+        const front = smooth01(-0.025, 0.03, V.dot(fwd));
+        const c0 = 0.02 * (1 - front) + 0.006 * front;
+        const half = 0.042 * (1 - front) + 0.045 * front;
+        // Applied uniformly (it reaches 1 below the joint): a max(old, new) rule left 100 %-foot vertices
+        // next to blended ones and tore the instep.
+        const f = 1 - smooth01(c0 - half, c0 + half, h);
+        const nwF = tot * f;
+        const nwC = tot - nwF;
+        let wroteF = false;
+        let wroteC = false;
+        for (let k = 0; k < 4; k++) {
+          const b = ji.getComponent(i, k);
+          if (b === fi) { wi.setComponent(i, k, wroteF ? 0 : nwF); wroteF = true; }
+          else if (b === ci) { wi.setComponent(i, k, wroteC ? 0 : nwC); wroteC = true; }
+        }
+        // A bone that had no slot yet takes the weakest non-calf/foot slot only if that slot is empty
+        for (const [need, bi, w] of [[!wroteF, fi, nwF], [!wroteC, ci, nwC]]) {
+          if (!need || w < 1e-4) continue;
+          let slot = -1;
+          for (let k = 0; k < 4; k++) if (wi.getComponent(i, k) <= 0) { slot = k; break; }
+          if (slot < 0) {
+            // no free slot: give it to the other of the pair
+            for (let k = 0; k < 4; k++) {
+              const b = ji.getComponent(i, k);
+              if (b === (bi === fi ? ci : fi)) wi.setComponent(i, k, wi.getComponent(i, k) + w);
+            }
+          } else {
+            ji.setComponent(i, slot, bi);
+            wi.setComponent(i, slot, w);
+          }
+        }
+        n++;
+      }
+      meta[s] = { pivot: P.toArray(), oldPivot: F0.toArray(), reweighted: n };
+      changed = true;
+    }
+    if (changed) {
+      ji.needsUpdate = true;
+      wi.needsUpdate = true;
+      mesh.userData.ankleRig = meta;
+    }
+    return changed;
+  }
+
+  /**
+   * Half-rotation shoulder helper joints (v8.1). The girdle (clavicle) rises at most ~38 deg while the arm
+   * swings ~150 deg overhead; skin bound across the two (top of the shoulder, armpit floor, posterior
+   * axillary fold) had to bridge a 110+ deg difference in a few cm, so it crushed into a groove + ball on
+   * the back of the shoulder and ballooned into a dome under the arm. A helper bone at the glenohumeral
+   * joint follows half of the arm's rotation; part of every girdle/arm mixed weight moves onto it, so no
+   * blend spans more than about half the angle. Mean rotation per vertex is unchanged (helper = 1/2).
+   */
+  _addShoulderHelpers(mesh, bones, restQuats) {
+    const g = mesh.geometry;
+    const ji = g.attributes.skinIndex;
+    const wi = g.attributes.skinWeight;
+    const pos = g.attributes.position;
+    const skel = mesh.skeleton;
+    if (!ji || !wi || mesh.userData.shoulderHelpers) return;
+    const helpers = {};
+    const bonesArr = skel.bones.slice();
+    const inverses = skel.boneInverses.map((m) => m.clone());
+    for (const s of ['l', 'r']) {
+      const ua = bones[`upperarm_${s}`];
+      const clav = bones[`clavicle_${s}`];
+      if (!ua || !clav || ua.parent !== clav) continue;
+      const h = new THREE.Bone();
+      h.name = `shoulder_helper_${s}`;
+      h.position.copy(ua.position);
+      h.quaternion.copy(restQuats[`upperarm_${s}`]);
+      clav.add(h);
+      bonesArr.push(h);
+      inverses.push(skel.boneInverses[skel.bones.indexOf(ua)].clone());
+      helpers[s] = h;
+    }
+    if (!Object.keys(helpers).length) return;
+    const newSkel = new THREE.Skeleton(bonesArr, inverses);
+    mesh.bind(newSkel, mesh.bindMatrix);
+    skel.dispose();
+
+    const idxOf = (n) => (bones[n] ? bonesArr.indexOf(bones[n]) : -1);
+    const bindPos = (b) => new THREE.Vector3().setFromMatrixPosition(inverses[bonesArr.indexOf(b)].clone().invert());
+    const P = new THREE.Vector3();
+    const smooth01 = (a, b, x) => {
+      const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    };
+    for (const [s, h] of Object.entries(helpers)) {
+      const hIdx = bonesArr.indexOf(h);
+      const arm = new Set([idxOf(`upperarm_${s}`), idxOf(`upperarm_roll_${s}`)].filter((i) => i >= 0));
+      const girdle = new Set([idxOf(`clavicle_${s}`), idxOf('spine_03'), idxOf('spine_02'), idxOf('neck_01')].filter((i) => i >= 0));
+      const spineGrp = new Set([idxOf('spine_03'), idxOf('spine_02'), idxOf('neck_01')].filter((i) => i >= 0));
+      const J = bindPos(bones[`upperarm_${s}`]);
+      const L1 = J.distanceTo(bindPos(bones[`lowerarm_${s}`]));
+      for (let i = 0; i < pos.count; i++) {
+        P.fromBufferAttribute(pos, i).applyMatrix4(mesh.bindMatrix);
+        const reach = 1 - smooth01(0.75, 1.05, P.distanceTo(J) / L1);
+        if (reach <= 0) continue;
+        let a = 0;
+        let c = 0;
+        const inf = [];
+        for (let k = 0; k < 4; k++) {
+          const b = ji.getComponent(i, k);
+          const w = wi.getComponent(i, k);
+          inf.push([b, w]);
+          if (w <= 0) continue;
+          if (arm.has(b)) a += w;
+          else if (girdle.has(b)) c += w;
+        }
+        // Smooth in a and c (no kink at a = c), so the helper weight has no steep gradient across the skin
+        const m = reach * a * c;
+        if (m < 0.01) continue;
+        const fa = (a - m) / a;
+        const fc = (c - m) / c;
+        const map = new Map();
+        for (const [b, w] of inf) {
+          if (w <= 0) continue;
+          const nw = arm.has(b) ? w * fa : girdle.has(b) ? w * fc : w;
+          map.set(b, (map.get(b) || 0) + nw);
+        }
+        map.set(hIdx, (map.get(hIdx) || 0) + 2 * m);
+        // More than 4 influences: fold the weakest into the strongest bone of its own group (girdle /
+        // arm) instead of dropping it, otherwise neighbours that drop different bones tear apart.
+        while (map.size > 4) {
+          // Merge where it costs least: spine_02/03 + neck barely rotate relative to each other, then the
+          // two arm bones (upperarm / roll); only then fold the weakest influence into the helper.
+          let merged = false;
+          for (const grp of [spineGrp, arm]) {
+            const lst = [...map.entries()].filter(([bb]) => grp.has(bb)).sort((x, y) => x[1] - y[1]);
+            if (lst.length >= 2) {
+              const host = lst[lst.length - 1][0];
+              map.delete(lst[0][0]);
+              map.set(host, map.get(host) + lst[0][1]);
+              merged = true;
+              break;
+            }
+          }
+          if (merged) continue;
+          const [wb, ww] = [...map.entries()].filter(([bb]) => bb !== hIdx).sort((x, y) => x[1] - y[1])[0];
+          map.delete(wb);
+          map.set(hIdx, map.get(hIdx) + ww);
+        }
+        const list = [...map.entries()].sort((x, y) => y[1] - x[1]);
+        const sum = list.reduce((acc, e) => acc + e[1], 0) || 1;
+        for (let k = 0; k < 4; k++) {
+          const e = list[k];
+          ji.setComponent(i, k, e ? e[0] : 0);
+          wi.setComponent(i, k, e ? e[1] / sum : 0);
+        }
+      }
+    }
+    ji.needsUpdate = true;
+    wi.needsUpdate = true;
+    mesh.userData.shoulderHelpers = helpers;
+  }
+
   _pushMorphTarget(mesh, name, disp) {
     const g = mesh.geometry;
     const pos = g.attributes.position;
@@ -1713,11 +1964,17 @@ export class MannequinManager {
       const deg = (v) => THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(-v.y, -1, 1)));
       const elev = deg(dir);
       const e = Math.max(0, elev - Math.max(deg(dir0), 24));
-      const clavZ = k * Math.min(35, e * 0.27 + 0.05 * Math.max(0, elev - 95));
+      // Must stay identical to JointController._rhythmQuat (js/joints.js), so each key is baked with the
+      // girdle the runtime will actually produce for that arm direction.
+      const clavParent = B[`clavicle_${s}`].parent && B[`clavicle_${s}`].parent.name;
+      const thoraxRestW = fig.restWorldQuats && fig.restWorldQuats[clavParent];
+      const elevA = thoraxRestW ? deg(dir.clone().applyQuaternion(thoraxRestW)) : elev;
+      const clavZ = k * Math.min(36, e * 0.27 + 0.05 * Math.max(0, elev - 95) + 0.25 * Math.max(0, elevA - 105));
       const fwdReach = Math.max(0, dir.z - dir0.z) * 22 + Math.max(0, -dir.x * k) * 16 * smooth01(-0.02, 0.35, dir.z);
       const backReach = Math.max(0, dir0.z - dir.z - 0.1) * 10;
-      const ohFade = 1 - 0.50 * smooth01(120, 165, elev) * (1 - smooth01(0.15, 0.55, dir.z));
-      const clavX = Math.min(26, fwdReach * ohFade) - Math.min(10, backReach);
+      const ohFade = 1 - 0.95 * smooth01(95, 135, elevA);
+      const ohRetract = 12 * smooth01(105, 155, elevA);
+      const clavX = Math.min(26, fwdReach * ohFade) - Math.min(10, backReach) - ohRetract;
       return composeSwingTwistY(clavX, 0, clavZ);
     };
 
@@ -1725,7 +1982,8 @@ export class MannequinManager {
       for (const [name, b] of Object.entries(B)) b.quaternion.copy(fig.restQuats[name]);
       for (const s of sides) {
         const k = s === 'l' ? 1 : -1;
-        const uaQ = fig.restQuats[`upperarm_${s}`].clone().multiply(composeSwingTwistY(key.ua[0], key.ua[1] * k, key.ua[2] * k)).normalize();
+        const ka = (fig.gender === 'female' && key.uaF) || key.ua;
+        const uaQ = fig.restQuats[`upperarm_${s}`].clone().multiply(composeSwingTwistY(ka[0], ka[1] * k, ka[2] * k)).normalize();
         const cq = clavRhythmQ(s, uaQ);
         B[`clavicle_${s}`].quaternion.copy(fig.restQuats[`clavicle_${s}`]).multiply(cq).normalize();
         B[`upperarm_${s}`].quaternion.copy(cq.clone().invert()).multiply(uaQ).normalize();
@@ -1857,7 +2115,8 @@ export class MannequinManager {
     // Key poses covering lateral T-raise through cross-head reach (left-side swing-twist deg)
     const KEYS = [
       { name: 'abduct90', ua: [0, -25, 68] },
-      { name: 'overhead', ua: [64.7, -113.2, 117.9] },
+      // overhead = wrist IK straight up under the v8.0 girdle rhythm (retracts instead of protracting overhead)
+      { name: 'overhead', ua: [80.5, -90.1, 104.7], uaF: [33.4, -110.8, 148] },
       { name: 'overflex', ua: [118, -72, 68] },
       { name: 'overcross', ua: [128, -68, 26] },
       { name: 'overreach', ua: [134, -64, -14] },
@@ -2086,6 +2345,49 @@ export class MannequinManager {
     g.userData.atlasRemapped = true;
   }
 
+  /**
+   * Per-vertex sculpt-detail strength (vertex color B, 1 = full). The multires bake of the back carries
+   * the rest-pose scapula borders (inferior-angle hooks, teres/infraspinatus rings) and erector grooves.
+   * They are glued to the skin, so once the arm moves the scapula no longer sits under them, and under
+   * the cool groove tint they read as nipple-like bumps and blue stains on the back. The reference
+   * figures (Magic Poser exports) keep the back smooth: soften the detail over the posterior torso,
+   * strongest over the scapulae, and feather it out toward the sides, neck and waist.
+   */
+  _maskBackDetail(mesh, restWorldPos) {
+    const g = mesh.geometry;
+    const col = g.attributes.color;
+    const pos = g.attributes.position;
+    const nrm = g.attributes.normal;
+    if (!col || col.itemSize < 3 || !pos || !nrm || g.userData.backDetailMasked) return;
+    let minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    const H = Math.max(0.5, maxY - minY);
+    const sh = restWorldPos.upperarm_l || restWorldPos.upperarm_r;
+    const shX = sh ? Math.abs(sh.x) : 0.19 * (H / 1.78);
+    const shY = sh ? (sh.y - minY) / H : 0.81;
+    const ss = THREE.MathUtils.smoothstep;
+    for (let i = 0; i < pos.count; i++) {
+      const ry = (pos.getY(i) - minY) / H;
+      const ax = Math.abs(pos.getX(i));
+      const nz = nrm.getZ(i);
+      // Back-facing (incl. the posterolateral lat / teres wall), trunk only (not the arm or neck)
+      const back = ss(-nz, -0.05, 0.4);
+      const band = ss(ry, 0.53, 0.60) * (1 - ss(ry, shY + 0.02, shY + 0.065));
+      const trunk = 1 - ss(ax, shX * 1.02, shX * 1.25);
+      // Scapular field: strongest between the spine of the scapula and its inferior angle
+      const scap = ss(ry, shY - 0.17, shY - 0.11) * (1 - ss(ry, shY - 0.01, shY + 0.04)) * ss(ax, 0.03, 0.07);
+      const region = back * band * trunk;
+      const keep = 1 - region * (0.55 + 0.3 * scap);
+      col.setZ(i, THREE.MathUtils.clamp(keep, 0, 1));
+    }
+    col.needsUpdate = true;
+    g.userData.backDetailMasked = true;
+  }
+
   async _fetchBuffer(modelKey) {
     const entry = MODEL_CATALOG[modelKey] || MODEL_CATALOG[DEFAULT_MODEL];
     if (this.bufferCache.has(entry.key)) {
@@ -2137,7 +2439,8 @@ export class MannequinManager {
     }
 
     const shoulderFixed = entry.fixShoulderPivot ? this._fixShoulderPivot(skinnedMesh, bones) : false;
-    if (shoulderFixed) {
+    const ankleFixed = entry.fixAnklePivot ? this._fixAnklePivot(skinnedMesh, bones) : false;
+    if (shoulderFixed || ankleFixed) {
       for (const n of Object.keys(bones)) {
         restQuats[n] = bones[n].quaternion.clone();
         restPos[n] = bones[n].position.clone();
@@ -2148,6 +2451,7 @@ export class MannequinManager {
     if (shoulderFixed) this._addTrapeziusTargets(skinnedMesh, bones);
     const headHandleFix = this._refineHeadRig(skinnedMesh, bones, !!entry.fixHeadPivot);
     if (bones.head) restPos.head = bones.head.position.clone();
+    if (shoulderFixed) this._addShoulderHelpers(skinnedMesh, bones, restQuats);
 
     // Rest height from the base positions only. (geometry.computeBoundingBox() also adds every morph
     // target's extents, which inflated the height of morph-carrying models and shifted the shorts.)
@@ -2237,6 +2541,7 @@ export class MannequinManager {
       try {
         const [atlas, tex] = await Promise.all([this._loadDetailAtlas(), this._loadDetailTexture(entry.detailMap)]);
         this._remapUVsToAtlas(skinnedMesh, atlas);
+        this._maskBackDetail(skinnedMesh, restWorldPos);
         detailTex = tex;
       } catch (err) {
         console.warn('Sculpt detail map unavailable, rendering without it:', err);
@@ -2279,11 +2584,11 @@ export class MannequinManager {
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
-          '#include <common>\nvarying vec3 vRestPos;\nvarying float vTorsoMask;\nvarying float vCavityAO;'
+          '#include <common>\nvarying vec3 vRestPos;\nvarying float vTorsoMask;\nvarying float vCavityAO;\nvarying float vDetailKeep;'
         )
         .replace(
           '#include <color_vertex>',
-          '#include <color_vertex>\nvRestPos = position;\nvTorsoMask = 1.0;\nvCavityAO = 1.0;\n#ifdef USE_COLOR\n  vTorsoMask = vColor.r;\n  vCavityAO = vColor.g;\n  vColor = vec3(1.0);\n#endif'
+          '#include <color_vertex>\nvRestPos = position;\nvTorsoMask = 1.0;\nvCavityAO = 1.0;\nvDetailKeep = 1.0;\n#ifdef USE_COLOR\n  vTorsoMask = vColor.r;\n  vCavityAO = vColor.g;\n  vDetailKeep = vColor.b;\n  vColor = vec3(1.0);\n#endif'
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
@@ -2292,6 +2597,7 @@ export class MannequinManager {
           varying vec3 vRestPos;
           varying float vTorsoMask;
           varying float vCavityAO;
+          varying float vDetailKeep;
           uniform float uShowGarment;
           uniform float uIsFemale;
           uniform float uHeight;
@@ -2312,7 +2618,8 @@ export class MannequinManager {
           `#ifdef USE_NORMALMAP_TANGENTSPACE
             vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
             mapN.z = sqrt( max( 1.0 - dot( mapN.xy, mapN.xy ), 0.0 ) );
-            mapN.xy *= normalScale;
+            mapN.xy *= normalScale * vDetailKeep;
+            mapN.z = sqrt( max( 1.0 - dot( mapN.xy, mapN.xy ), 0.0 ) );
             normal = normalize( tbn * mapN );
           #endif`
         )
@@ -2327,8 +2634,8 @@ export class MannequinManager {
             float _cav = texture2D( normalMap, vNormalMapUv ).b;
             float _groove = smoothstep( 0.12, 0.9, clamp( ( 0.5 - _cav ) * 2.0, 0.0, 1.0 ) );
             float _ridge = smoothstep( 0.3, 1.0, clamp( ( _cav - 0.5 ) * 2.0, 0.0, 1.0 ) );
-            diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.58, 0.65, 0.80 ), _groove * 0.6 * uCavityStrength );
-            diffuseColor.rgb *= 1.0 + _ridge * 0.05 * uCavityStrength;
+            diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.58, 0.65, 0.80 ), _groove * 0.6 * uCavityStrength * vDetailKeep * vDetailKeep );
+            diffuseColor.rgb *= 1.0 + _ridge * 0.05 * uCavityStrength * vDetailKeep;
           }
           #endif
           float _garmentMask = 0.0;
@@ -2842,6 +3149,13 @@ export class MannequinManager {
             .multiply(new THREE.Quaternion().setFromAxisAngle(yAxis, -0.68 * phi))
             .normalize();
         }
+      }
+
+      const helper = fig.skinnedMesh && fig.skinnedMesh.userData.shoulderHelpers && fig.skinnedMesh.userData.shoulderHelpers[s];
+      if (helper && ua && uaRest) {
+        // Half of the arm's rotation relative to the girdle (see _addShoulderHelpers)
+        const dq = uaRest.clone().invert().multiply(ua.quaternion).normalize();
+        helper.quaternion.copy(uaRest).multiply(new THREE.Quaternion().slerp(dq, 0.5)).normalize();
       }
 
       const tRoll = fig.bones[`thigh_roll_${s}`];

@@ -3,7 +3,7 @@ import { StudioScene } from './scene.js';
 import { StudioLighting } from './lighting.js';
 import { ViewCube } from './viewcube.js';
 import { MannequinManager, DEFAULT_MODEL, modelKeyFor, MODEL_CATALOG, patchShaderForDQS } from './mannequin.js';
-import { JointController, composeSwingTwistY } from './joints.js';
+import { JointController, composeSwingTwistY, decomposeSwingTwistY, hipJCSFromST } from './joints.js';
 import { PropManager, PROP_CATALOG } from './props.js';
 import { HistoryManager } from './history.js';
 import { StudioUI } from './ui.js';
@@ -90,6 +90,87 @@ function applyElbowRefPose(mannequinMgr, fig, joints) {
   mannequinMgr.updateTwistBones(fig);
   mannequinMgr.snapFeetToGround(fig);
   fig.rootGroup.updateMatrixWorld(true);
+}
+
+async function loadReferenceObj(studioScene, fig, url, { offsetX = 0.9, rotY = 0 } = {}) {
+  const text = await (await fetch(url)).text();
+  const pos = [];
+  const idx = [];
+  for (const line of text.split('\n')) {
+    if (line.startsWith('v ')) {
+      const p = line.trim().split(/\s+/);
+      pos.push(Number(p[1]), Number(p[2]), Number(p[3]));
+    } else if (line.startsWith('f ')) {
+      const p = line.trim().split(/\s+/).slice(1).map((s) => parseInt(s, 10) - 1);
+      for (let k = 1; k + 1 < p.length; k++) idx.push(p[0], p[k], p[k + 1]);
+    }
+  }
+  const n = pos.length / 3;
+  let minY = Infinity;
+  for (let i = 0; i < n; i++) minY = Math.min(minY, pos[i * 3 + 1]);
+  // Feet centre (lowest 3 % of the bounding height) and head top (ignoring a raised hand, which sits
+  // in front of the face in the reference exports) define placement and scale.
+  let maxY = -Infinity;
+  for (let i = 0; i < n; i++) maxY = Math.max(maxY, pos[i * 3 + 1]);
+  let fx = 0, fz = 0, fn = 0;
+  for (let i = 0; i < n; i++) {
+    if (pos[i * 3 + 1] < minY + 0.03 * (maxY - minY)) { fx += pos[i * 3]; fz += pos[i * 3 + 2]; fn++; }
+  }
+  fx /= fn; fz /= fn;
+  let headTop = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const x = pos[i * 3] - fx, z = pos[i * 3 + 2] - fz;
+    if (Math.abs(x) < 0.08 * (maxY - minY) && z < 0.045 * (maxY - minY)) headTop = Math.max(headTop, pos[i * 3 + 1]);
+  }
+  fig.rootGroup.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(fig.skinnedMesh, true);
+  const restPos = fig.skinnedMesh.geometry.attributes.position;
+  let rMin = Infinity, rMax = -Infinity;
+  for (let i = 0; i < restPos.count; i += 3) {
+    rMin = Math.min(rMin, restPos.getY(i));
+    rMax = Math.max(rMax, restPos.getY(i));
+  }
+  const figH = (rMax - rMin) * (fig.scale || 1);
+  const s = figH / (headTop - minY);
+  // Hip band (49-55 % of height): its centroid is the placement origin and its principal xz axis
+  // (the hip line) cancels any yaw of the exported figure, so torsos line up for comparison.
+  const H0 = headTop - minY;
+  let hx = 0, hz = 0, hn = 0;
+  for (let i = 0; i < n; i++) {
+    const ry = (pos[i * 3 + 1] - minY) / H0;
+    if (ry > 0.49 && ry < 0.55 && Math.abs(pos[i * 3] - fx) < 0.11 * H0) { hx += pos[i * 3]; hz += pos[i * 3 + 2]; hn++; }
+  }
+  if (hn > 20) { fx = hx / hn; fz = hz / hn; }
+  let cxx = 0, cxz = 0, czz = 0;
+  for (let i = 0; i < n; i++) {
+    const ry = (pos[i * 3 + 1] - minY) / H0;
+    const dx = pos[i * 3] - fx, dz = pos[i * 3 + 2] - fz;
+    if (ry > 0.49 && ry < 0.55 && Math.abs(dx) < 0.11 * H0) {
+      cxx += dx * dx; cxz += dx * dz; czz += dz * dz;
+    }
+  }
+  const yaw = hn > 20 ? 0.5 * Math.atan2(2 * cxz, cxx - czz) : 0;
+  const cy = Math.cos(-yaw), sy = Math.sin(-yaw);
+  for (let i = 0; i < n; i++) {
+    const dx = pos[i * 3] - fx, dz = pos[i * 3 + 2] - fz;
+    pos[i * 3] = (dx * cy - dz * sy) * s;
+    pos[i * 3 + 1] = (pos[i * 3 + 1] - minY) * s;
+    pos[i * 3 + 2] = (dx * sy + dz * cy) * s;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({ color: 0xd9d4cc, roughness: 0.62, metalness: 0 });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'reference-obj';
+  mesh.userData.alignYawDeg = THREE.MathUtils.radToDeg(yaw);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.rotation.y = THREE.MathUtils.degToRad(rotY);
+  mesh.position.set(fig.rootGroup.position.x + offsetX, box.min.y, fig.rootGroup.position.z);
+  studioScene.scene.add(mesh);
+  return mesh;
 }
 
 async function bootstrap() {
@@ -248,7 +329,7 @@ async function bootstrap() {
     applyHandState(fig2, 'both', [45, 50, 55, 60, 62], 12);
     mannequinMgr.setActiveFigure(mannequinMgr.figures[0].id);
   }
-  // ?view=front|side|back|left|three_quarter  &hud=0 (used for screenshots / automation)
+  // ?view=front|side|back|left|three_quarter|back_left|back_right|three_quarter_r  &hud=0 (used for screenshots / automation)
   const viewParam = params.get('view');
   const VIEW_DIRS = {
     front: [0, 0.05, 1],
@@ -256,6 +337,9 @@ async function bootstrap() {
     side: [1, 0.05, 0],
     left: [-1, 0.05, 0],
     three_quarter: [0.75, 0.12, 1],
+    back_left: [0.8, 0.12, -1],
+    back_right: [-0.8, 0.12, -1],
+    three_quarter_r: [-0.75, 0.12, 1],
   };
   if (params.get('ty')) studioScene.controls.target.y = Number(params.get('ty'));
   if (params.get('tx')) studioScene.controls.target.x = Number(params.get('tx'));
@@ -318,6 +402,27 @@ async function bootstrap() {
   if (params.get('elbow_pose') === '1') {
     applyElbowRefPose(mannequinMgr, mannequinMgr.getActiveFigure(), joints);
   }
+  // ?posefile=pose-male%20(2).json -> apply an exported pose JSON (same as the UI's pose import)
+  if (params.get('posefile')) {
+    try {
+      const pd = await (await fetch(params.get('posefile'))).json();
+      mannequinMgr.applyFigurePose(mannequinMgr.getActiveFigure(), pd);
+    } catch (err) {
+      runtimeErrors.push(`posefile: ${err.message}`);
+    }
+  }
+  // ?refobj=Untitled%20(1).obj&refx=0.9&refry=0 -> load a Magic Poser OBJ export beside the figure
+  // (height-normalised to the active figure, feet on the ground) for side-by-side visual comparison.
+  if (params.get('refobj')) {
+    try {
+      await loadReferenceObj(studioScene, mannequinMgr.getActiveFigure(), params.get('refobj'), {
+        offsetX: params.has('refx') ? Number(params.get('refx')) : 0.9,
+        rotY: Number(params.get('refry') || 0),
+      });
+    } catch (err) {
+      runtimeErrors.push(`refobj: ${err.message}`);
+    }
+  }
   if (params.get('outline') === '1') mannequinMgr.setOutlineVisible(true);
   if (params.get('hud') === '0') {
     ui.hudLayer.classList.add('ui-hidden');
@@ -365,6 +470,19 @@ async function bootstrap() {
 
   // Debug/automation handle (used by tools/verify_app.py and manual console inspection)
   window.__poseStudio = { THREE, studioScene, mannequinMgr, propMgr, joints, history, ui, lighting };
+  // ?probe=area_heatmap|weights|worst_edges -> dev diagnostics from tools/probes/ (see TROUBLESHOOTING.md);
+  // the module's return value is written to <pre id="debug-out"> for headless --dump-dom runs.
+  if (params.get('probe') && /^[a-z0-9_]+$/.test(params.get('probe'))) {
+    const pre = document.createElement('pre');
+    pre.id = 'debug-out';
+    try {
+      const mod = await import(`../tools/probes/${params.get('probe')}.js`);
+      pre.textContent = JSON.stringify(await mod.default(window.__poseStudio, params), null, 1);
+    } catch (err) {
+      pre.textContent = `PROBE ERROR ${err.message}`;
+    }
+    document.body.appendChild(pre);
+  }
   ui.syncLightingControls();
   ui.syncGenderButtons();
   ui.syncPropsPanel();
@@ -993,7 +1111,10 @@ async function runSelfTest(ctx) {
       const shDx = shAfter.x - shRest.x;
       const shDy = shAfter.y - shRest.y;
       const shDz = shAfter.z - shRest.z;
-      if (wristErr > 0.015 || shDy <= 0.055 || shDx >= -0.012 || shDz <= 0.035) {
+      // v8.0: forward travel is now a band. Overhead the girdle retracts rather than protracts; the old
+      // "> 3.5 cm forward" floor encoded the over-protraction that put the raised shoulder 7-10 cm in
+      // front of Untitled (1).obj and made the back look wrong.
+      if (wristErr > 0.015 || shDy <= 0.055 || shDx >= -0.012 || shDz <= 0.01 || shDz >= 0.045) {
         throw new Error(
           `handup.obj shoulder/wrist calibration failed: wristErr=${(wristErr * 100).toFixed(2)}cm shDelta=(${(shDx * 100).toFixed(2)}, ${(shDy * 100).toFixed(2)}, ${(shDz * 100).toFixed(2)})cm`
         );
@@ -1105,6 +1226,202 @@ async function runSelfTest(ctx) {
       }
       ctx.mannequinMgr.resetFigurePose(figClean);
       figClean._clavRhythm = undefined;
+    }
+
+    // v8.0 Check 1: dragging the waist down past the spine's flexion limit keeps bending at the hips
+    // (pelvis tilts about the femoral heads, pinned feet stay put); dragging back unfolds to the start.
+    {
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean._clavRhythm = undefined;
+      figClean.rootGroup.updateMatrixWorld(true);
+      const fL = figClean.bones.foot_l.getWorldPosition(new THREE.Vector3());
+      const fR = figClean.bones.foot_r.getWorldPosition(new THREE.Vector3());
+      ctx.joints.beginHandleDrag(figClean, 'spine_01');
+      const H0 = ctx.joints.handleWorldPosition(figClean, 'spine_01');
+      const path = [];
+      for (let k = 1; k <= 40; k++) path.push(k);
+      for (let k = 39; k >= 0; k--) path.push(k);
+      let maxHinge = 0;
+      for (const k of path) {
+        ctx.joints.dragHandleTo(figClean, 'spine_01', H0.clone().add(new THREE.Vector3(0, -0.01 * k, 0.003 * k)));
+        maxHinge = Math.max(maxHinge, THREE.MathUtils.radToDeg(ctx.joints._hipHingeAngle(figClean)));
+        if (k === 40) {
+          const drift = Math.max(
+            figClean.bones.foot_l.getWorldPosition(new THREE.Vector3()).distanceTo(fL),
+            figClean.bones.foot_r.getWorldPosition(new THREE.Vector3()).distanceTo(fR)
+          );
+          if (drift > 0.001) throw new Error(`Hip hinge moved pinned feet by ${(drift * 1000).toFixed(2)} mm`);
+        }
+      }
+      ctx.joints._drag = null;
+      const backHinge = THREE.MathUtils.radToDeg(ctx.joints._hipHingeAngle(figClean));
+      const backErr = ctx.joints.handleWorldPosition(figClean, 'spine_01').distanceTo(H0);
+      if (maxHinge < 60 || Math.abs(backHinge) > 1 || backErr > 0.01) {
+        throw new Error(`Waist->hip hinge failed: maxHinge=${maxHinge.toFixed(1)}deg back=${backHinge.toFixed(2)}deg err=${(backErr * 100).toFixed(2)}cm`);
+      }
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean._clavRhythm = undefined;
+    }
+
+    // v8.2 Check: ankle pivot sits between the malleoli (not mid-shin) and a pointed / flexed foot does not
+    // tear the ankle skin (worst edge length ratio below the knee).
+    if (figClean.skinnedMesh.userData.ankleRig) {
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean._clavRhythm = undefined;
+      figClean.rootGroup.updateMatrixWorld(true);
+      const P = figClean.skinnedMesh.geometry.attributes.position;
+      let y0 = Infinity, y1 = -Infinity;
+      for (let i = 0; i < P.count; i++) { y0 = Math.min(y0, P.getY(i)); y1 = Math.max(y1, P.getY(i)); }
+      const hRatio = (figClean.bones.foot_l.getWorldPosition(new THREE.Vector3()).y - figClean.rootGroup.position.y - y0) / (y1 - y0);
+      if (hRatio < 0.035 || hRatio > 0.06) throw new Error(`Ankle pivot height ${(hRatio * 100).toFixed(1)}% H (want 3.5-6%)`);
+      const idx = figClean.skinnedMesh.geometry.index;
+      const lowRatio = () => {
+        const out = ctx.mannequinMgr._bakeFigureMeshCPU(figClean).outPos;
+        let worst = 1;
+        for (let t = 0; t < idx.count; t++) {
+          const a = idx.getX(t), b = idx.getX(t % 3 === 2 ? t - 2 : t + 1);
+          if (P.getY(a) - y0 > 0.15 * (y1 - y0)) continue;
+          const l0 = Math.hypot(P.getX(a) - P.getX(b), P.getY(a) - P.getY(b), P.getZ(a) - P.getZ(b));
+          if (l0 < 1e-4) continue;
+          const l1 = Math.hypot(out[a * 3] - out[b * 3], out[a * 3 + 1] - out[b * 3 + 1], out[a * 3 + 2] - out[b * 3 + 2]);
+          worst = Math.max(worst, l1 / l0);
+        }
+        return worst;
+      };
+      for (const a of [[45, 15, -10], [-38, 0, 0]]) {
+        for (const s of ['l', 'r']) {
+          figClean.bones[`foot_${s}`].quaternion.copy(figClean.restQuats[`foot_${s}`]).multiply(composeSwingTwistY(a[0], s === 'l' ? a[1] : -a[1], s === 'l' ? a[2] : -a[2]));
+        }
+        ctx.mannequinMgr.updateTwistBones(figClean);
+        figClean.rootGroup.updateMatrixWorld(true);
+        const r = lowRatio();
+        if (r > 2.6) throw new Error(`Ankle skin tear at foot (${a.join(',')}): edge ratio ${r.toFixed(2)}`);
+      }
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean._clavRhythm = undefined;
+    }
+
+    // v8.3 Check: hips are limited in joint coordinates, so a floor cross-legged sit is reachable with limits
+    // on (abduction and external rotation open up with flexion), while the extended hip keeps its old range
+    // and FK-swinging a flexed thigh outward keeps its anatomical rotation.
+    {
+      const jcsOf = (n) => hipJCSFromST(decomposeSwingTwistY(figClean.restQuats[n].clone().invert().multiply(figClean.bones[n].quaternion)));
+      applyPosePreset(ctx.mannequinMgr, figClean, 'cross_legged', ctx.joints);
+      figClean.rootGroup.updateMatrixWorld(true);
+      const jl = jcsOf('thigh_l');
+      const jr = jcsOf('thigh_r');
+      const P = figClean.skinnedMesh.geometry.attributes.position;
+      let y0 = Infinity, y1 = -Infinity;
+      for (let i = 0; i < P.count; i++) { y0 = Math.min(y0, P.getY(i)); y1 = Math.max(y1, P.getY(i)); }
+      const pelvisH = Math.min(...["thigh_l", "thigh_r"].map((n) => figClean.bones[n].getWorldPosition(new THREE.Vector3()).y)) / (y1 - y0);
+      if (!(jl.abd < -38 && jr.abd > 38 && jl.rot < -75 && jr.rot > 75 && pelvisH < 0.115)) {
+        throw new Error(`Cross-legged sit not reached: L ${JSON.stringify(jl)} R ${JSON.stringify(jr)} hip joints at ${(pelvisH * 100).toFixed(1)}% H`);
+      }
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      // extended hip: abduction still stops near 58, external rotation near 45
+      const t = figClean.bones.thigh_l;
+      t.quaternion.copy(figClean.restQuats.thigh_l).multiply(composeSwingTwistY(0, -80, -75));
+      ctx.joints.clampBoneSwingTwist(figClean, 'thigh_l');
+      const je = jcsOf('thigh_l');
+      if (Math.abs(je.abd + 58) > 1.5 || Math.abs(je.rot + 45) > 1.5) throw new Error(`Extended hip limits drifted: ${JSON.stringify(je)}`);
+      // FK: flex the thigh 80 deg, then swing it 40 deg outward about the vertical -> rotation unchanged
+      t.quaternion.copy(figClean.restQuats.thigh_l).multiply(composeSwingTwistY(-80, -10, 0));
+      figClean.rootGroup.updateMatrixWorld(true);
+      const r0 = jcsOf('thigh_l').rot;
+      const lateral = Math.sign(t.getWorldPosition(new THREE.Vector3()).x - figClean.bones.pelvis.getWorldPosition(new THREE.Vector3()).x);
+      // swing axis: the vertical made perpendicular to the femur, so the drag carries no explicit axial twist
+      const bAx = new THREE.Vector3(0, 1, 0).applyQuaternion(t.getWorldQuaternion(new THREE.Quaternion()));
+      const sAx = new THREE.Vector3(0, 1, 0).addScaledVector(bAx, -bAx.y).normalize();
+      ctx.joints._applyWorldDeltaToBone(figClean, 'thigh_l', new THREE.Quaternion().setFromAxisAngle(sAx, THREE.MathUtils.degToRad(40 * lateral)), { preserveTwist: true });
+      const j1 = jcsOf('thigh_l');
+      if (Math.abs(j1.abd) < 25 || Math.abs(j1.rot - r0) > 3) throw new Error(`Hip FK swing changed rotation: ${r0.toFixed(1)} -> ${JSON.stringify(j1)}`);
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean._clavRhythm = undefined;
+    }
+
+    // v8.4 Check: dragging a stretched leg's foot into the cross-legged spot opens the knee outward on its
+    // own (natural knee pole + limit-aware pole), reaches the foot target, and the knee never jumps.
+    for (const s of ['l', 'r']) {
+      const W = (n) => figClean.bones[n].getWorldPosition(new THREE.Vector3());
+      const sideSign = s === 'l' ? 1 : -1;
+      applyPosePreset(ctx.mannequinMgr, figClean, 'cross_legged', ctx.joints);
+      figClean.rootGroup.updateMatrixWorld(true);
+      const footGoal = W(`foot_${s}`);
+      const hipX = W(`thigh_${s}`).x;
+      const lateral = Math.sign(hipX - W('pelvis').x);
+      figClean.bones[`thigh_${s}`].quaternion.copy(figClean.restQuats[`thigh_${s}`]).multiply(composeSwingTwistY(-74, 0, -6 * sideSign));
+      figClean.bones[`calf_${s}`].quaternion.copy(figClean.restQuats[`calf_${s}`]).multiply(composeSwingTwistY(4, 0, 0));
+      figClean.bones[`foot_${s}`].quaternion.copy(figClean.restQuats[`foot_${s}`]);
+      ctx.mannequinMgr.updateTwistBones(figClean);
+      figClean.rootGroup.updateMatrixWorld(true);
+      ctx.joints.beginHandleDrag(figClean, `foot_${s}`);
+      const h0 = ctx.joints.handleWorldPosition(figClean, `foot_${s}`);
+      const hGoal = footGoal.clone().add(h0.clone().sub(W(`foot_${s}`)));
+      let prevKnee = W(`calf_${s}`);
+      let maxKneeStep = 0;
+      for (let i = 1; i <= 30; i++) {
+        ctx.joints.dragHandleTo(figClean, `foot_${s}`, h0.clone().lerp(hGoal, i / 30));
+        const k = W(`calf_${s}`);
+        // step 1 only takes the near-straight start leg back inside the solver's reach (same without the change)
+        if (i > 1) maxKneeStep = Math.max(maxKneeStep, k.distanceTo(prevKnee));
+        prevKnee = k;
+      }
+      ctx.joints._drag = null;
+      const footErr = W(`foot_${s}`).distanceTo(footGoal);
+      const kneeOut = (W(`calf_${s}`).x - W(`thigh_${s}`).x) * lateral;
+      if (!(footErr < 0.015 && kneeOut > 0.15 && maxKneeStep < 0.05)) {
+        throw new Error(`Foot drag into cross-legged (${s}): footErr=${footErr.toFixed(3)} kneeOut=${kneeOut.toFixed(3)} maxKneeStep=${maxKneeStep.toFixed(3)}`);
+      }
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean._clavRhythm = undefined;
+    }
+
+    // v8.5 Check: grabbing an ankle and nudging it keeps the knee where the user turned it (no snap back
+    // to the default forward knee): chair sit, left knee swung 40 deg outward about the hip->ankle line.
+    {
+      const W = (n) => figClean.bones[n].getWorldPosition(new THREE.Vector3());
+      applyPosePreset(ctx.mannequinMgr, figClean, 'seated', ctx.joints);
+      figClean.rootGroup.updateMatrixWorld(true);
+      const lateral = Math.sign(W('thigh_l').x - W('pelvis').x);
+      const thigh = figClean.bones.thigh_l;
+      const axis = W('foot_l').sub(W('thigh_l')).normalize();
+      const pw = thigh.parent.getWorldQuaternion(new THREE.Quaternion());
+      const tw = thigh.getWorldQuaternion(new THREE.Quaternion());
+      thigh.quaternion.copy(pw.clone().invert().multiply(new THREE.Quaternion().setFromAxisAngle(axis, THREE.MathUtils.degToRad(40 * lateral)).multiply(tw)));
+      figClean.rootGroup.updateMatrixWorld(true);
+      if ((W('calf_l').x - W('thigh_l').x) * lateral < 0.1) {
+        thigh.quaternion.copy(pw.clone().invert().multiply(new THREE.Quaternion().setFromAxisAngle(axis, THREE.MathUtils.degToRad(-40 * lateral)).multiply(tw)));
+        figClean.rootGroup.updateMatrixWorld(true);
+      }
+      const knee0 = W('calf_l');
+      ctx.joints.beginHandleDrag(figClean, 'foot_l');
+      const h0 = ctx.joints.handleWorldPosition(figClean, 'foot_l');
+      for (let i = 1; i <= 4; i++) ctx.joints.dragHandleTo(figClean, 'foot_l', h0.clone().add(new THREE.Vector3(0.0025 * i * lateral, 0, 0)));
+      ctx.joints._drag = null;
+      const kneeMoved = W('calf_l').distanceTo(knee0);
+      if (kneeMoved > 0.01) throw new Error(`Ankle grab snapped the knee: moved ${(kneeMoved * 100).toFixed(1)} cm for a 1 cm nudge`);
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean._clavRhythm = undefined;
+    }
+
+    // v8.0 Check 2: back sculpt detail is softened (vertex colour B) over the scapulae, untouched on the chest
+    {
+      const g = figClean.skinnedMesh.geometry;
+      const col = g.attributes.color;
+      const P = g.attributes.position;
+      const N = g.attributes.normal;
+      if (figClean.material.normalMap && col) {
+        let backMin = 1, frontMin = 1;
+        for (let i = 0; i < P.count; i++) {
+          const y = P.getY(i), ax = Math.abs(P.getX(i));
+          if (y < 1.25 || y > 1.4 || ax < 0.05 || ax > 0.14) continue;
+          if (N.getZ(i) < -0.7) backMin = Math.min(backMin, col.getZ(i));
+          if (N.getZ(i) > 0.7) frontMin = Math.min(frontMin, col.getZ(i));
+        }
+        if (backMin > 0.5 || frontMin < 0.99) {
+          throw new Error(`Back detail mask wrong: scapula keep=${backMin.toFixed(2)} chest keep=${frontMin.toFixed(2)}`);
+        }
+      }
     }
 
     // v7.1 Check 2: Extreme stress-test pose mesh integrity (no armpit/groin balloon or tear)

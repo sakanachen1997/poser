@@ -79,8 +79,10 @@ const LIMB_OF_END = { hand_l: 'arm_l', hand_r: 'arm_r', foot_l: 'leg_l', foot_r:
 const DRAG_RIGS = {
   head: { chain: [['head', 0.5], ['neck_01', 0.45], ['spine_03', 0.18], ['spine_02', 0.12], ['spine_01', 0.08]] },
   neck_01: { chain: [['neck_01', 0.3], ['spine_03', 0.42], ['spine_02', 0.3], ['spine_01', 0.2]], stabilize: ['head', 0.65] },
-  spine_03: { chain: [['spine_03', 0.32], ['spine_02', 0.45], ['spine_01', 0.35]], stabilize: ['head', 0.45] },
-  spine_01: { chain: [['spine_01', 0.75]], stabilize: ['head', 0.35] },
+  // hipHinge: once the spine is at its limit, the rest of the bend comes from the hips (pelvis tilts about
+  // the femoral-head axis, thighs keep their world orientation, so pinned feet do not move).
+  spine_03: { chain: [['spine_03', 0.32], ['spine_02', 0.45], ['spine_01', 0.35]], stabilize: ['head', 0.45], hipHinge: true },
+  spine_01: { chain: [['spine_01', 0.75]], stabilize: ['head', 0.35], hipHinge: true },
   upperarm_l: { chain: [['clavicle_l', 0.75], ['spine_03', 0.12]] },
   upperarm_r: { chain: [['clavicle_r', 0.75], ['spine_03', 0.12]] },
   clavicle_l: { chain: [['clavicle_l', 0.8], ['spine_03', 0.1]] },
@@ -128,13 +130,18 @@ export const SWING_TWIST_LIMITS = {
   hand_l: { x: [-60, 65], z: [-22, 28], y: [-12, 12], cone: 2.4, twistTarget: 'lowerarm_twist_l' },
   hand_r: { x: [-60, 65], z: [-28, 22], y: [-12, 12], cone: 2.4, twistTarget: 'lowerarm_twist_r' },
 
-  // Hip abduction/adduction: on thigh_l -Z abducts outward & +Z adducts across midline (opposite on thigh_r)
-  thigh_l: { x: [-116, 34], z: [-58, 30], y: [-42, 42], cone: 2.4 },
-  thigh_r: { x: [-116, 34], z: [-30, 58], y: [-42, 42], cone: 2.4 },
+  // Hips are limited in joint coordinates (hipJCSFromST): x = flexion(-)/extension(+); jcs.abd = abduction
+  // (thigh_l: - outward, + across the midline; mirrored on thigh_r) and jcs.rot = femoral rotation
+  // (thigh_l: - external, + internal; mirrored), each as [extended range] -> [range from ~75 deg flexion].
+  // The flexed ranges are what a floor sit needs: cross-legged = flex ~45-90, abd ~40-50, ER ~70-85.
+  // x/y/z below are kept only for tools that read a nominal range.
+  thigh_l: { x: [-122, 34], z: [-58, 30], y: [-45, 40], jcs: { abd: [-58, 30], abdFlex: [-80, 36], rot: [-45, 40], rotFlex: [-88, 42] } },
+  thigh_r: { x: [-122, 34], z: [-30, 58], y: [-40, 45], jcs: { abd: [-30, 58], abdFlex: [-36, 80], rot: [-40, 45], rotFlex: [-42, 88] } },
 
-  // Knees are strict 1-DOF hinges (+X bends shin backward toward -Z)
-  calf_l: { x: [0, 134], z: [-2, 2], y: [-10, 10], hinge: true },
-  calf_r: { x: [0, 134], z: [-2, 2], y: [-10, 10], hinge: true },
+  // Knees are strict 1-DOF hinges (+X bends shin backward toward -Z); 148 = passive flexion with the calf
+  // pressed on the thigh (cross-legged, sitting on the heels)
+  calf_l: { x: [0, 148], z: [-2, 2], y: [-10, 10], hinge: true },
+  calf_r: { x: [0, 148], z: [-2, 2], y: [-10, 10], hinge: true },
 
   foot_l: { x: [-40, 48], z: [-20, 20], y: [-18, 18], cone: 2.4 },
   foot_r: { x: [-40, 48], z: [-20, 20], y: [-18, 18], cone: 2.4 },
@@ -232,7 +239,60 @@ const _smooth01 = (a, b, x) => {
   return t * t * (3 - 2 * t);
 };
 
+/**
+ * Hip joint coordinates (Grood-Suntay style) from a swing-twist delta: flex = rotation about the
+ * pelvis-fixed medio-lateral axis (local X, same sign as tx), abd = rotation about the floating axis
+ * (same sign as tz), rot = axial rotation of the femur measured against that flex-then-abduct frame.
+ * Swing-twist "twist" is relative to the shortest arc from the hanging thigh, which drifts by up to
+ * ~70 deg once the thigh is both flexed and abducted (Codman's paradox), so a fixed twist range blocks a
+ * cross-legged sit or a butterfly stretch while letting impossible rotations through elsewhere.
+ */
+export function hipJCSFromST({ tx, ty, tz }) {
+  const S = composeSwingTwistY(tx, 0, tz);
+  const d = _Y.clone().applyQuaternion(S);
+  const flex = Math.atan2(d.z, d.y);
+  const abd = Math.asin(Math.max(-1, Math.min(1, -d.x)));
+  const R = _hipRef(flex, abd);
+  const T = S.clone().invert().multiply(R);
+  const delta = 2 * Math.atan2(T.y, T.w);
+  let rot = ty - THREE.MathUtils.radToDeg(delta);
+  rot = ((((rot + 180) % 360) + 360) % 360) - 180;
+  return { flex: THREE.MathUtils.radToDeg(flex), abd: THREE.MathUtils.radToDeg(abd), rot };
+}
+
+function _hipRef(flexRad, abdRad) {
+  return new THREE.Quaternion()
+    .setFromAxisAngle(new THREE.Vector3(1, 0, 0), flexRad)
+    .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), abdRad));
+}
+
+export function hipJCSToST({ flex, abd, rot }) {
+  const deg = THREE.MathUtils.degToRad;
+  const q = _hipRef(deg(flex), deg(abd)).multiply(new THREE.Quaternion().setFromAxisAngle(_Y, deg(rot)));
+  return decomposeSwingTwistY(q);
+}
+
+/**
+ * Hip limits in joint coordinates. Abduction and external rotation open up as the hip flexes (a flexed
+ * hip clears the acetabular rim and the Y-ligament slackens: butterfly / cross-legged / frog), adduction
+ * and internal rotation stay about the same. `lim.jcs` holds, per side, the extended and the flexed
+ * ranges; flex uses lim.x.
+ */
+function clampHipJCS(lim, st) {
+  const j = hipJCSFromST(st);
+  const J = lim.jcs;
+  const flex = Math.max(lim.x[0], Math.min(lim.x[1], j.flex));
+  // 0 at neutral/extension, 1 from ~75 deg of flexion (flexion is negative tx)
+  const w = _smooth01(10, 75, -flex);
+  const lerp = (a, b) => a + (b - a) * w;
+  const abd = Math.max(lerp(J.abd[0], J.abdFlex[0]), Math.min(lerp(J.abd[1], J.abdFlex[1]), j.abd));
+  const rot = Math.max(lerp(J.rot[0], J.rotFlex[0]), Math.min(lerp(J.rot[1], J.rotFlex[1]), j.rot));
+  if (flex === j.flex && abd === j.abd && rot === j.rot) return { ...st };
+  return hipJCSToST({ flex, abd, rot });
+}
+
 function clampSwingTwist(lim, st) {
+  if (lim.jcs) return clampHipJCS(lim, st);
   let { tx, ty, tz } = st;
   let yLo = lim.y[0];
   let yHi = lim.y[1];
@@ -385,6 +445,24 @@ export class JointController {
     }
     const inc = this._gizmoRawQ.clone().invert().multiply(rawQ).normalize();
     this._gizmoRawQ = rawQ.clone();
+    if ((boneName === 'spine_01' || boneName === 'spine_02' || boneName === 'spine_03') && bone.parent && this.limitsEnabled) {
+      // Trunk ring: hips unfold first when straightening, and take over past the spine's limit
+      bone.quaternion.copy(this._gizmoPrevQ);
+      fig.rootGroup.updateMatrixWorld(true);
+      const bw = bone.getWorldQuaternion(new THREE.Quaternion());
+      const worldInc = bw.clone().multiply(inc).multiply(bw.clone().invert()).normalize();
+      this._trunkDeltaWithHips(fig, worldInc, (d) => {
+        fig.rootGroup.updateMatrixWorld(true);
+        const bw2 = bone.getWorldQuaternion(new THREE.Quaternion());
+        const prev = bone.quaternion.clone();
+        bone.quaternion.multiply(bw2.clone().invert().multiply(d).multiply(bw2)).normalize();
+        this.clampBoneSwingTwist(fig, boneName, prev);
+        fig.rootGroup.updateMatrixWorld(true);
+      });
+      this.mannequinMgr.updateTwistBones(fig);
+      this._gizmoPrevQ = bone.quaternion.clone();
+      return;
+    }
     bone.quaternion.copy(this._gizmoPrevQ).multiply(inc).normalize();
     this.clampBoneSwingTwist(fig, boneName, this._gizmoPrevQ);
     if (boneName === 'head' && this.headNeckCoupling && fig.bones.neck_01) {
@@ -968,8 +1046,13 @@ export class JointController {
 
     if (IK_CHAINS[LIMB_OF_END[boneName]]) {
       const chainKey = LIMB_OF_END[boneName];
-      if (IK_CHAINS[chainKey].isArm) this._reachAssist(fig, chainKey, target);
-      this.solveTwoBoneIK(fig, chainKey, target);
+      if (IK_CHAINS[chainKey].isArm) {
+        this._reachAssist(fig, chainKey, target);
+        this.solveTwoBoneIK(fig, chainKey, target);
+      } else {
+        if (drag.kneeOffset === undefined) drag.kneeOffset = this._kneePoleOffset(fig, chainKey);
+        this.solveTwoBoneIK(fig, chainKey, target, { poleOffset: drag.kneeOffset });
+      }
     } else if (boneName === 'pelvis' && drag.startPose) {
       // Absolute from drag start (stable even when pinned legs pull the pelvis back)
       fig.bones.pelvis.position.copy(drag.startPose.pelvisPos);
@@ -998,6 +1081,7 @@ export class JointController {
     const stabWQ = new THREE.Quaternion();
     if (stab) fig.bones[stab[0]].getWorldQuaternion(stabWQ);
     const startQ = rig.chain.map(([bname]) => (fig.bones[bname] ? fig.bones[bname].quaternion.clone() : null));
+    if (rig.hipHinge && this.limitsEnabled) this._hipHingeTowards(fig, boneName, target, { unwindOnly: true });
 
     for (let iter = 0; iter < 14; iter++) {
       for (const [bname, weight] of rig.chain) {
@@ -1026,6 +1110,8 @@ export class JointController {
       }
     }
 
+    if (rig.hipHinge && this.limitsEnabled) this._hipHingeTowards(fig, boneName, target);
+
     // Per-event damping: when the target is unreachable the best pose can slide quickly around the
     // limit boundary; cap each bone's change per pointer event so it glides instead of snapping.
     const maxPerEvent = THREE.MathUtils.degToRad(rig.maxPerEventDeg || 7);
@@ -1050,6 +1136,177 @@ export class JointController {
       if (this.limitsEnabled) this.clampBoneSwingTwist(fig, stab[0], prev, { skipTwistBones: true });
     }
     fig.rootGroup.updateMatrixWorld(true);
+  }
+
+  /** Hip joint centres' midpoint (hinge pivot) and the unit hinge axis (right hip -> left hip). */
+  _hipAxis(fig) {
+    const tl = fig.bones.thigh_l, tr = fig.bones.thigh_r;
+    if (!tl || !tr || !fig.bones.pelvis) return null;
+    fig.rootGroup.updateMatrixWorld(true);
+    const L = tl.getWorldPosition(new THREE.Vector3());
+    const R = tr.getWorldPosition(new THREE.Vector3());
+    const axis = L.clone().sub(R);
+    if (axis.lengthSq() < 1e-8) return null;
+    return { pivot: L.add(R).multiplyScalar(0.5), axis: axis.normalize() };
+  }
+
+  /**
+   * Tilt the pelvis by `angle` (radians, right-handed about the hip axis) around the hip-joint centres while
+   * both thighs keep their world orientation: the trunk folds at the hips and the legs (and pinned feet) stay
+   * exactly where they are. The step is shortened if a thigh would leave its flexion/extension range.
+   * Returns the angle actually applied.
+   */
+  _hipHingeRotate(fig, angle) {
+    const pelvis = fig.bones.pelvis;
+    const hip = this._hipAxis(fig);
+    if (!hip || !pelvis.parent || Math.abs(angle) < 1e-6) return 0;
+    const thighs = ['thigh_l', 'thigh_r'].map((n) => fig.bones[n]);
+    const thighW = thighs.map((t) => t.getWorldQuaternion(new THREE.Quaternion()));
+    const pelvisW = pelvis.getWorldQuaternion(new THREE.Quaternion());
+    const pelvisP = pelvis.getWorldPosition(new THREE.Vector3());
+    const parentW = pelvis.parent.getWorldQuaternion(new THREE.Quaternion());
+    const startPos = pelvis.position.clone();
+    const startQ = pelvis.quaternion.clone();
+    const startThighQ = thighs.map((t) => t.quaternion.clone());
+    const tol = THREE.MathUtils.degToRad(0.5);
+    // A thigh already outside its range (e.g. limits were off) only has to not get worse
+    const startExcess = thighs.map((t) => quatAngle(this._clampedLocal(fig, t.name, t.quaternion).q, t.quaternion));
+
+    const apply = (a) => {
+      const R = new THREE.Quaternion().setFromAxisAngle(hip.axis, a);
+      const P = pelvisP.clone().sub(hip.pivot).applyQuaternion(R).add(hip.pivot);
+      pelvis.position.copy(pelvis.parent.worldToLocal(P));
+      pelvis.quaternion.copy(parentW.clone().invert().multiply(R.multiply(pelvisW))).normalize();
+      fig.rootGroup.updateMatrixWorld(true);
+      let ok = true;
+      thighs.forEach((t, k) => {
+        const tp = t.parent.getWorldQuaternion(new THREE.Quaternion()).invert();
+        t.quaternion.copy(tp.multiply(thighW[k])).normalize();
+        const c = this._clampedLocal(fig, t.name, t.quaternion);
+        if (quatAngle(c.q, t.quaternion) > Math.max(tol, startExcess[k] + 1e-4)) ok = false;
+      });
+      fig.rootGroup.updateMatrixWorld(true);
+      return ok;
+    };
+    const restore = () => {
+      pelvis.position.copy(startPos);
+      pelvis.quaternion.copy(startQ);
+      thighs.forEach((t, k) => t.quaternion.copy(startThighQ[k]));
+      fig.rootGroup.updateMatrixWorld(true);
+    };
+
+    if (apply(angle)) return angle;
+    // A thigh reaches its range part-way: bisect for the largest legal step
+    let lo = 0;
+    let hi = 1;
+    for (let i = 0; i < 10; i++) {
+      const mid = 0.5 * (lo + hi);
+      restore();
+      if (apply(angle * mid)) lo = mid;
+      else hi = mid;
+    }
+    restore();
+    if (lo > 1e-3) apply(angle * lo);
+    return lo > 1e-3 ? angle * lo : 0;
+  }
+
+  /** Current pelvis tilt about the hip axis relative to its rest orientation (radians, same sign as hinging). */
+  _hipHingeAngle(fig, hip = this._hipAxis(fig)) {
+    const restW = fig.restWorldQuats && fig.restWorldQuats.pelvis;
+    if (!hip || !restW) return 0;
+    const rootW = fig.rootGroup.getWorldQuaternion(new THREE.Quaternion());
+    const d = fig.bones.pelvis.getWorldQuaternion(new THREE.Quaternion()).multiply(rootW.multiply(restW).invert()).normalize();
+    if (d.w < 0) d.set(-d.x, -d.y, -d.z, -d.w);
+    return 2 * Math.atan2(d.x * hip.axis.x + d.y * hip.axis.y + d.z * hip.axis.z, d.w);
+  }
+
+  /** How far the lumbar/thoracic spine is bent about the hip axis (chest relative to pelvis vs rest). */
+  _spineBendAngle(fig, hip = this._hipAxis(fig)) {
+    const top = fig.bones.spine_03 || fig.bones.spine_02;
+    const rw = fig.restWorldQuats;
+    if (!hip || !top || !rw || !rw[top.name] || !rw.pelvis) return 0;
+    const rel = fig.bones.pelvis.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(top.getWorldQuaternion(new THREE.Quaternion()));
+    const relRest = rw.pelvis.clone().invert().multiply(rw[top.name]);
+    // Bend expressed in world: pelvisW * (rel * relRest^-1) * pelvisW^-1
+    const pw = fig.bones.pelvis.getWorldQuaternion(new THREE.Quaternion());
+    const d = pw.clone().multiply(rel.multiply(relRest.invert())).multiply(pw.invert()).normalize();
+    if (d.w < 0) d.set(-d.x, -d.y, -d.z, -d.w);
+    return 2 * Math.atan2(d.x * hip.axis.x + d.y * hip.axis.y + d.z * hip.axis.z, d.w);
+  }
+
+  /**
+   * Positional drag: after the spine has done what it can, hinge at the hips to bring the handle on.
+   * unwindOnly: only fold the hips back toward their rest tilt (used first when straightening up, so
+   * coming out of a deep bend unfolds the hips instead of arching the spine over still-folded hips).
+   */
+  _hipHingeTowards(fig, boneName, target, { unwindOnly = false } = {}) {
+    const eff = new THREE.Vector3();
+    const maxStep = THREE.MathUtils.degToRad(8);
+    for (let iter = 0; iter < 6; iter++) {
+      const hip = this._hipAxis(fig);
+      if (!hip) return;
+      this.effectorWorldPosition(fig, boneName, eff);
+      const err = target.clone().sub(eff);
+      if (err.lengthSq() < 1e-7) return;
+      const r = eff.clone().sub(hip.pivot);
+      r.addScaledVector(hip.axis, -r.dot(hip.axis));
+      const rl = r.length();
+      if (rl < 0.03) return;
+      // Tangent of the handle's circle about the hinge; only that part of the error is reachable here
+      const tangent = hip.axis.clone().cross(r).normalize();
+      let ang = THREE.MathUtils.clamp(err.dot(tangent) / rl, -maxStep, maxStep);
+      if (unwindOnly) {
+        const cur = this._hipHingeAngle(fig, hip);
+        if (ang * cur >= 0) return;
+        ang = Math.sign(ang) * Math.min(Math.abs(ang), Math.abs(cur));
+      } else {
+        // The hips only carry on the spine's own bend (forward fold past flexion, backbend past extension);
+        // they never tip the other way to compensate an over-bent spine.
+        const bend = this._spineBendAngle(fig, hip);
+        if (Math.abs(bend) < THREE.MathUtils.degToRad(8) || ang * bend <= 0) return;
+      }
+      if (Math.abs(ang) < 1e-4) return;
+      if (Math.abs(this._hipHingeRotate(fig, ang)) < 1e-5) return;
+    }
+  }
+
+  /** Signed rotation angle of a world delta about the hip axis (its swing-twist "twist" part). */
+  _pitchAbout(q, axis) {
+    const w = q.w < 0 ? -1 : 1;
+    return 2 * Math.atan2(w * (q.x * axis.x + q.y * axis.y + q.z * axis.z), w * q.w);
+  }
+
+  /**
+   * FK drag / rotation ring on the trunk. applySpine(worldDelta) rotates the spine (with its limits);
+   * the hips take part of the pitch about the hip axis:
+   *  - straightening out of a hinge, the hips unfold first and the spine gets the remainder;
+   *  - bending on past the spine's limit, the pitch the spine could not take continues at the hips.
+   * Only the pitch component is ever handed over, so side bends / twists clamped at their limits never
+   * leak into the hips.
+   */
+  _trunkDeltaWithHips(fig, worldDelta, applySpine) {
+    const hip = this.limitsEnabled ? this._hipAxis(fig) : null;
+    if (!hip) {
+      applySpine(worldDelta);
+      return;
+    }
+    let delta = worldDelta.clone().normalize();
+    const cur = this._hipHingeAngle(fig, hip);
+    const pitch = this._pitchAbout(delta, hip.axis);
+    if (Math.abs(cur) > 1e-4 && pitch * cur < 0) {
+      const h = this._hipHingeRotate(fig, Math.sign(pitch) * Math.min(Math.abs(pitch), Math.abs(cur)));
+      delta = new THREE.Quaternion().setFromAxisAngle(hip.axis, -h).multiply(delta).normalize();
+    }
+    const top = fig.bones.spine_03 || fig.bones.spine_02;
+    const before = top.getWorldQuaternion(new THREE.Quaternion());
+    applySpine(delta);
+    const achieved = top.getWorldQuaternion(new THREE.Quaternion()).multiply(before.invert()).normalize();
+    const want = this._pitchAbout(delta, hip.axis);
+    const over = want - this._pitchAbout(achieved, hip.axis);
+    if (Math.abs(over) < THREE.MathUtils.degToRad(0.05) || over * want <= 0) return;
+    const bend = this._spineBendAngle(fig, hip);
+    if (Math.abs(bend) < THREE.MathUtils.degToRad(8) || over * bend <= 0) return;
+    this._hipHingeRotate(fig, Math.sign(over) * Math.min(Math.abs(over), Math.abs(want)));
   }
 
   /** When the wrist target is beyond arm reach, let clavicle + spine lean toward it. */
@@ -1206,9 +1463,14 @@ export class JointController {
     }
 
     if (boneName === 'spine_01' && fig.bones.spine_02) {
-      const half = new THREE.Quaternion().slerpQuaternions(new THREE.Quaternion(), worldDelta, 0.52);
-      this._applyWorldDeltaToBone(fig, 'spine_01', half, { preserveTwist: true });
-      this._applyWorldDeltaToBone(fig, 'spine_02', half, { preserveTwist: true });
+      // Past the spine's flexion/extension limit the bend continues at the hips (and unfolds there first)
+      this._trunkDeltaWithHips(fig, worldDelta, (d) => {
+        const half = new THREE.Quaternion().slerpQuaternions(new THREE.Quaternion(), d, 0.52);
+        this._applyWorldDeltaToBone(fig, 'spine_01', half, { preserveTwist: true });
+        this._applyWorldDeltaToBone(fig, 'spine_02', half, { preserveTwist: true });
+      });
+      this.mannequinMgr.updateTwistBones(fig);
+      fig.rootGroup.updateMatrixWorld(true);
       return;
     }
 
@@ -1241,10 +1503,19 @@ export class JointController {
       const explicitTwistDeg = preserveTwist === 'keep' ? 0 : THREE.MathUtils.radToDeg(twistAngleAbout(worldDelta, boneAxisW));
       const prevST = decomposeSwingTwistY(restQ.clone().invert().multiply(prevLocal));
       const nextST = decomposeSwingTwistY(restQ.clone().invert().multiply(nextLocalQ));
-      bone.quaternion
-        .copy(restQ)
-        .multiply(composeSwingTwistY(nextST.tx, prevST.ty + explicitTwistDeg, nextST.tz))
-        .normalize();
+      if (lim.jcs) {
+        // Hips keep their anatomical (joint-coordinate) rotation instead: swinging a flexed thigh out
+        // to the side then leaves the knee pointing where it pointed, rather than rolling it inward
+        const pj = hipJCSFromST(prevST);
+        const nj = hipJCSFromST(nextST);
+        const st = hipJCSToST({ flex: nj.flex, abd: nj.abd, rot: pj.rot + explicitTwistDeg });
+        bone.quaternion.copy(restQ).multiply(composeSwingTwistY(st.tx, st.ty, st.tz)).normalize();
+      } else {
+        bone.quaternion
+          .copy(restQ)
+          .multiply(composeSwingTwistY(nextST.tx, prevST.ty + explicitTwistDeg, nextST.tz))
+          .normalize();
+      }
     } else {
       bone.quaternion.copy(nextLocalQ);
     }
@@ -1341,6 +1612,7 @@ export class JointController {
     const ua = fig.bones[`upperarm_${s}`];
     const la = fig.bones[`lowerarm_${s}`];
     const clavRest = fig.restQuats[`clavicle_${s}`];
+    const clavParent = fig.bones[`clavicle_${s}`]?.parent?.name;
     const k = s === 'l' ? 1 : -1;
     // Arm direction in the thorax frame (clavicle at rest), and the same at the rest pose. Using the real
     // humeral elevation makes the girdle respond the same in every plane.
@@ -1354,12 +1626,24 @@ export class JointController {
       // Legacy non-relocated clavicles slope downward; cap rhythm elevation so they never over-flare
       return composeSwingTwistY(0, 0, k * Math.min(24, e * 0.20));
     }
-    const clavZ = k * Math.min(35, e * 0.27 + 0.05 * Math.max(0, elev - 95));
+    // Elevation in an upright chest frame. The thorax bone's rest frame is pitched (~16 deg on the studio
+    // rigs), so `elev` under-reads a forward-raised arm by that much and the overhead terms below never
+    // engaged for arms raised in front of the face.
+    const thoraxRestW = (clavParent && fig.restWorldQuats && fig.restWorldQuats[clavParent]) || null;
+    const elevA = thoraxRestW ? deg(dir.clone().applyQuaternion(thoraxRestW)) : elev;
+    // v8.0: overhead the girdle keeps rising (Magic Poser Untitled (1).obj: the raised arm leaves a shoulder
+    // that sits level with the ear lobe, upper arm near vertical, elbow only slightly bent).
+    const clavZ = k * Math.min(36, e * 0.27 + 0.05 * Math.max(0, elev - 95) + 0.25 * Math.max(0, elevA - 105));
     // Reaching forward / across midline protracts the scapula along canonical +tx (for both L and R)
     const fwdReach = Math.max(0, dir.z - dir0.z) * 22 + Math.max(0, -dir.x * k) * 16 * _smooth01(-0.02, 0.35, dir.z);
     const backReach = Math.max(0, dir0.z - dir.z - 0.1) * 10;
-    const ohFade = 1 - 0.50 * _smooth01(120, 165, elev) * (1 - _smooth01(0.15, 0.55, dir.z));
-    const clavX = Math.min(26, fwdReach * ohFade) - Math.min(10, backReach);
+    // Protraction belongs to forward reaching at chest/shoulder height. Past ~100 deg the scapula rotates
+    // upward and the clavicle retracts instead of sliding forward round the ribs; full protraction overhead
+    // put the shoulder 7-10 cm in front of the reference, the elbow ~9 cm in front, and turned the upper
+    // back into a flat slope with the arm sprouting from the chest (v7.9 back / side views).
+    const ohFade = 1 - 0.95 * _smooth01(95, 135, elevA);
+    const ohRetract = 12 * _smooth01(105, 155, elevA);
+    const clavX = Math.min(26, fwdReach * ohFade) - Math.min(10, backReach) - ohRetract;
     return composeSwingTwistY(clavX, 0, clavZ);
   }
 
@@ -1413,6 +1697,109 @@ export class JointController {
    * opts.poleMode: 'anatomical' (default, + pole slider) or 'current' (keep the limb's present bend plane)
    * opts.endWorldQ: restore this world orientation on the hand/foot (used by pins)
    */
+  /**
+   * Natural knee direction for a foot target (v8.4). The knee points forward while the foot is below the
+   * hip (standing, stepping, chair sitting, kneeling). When the leg is folded and the foot comes up to
+   * about hip level in front of the body and toward / across the midline (cross-legged, butterfly,
+   * figure-4), a real hip externally rotates and the knee falls open outward and a little up. Every factor
+   * is a smoothstep of the target, so the knee swings out continuously while the foot is dragged in.
+   * rel = target - hip; legLen = thigh + shin.
+   */
+  _legNaturalPole(spec, rel, legLen, figFwd, figRight, figUp) {
+    const dist = Math.max(1e-4, rel.length());
+    const ss = THREE.MathUtils.smoothstep;
+    const lateral = figRight.clone().multiplyScalar(spec.side);
+    const below = -rel.dot(figUp) / dist; // 1 = foot straight below the hip
+    const medial = -rel.dot(lateral) / dist; // > 0 = foot inside the hip line
+    const front = rel.dot(figFwd) / dist;
+    const foldUp = 1 - ss(below, 0.3, 0.72);
+    const folded = 1 - ss(dist / legLen, 0.5, 0.85);
+    const inward = ss(medial, -0.15, 0.3);
+    const inFront = ss(front, -0.1, 0.3);
+    const open = foldUp * folded * inward * inFront;
+    if (open < 1e-3) return figFwd.clone();
+    const outPole = lateral.addScaledVector(figUp, -0.1).addScaledVector(figFwd, 0.1).normalize();
+    return figFwd.clone().multiplyScalar(1 - open).addScaledVector(outPole, open).normalize();
+  }
+
+  /**
+   * The natural knee direction may ask the hip for more rotation than it has (leg proportions differ
+   * between models). Rotate the pole about the hip->foot line to the nearest direction whose thigh
+   * orientation is inside the hip limits, so the foot still reaches its target and the knee moves
+   * continuously. The thigh orientation for a pole is built directly from the thigh direction and the
+   * knee hinge axis (thigh x shin), without touching the bones.
+   */
+  _legPoleWithinLimits(fig, spec, rootBone, midBone, endBone, dirAT, d, L1, L2, pole) {
+    const parentW = rootBone.parent.getWorldQuaternion(new THREE.Quaternion());
+    const parentInv = parentW.clone().invert();
+    const e2 = midBone.position.clone().normalize();
+    const e1 = new THREE.Vector3(1, 0, 0).applyQuaternion(midBone.quaternion);
+    e1.addScaledVector(e2, -e1.dot(e2)).normalize();
+    const localBasis = new THREE.Matrix4().makeBasis(e1, e2, new THREE.Vector3().crossVectors(e1, e2));
+    const localInv = localBasis.clone().transpose();
+    const cosA = Math.max(-1, Math.min(1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d)));
+    const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+    const C = dirAT.clone().multiplyScalar(d);
+    const u = new THREE.Vector3();
+    const v = new THREE.Vector3();
+    const n = new THREE.Vector3();
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const p = new THREE.Vector3();
+    let best = null;
+    for (let i = 0; i <= 48; i++) {
+      const k = (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 2.5;
+      p.copy(pole).applyAxisAngle(dirAT, THREE.MathUtils.degToRad(k));
+      p.addScaledVector(dirAT, -p.dot(dirAT));
+      if (p.lengthSq() < 1e-8) continue;
+      p.normalize();
+      u.copy(dirAT).multiplyScalar(cosA).addScaledVector(p, sinA); // thigh direction (unit)
+      v.copy(C).addScaledVector(u, -L1).normalize(); // shin direction
+      n.crossVectors(u, v);
+      if (n.lengthSq() < 1e-8) return pole; // straight leg: the pole does not change the hip
+      n.normalize();
+      m.makeBasis(n, u, new THREE.Vector3().crossVectors(n, u)).multiply(localInv);
+      q.setFromRotationMatrix(m).premultiply(parentInv);
+      const c = this._clampedLocal(fig, rootBone.name, q).q;
+      const loss = quatAngle(c, q);
+      if (loss < THREE.MathUtils.degToRad(0.5)) return p.clone();
+      if (!best || loss < best.loss) best = { loss, p: p.clone() };
+    }
+    return best ? best.p : pole;
+  }
+
+  /**
+   * Signed angle (rad, about the hip->ankle line) from the leg's default knee direction (natural pole +
+   * manual pole angle) to where the knee points now, weighted by how bent the leg is (a straight leg has
+   * no defined knee direction). Taken once per foot drag and kept for the whole drag (v8.5).
+   */
+  _kneePoleOffset(fig, chainKey) {
+    const spec = IK_CHAINS[chainKey];
+    const A = fig.bones[spec.root].getWorldPosition(new THREE.Vector3());
+    const B = fig.bones[spec.mid].getWorldPosition(new THREE.Vector3());
+    const C = fig.bones[spec.end].getWorldPosition(new THREE.Vector3());
+    const L1 = A.distanceTo(B);
+    const rel = C.clone().sub(A);
+    if (rel.lengthSq() < 1e-8) return 0;
+    const dir = rel.clone().normalize();
+    const pq = (fig.bones.pelvis || fig.rootGroup).getWorldQuaternion(new THREE.Quaternion());
+    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(pq);
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(pq);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(pq);
+    const nat = this._legNaturalPole(spec, rel, L1 + B.distanceTo(C), fwd, right, up);
+    const poleDeg = this.poleAngles[chainKey] || 0;
+    if (Math.abs(poleDeg) > 0.1) nat.applyAxisAngle(dir, THREE.MathUtils.degToRad(poleDeg));
+    nat.addScaledVector(dir, -nat.dot(dir));
+    const bend = B.clone().sub(A);
+    bend.addScaledVector(dir, -bend.dot(dir));
+    const amt = Math.min(1, bend.length() / (0.12 * L1));
+    if (amt < 1e-3 || nat.lengthSq() < 1e-8) return 0;
+    nat.normalize();
+    bend.normalize();
+    const ang = Math.atan2(dir.dot(new THREE.Vector3().crossVectors(nat, bend)), nat.dot(bend));
+    return ang * amt;
+  }
+
   solveTwoBoneIK(fig, chainKey, targetWorldPos, opts = {}) {
     const spec = IK_CHAINS[chainKey];
     if (!spec) return;
@@ -1461,12 +1848,18 @@ export class JointController {
       const elev = THREE.MathUtils.smoothstep(dirAT.dot(figUp), 0.20, 0.75);
       pole = poleLow.lerp(poleHigh, elev).normalize();
     } else {
-      pole = figFwd.clone();
+      pole = this._legNaturalPole(spec, targetWorldPos.clone().sub(A), L1 + L2, figFwd, figRight, figUp);
     }
 
     const poleDeg = this.poleAngles[chainKey] || 0;
     if (Math.abs(poleDeg) > 0.1) {
       pole.applyAxisAngle(dirAT, THREE.MathUtils.degToRad(poleDeg));
+    }
+    // Foot drag: keep the knee's angle to the natural direction it had when the drag started, so grabbing
+    // the ankle never snaps a knee the user turned out (or in) back to the default (see beginHandleDrag)
+    if (!spec.isArm && opts.poleOffset) pole.applyAxisAngle(dirAT, opts.poleOffset);
+    if (!spec.isArm && this.limitsEnabled && !opts.poleDir && !opts.poleMode) {
+      pole = this._legPoleWithinLimits(fig, spec, rootBone, midBone, endBone, dirAT, d, L1, L2, pole);
     }
 
     if (opts.poleDir) {
