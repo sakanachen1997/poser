@@ -39,8 +39,8 @@
   },
   "studio_male_suit": {
     "file": "studio_male_suit.glb",
-    "vertices": 70136,
-    "triangles": 133075,
+    "vertices": 70497,
+    "triangles": 133675,
     "bones": 59,
     "morphTargets": [],
     "heightMeters": 1.802,
@@ -96,8 +96,8 @@
   },
   "studio_female_suit": {
     "file": "studio_female_suit.glb",
-    "vertices": 70053,
-    "triangles": 133004,
+    "vertices": 70424,
+    "triangles": 133604,
     "bones": 59,
     "morphTargets": [],
     "heightMeters": 1.681,

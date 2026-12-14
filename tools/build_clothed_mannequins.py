@@ -1267,12 +1267,135 @@ def body_polar_radius(base, y: float, ths: np.ndarray, cx: float, cz: float, r_m
     return out
 
 
+def _build_suit_shirt_collar(base, neck_r: float, height: float, y_lift: float, support_objs=None):
+    """Dress-shirt collar worn under the suit jacket: band (stand) + turn-down leaf with real collar points.
+
+    One grid whose rows run around the neck. Each leaf row starts at its own angle from centre front, and that
+    angle grows linearly from the crest (just beside the tie knot) to the collar point, so the front edge of each
+    leaf is a straight diagonal running down and out to a sharp point that rests on the shirt front. Leaf length
+    and the front dip of the band are smooth cosine functions of the angle from centre front, so the lower edge
+    of the leaf has no step or kink anywhere (the old version grew the leaf with a steep smoothstep near the
+    front and left a right-angled notch beside the tie).
+    """
+    from mathutils.kdtree import KDTree
+
+    B = base["bone_heads"]
+    V_body = base["V_body"]
+    is_f = base["gender"] == "female"
+    cx, cz = B["neck_01"][0], B["neck_01"][2] + 0.006
+    y0 = B["neck_01"][1] + y_lift
+    n_a = 72
+    s = np.linspace(0.0, 1.0, n_a)
+    g_stand = 0.05                      # band closes under the knot
+    g_crest = 0.17 if is_f else 0.18    # leaf front edge starts here at the fold (beside the knot)
+    g_tip = 0.50 if is_f else 0.54      # ... and ends here at the collar point
+
+    def thetas(a0: float) -> np.ndarray:
+        # centre front is theta = pi/2; rows run front(-X side) -> back -> front(+X side)
+        return math.pi * 0.5 + a0 + s * (2.0 * math.pi - 2.0 * a0)
+
+    def front_phi(th: np.ndarray) -> np.ndarray:
+        return np.minimum(th - math.pi * 0.5, math.pi * 2.5 - th)
+
+    def fw(phi: np.ndarray, p: float) -> np.ndarray:
+        return ((1.0 + np.cos(phi)) * 0.5) ** p
+
+    th_st = thetas(g_stand)
+    rn_st = body_polar_radius(base, y0 + 0.65 * height, th_st, cx, cz, r_max=0.092) + 0.0038
+    rn_st = np.minimum(rn_st, neck_r + 0.013)
+    for _ in range(3):
+        rn_st[1:-1] = 0.25 * rn_st[:-2] + 0.5 * rn_st[1:-1] + 0.25 * rn_st[2:]
+
+    def rn_at(th: np.ndarray) -> np.ndarray:
+        return np.interp(th, th_st, rn_st)
+
+    dip = 0.007 if is_f else 0.008
+
+    def y_top_at(th: np.ndarray) -> np.ndarray:
+        return y0 + height - dip * fw(front_phi(th), 3.0)
+
+    L_back = 0.022 if is_f else 0.024
+    L_tip = 0.045 if is_f else 0.052
+
+    def leaf_len(th: np.ndarray) -> np.ndarray:
+        return L_back + (L_tip - L_back) * fw(front_phi(th), 2.5)
+
+    def ring(th: np.ndarray, r: np.ndarray, y: np.ndarray) -> np.ndarray:
+        return np.column_stack([cx + np.cos(th) * r, np.broadcast_to(y, th.shape), cz + np.sin(th) * r])
+
+    # Support surface (neck base, chest, shirt front) the collar points rest on
+    sup_list = [V_body[(base["w_arm"] < 0.35) & (V_body[:, 1] > y0 - 0.14) & (V_body[:, 1] < y0 + 0.035)]]
+    for so in (support_objs or []):
+        if so is None:
+            continue
+        Vs_o, _ = extract_obj_arrays(so)
+        sl_o = (Vs_o[:, 1] > y0 - 0.14) & (Vs_o[:, 1] < y0 + 0.04) & (np.hypot(Vs_o[:, 0] - cx, Vs_o[:, 2] - cz) < 0.20)
+        if np.any(sl_o):
+            sup_list.append(Vs_o[sl_o])
+    V_sup = np.vstack([a for a in sup_list if len(a) > 0])
+    kd_sup = KDTree(len(V_sup))
+    for i, p in enumerate(V_sup):
+        kd_sup.insert((float(p[0]), float(p[1]), float(p[2])), i)
+    kd_sup.balance()
+
+    def snap(pt: np.ndarray, th_i: float, clearance: float, inward_w: float) -> np.ndarray:
+        """Push a leaf point out of the support surface; pull it onto the surface only where inward_w > 0 (front)."""
+        n_dir = np.array([math.cos(th_i) * 0.85, 0.50, math.sin(th_i) * 0.85])
+        n_dir /= np.linalg.norm(n_dir)
+        nbrs = kd_sup.find_n((float(pt[0]), float(pt[1]), float(pt[2])), 8)
+        if not nbrs:
+            return pt
+        pts = np.array([V_sup[idx] for _, idx, _ in nbrs], dtype=np.float64)
+        d = float(np.max((pts - pt) @ n_dir)) + clearance
+        if d < 0.0:
+            d *= inward_w
+        return pt + n_dir * d
+
+    th_cr = thetas(g_crest)
+    rows = [
+        ring(th_st, rn_st + 0.0008, np.full(n_a, y0 - 0.016)),   # band bottom (hidden inside the jacket)
+        ring(th_st, rn_st + 0.0006, y_top_at(th_st)),             # band top
+        ring(th_cr, rn_at(th_cr) + 0.0030, y_top_at(th_cr) + 0.0016),  # fold crest
+    ]
+    for v in (0.25, 0.50, 0.75, 1.00):
+        th_v = thetas(g_crest + (g_tip - g_crest) * v)
+        phi_v = front_phi(th_v)
+        r_v = rn_at(th_v) + 0.0030 + (v ** 0.8) * (0.0024 + 0.0040 * fw(phi_v, 2.0))
+        y_v = y_top_at(th_v) + 0.0016 - v * (leaf_len(th_v) + 0.0016)
+        raw = ring(th_v, r_v, y_v)
+        inward = smoothstep(1.25, 0.55, phi_v) * v  # only the front points are laid down onto the shirt front
+        snapped = np.array([snap(raw[m], float(th_v[m]), 0.0022 + 0.0008 * (1.0 - v), float(inward[m])) for m in range(n_a)])
+        for _ in range(2):
+            snapped[1:-1] = 0.25 * snapped[:-2] + 0.5 * snapped[1:-1] + 0.25 * snapped[2:]
+        rows.append(snapped)
+
+    V_gl = np.vstack(rows)
+    faces = []
+    for ir in range(len(rows) - 1):
+        for m in range(n_a - 1):
+            a = ir * n_a + m
+            faces.append((a, a + 1, a + 1 + n_a, a + n_a))
+    obj = create_blender_obj("ShirtCollar", gltf_to_bl(V_gl), faces)
+    apply_solidify(obj, 0.0020, offset=-0.25, thickness_clamp=0.5)
+    rn_front = float(body_polar_radius(base, y0 + 0.35 * height, np.array([math.pi * 0.5]), cx, cz, r_max=0.095)[0])
+    obj["knot_top_y"] = float(y0 + height * 0.44)
+    obj["knot_z"] = float(cz + rn_front + 0.0045)
+    obj["stand_top_y"] = float(y0 + height)
+    obj["neck_cx"] = float(cx)
+    obj["neck_cz"] = float(cz)
+    obj["neck_r_front"] = float(rn_front)
+    return obj
+
+
 def build_folded_shirt_collar(base, neck_r: float = 0.060, height: float = 0.032, flare: float = 0.012, open_front_rad: float = 0.27, y_lift: float = -0.002, in_suit: bool = True, support_objs=None):
     """Crisp turn-down dress-shirt collar whose outer leaf conforms FLUSH onto the chest/clavicle/vest surface.
 
     Projects the folded outer leaf rings onto the actual torso/vest/plastron surface along outward normals so
     the collar NEVER hovers or flies off the chest in side or supine (lying down) poses.
     """
+    if in_suit:
+        return _build_suit_shirt_collar(base, neck_r=neck_r, height=height, y_lift=y_lift, support_objs=support_objs)
+
     from mathutils.kdtree import KDTree
 
     B = base["bone_heads"]
@@ -1698,41 +1821,82 @@ def build_suit_lapels_and_buttons(base, jacket_obj, v_bottom_y: float, v_width: 
 
     lapel_objs = []
 
-    # 1. TRUE 3D MASTER-TAILOR COLLAR STAND + UPPER COLLAR + WELDED GORGE SEAM + SHARP NOTCHED LAPELS (Picture 3!)
-    # Built as ONE welded closed-edge 3D shell (zero solidify artifacts, zero cracks, real 5.5-7.2 mm 3D wool roll & 90° edges):
-    #   - Vertical Collar Stand hugs right outside tall white dress shirt collar (~1.1 cm of crisp white shirt peeking above!)
-    #   - Folded Upper Collar stands proud over shoulders with 90° return lip + subtle contact AO
-    #   - Upper Collar & Lower Lapel SHARE EXACT VERTICES along sewn diagonal gorge seam (G_in -> G_notch -> ZERO break!)
-    #   - Crisp ~30° open triangular '<' / '>' step notch with solid 5.4 mm capped wool lips (L_peak extends ~2 cm wider than C_tip!)
-    gorge_rad = 0.74 if is_f else 0.76
-    n_col_half = 16  # center back -> sewn gorge seam
-    n_lap_rows = 18  # gorge/peak -> top button stance
+    # 1. JACKET COLLAR + NOTCHED LAPELS as ONE welded closed shell (v10.1).
+    # The roll line is one continuous curve: centre back -> around the neck on the collar-stand crest -> across the
+    # side of the neck and down onto the chest (the front "strap" of the collar) -> gorge point G_in -> down the
+    # jacket's own V edge to the top button (lapel roll). Collar leaf and lapel face lie on the jacket OUTSIDE it.
+    # Collar rows follow the roll line; the last collar row is the sewn gorge seam G_in -> G_mid -> G_notch, shared
+    # vertex-for-vertex with the first lapel row, which then opens into collar end C_tip and lapel peak L_peak.
+    # (Before v10.1 the gorge sat on the neck cylinder ~1 cm ABOVE the neck base and the lapel roll ran from there
+    # through the empty jacket opening, so the surface projection grabbed stray jacket vertices: jagged shards and a
+    # sharp kink where the collar turned into the lapel.)
+    ks = 0.92 if is_f else 1.0
+    v_w_cut = v_width + 0.004  # V half-width actually cut into the jacket (see build_top_garment call)
+
+    def x_roll_at(y):
+        u = min(1.0, max(0.0, (y - v_bottom_y) / max(0.05, ny - v_bottom_y)))
+        return (u ** 0.88) * v_w_cut - 0.003
+
+    # Lapel support: outer jacket + chest skin lifted by the jacket thickness, so points ON the roll line (where the
+    # jacket was cut away) still land on a continuous surface.
+    chest_m = (base["w_arm"] < 0.35) & (Vb_all[:, 1] > v_bottom_y - 0.04) & (Vb_all[:, 1] < ny + 0.01) & (Vb_all[:, 2] > cz_p)
+    lap_sources = ((Vj, Nj), (Vb_all[chest_m] + Nb_all[chest_m] * 0.0088, Nb_all[chest_m]))
+
+    def project_lapel(x, y, push_n):
+        """Gaussian-weighted local surface height (no max-z bias on the sloping chest) + push along its normal."""
+        best_z, best_n = None, None
+        for Vs, Ns in lap_sources:
+            for win in (0.012, 0.024):
+                sl = (np.abs(Vs[:, 1] - y) < win) & (np.abs(Vs[:, 0] - x) < win) & (Vs[:, 2] > cz_p - 0.02)
+                if np.count_nonzero(sl) >= 3:
+                    break
+            if np.count_nonzero(sl) < 3:
+                continue
+            P, Nn = Vs[sl], Ns[sl]
+            # keep the outermost sheet only (ignore anything > 6 mm behind the front-most point)
+            front = P[:, 2] > float(P[:, 2].max()) - 0.006
+            P, Nn = P[front], Nn[front]
+            d2 = (P[:, 0] - x) ** 2 + (P[:, 1] - y) ** 2
+            w = np.exp(-d2 / (2.0 * 0.0045 ** 2)) + 1e-9
+            z_s = float(np.sum(w * P[:, 2]) / np.sum(w))
+            n_s = (w[:, None] * Nn).sum(axis=0)
+            if best_z is None or z_s > best_z:
+                best_z, best_n = z_s, n_s
+        if best_z is None:
+            return project_outer_jacket(x, y, cz_p + 0.11, push_n=push_n)
+        n_len = float(np.linalg.norm(best_n))
+        best_n = best_n / n_len if n_len > 1e-6 else np.array([0.0, 0.0, 1.0])
+        return np.array([x, y, best_z]) + best_n * push_n
+
+    n_c1 = 12   # centre back -> side of neck, around the stand
+    n_c2 = 9    # side of neck -> gorge, the collar strap running down onto the chest
+    n_col = n_c1 + n_c2
+    n_lap_rows = 18
     col_back_w = 0.033 if is_f else 0.037
-    col_tip_w = 0.044 if is_f else 0.050
-    gorge_sewn_frac = 0.58  # inner 58% of gorge is sewn solid (G_in -> G_notch), outer 42% opens into sharp C_tip!
-    max_lw = 0.064 if is_f else 0.076  # bold bespoke lapel peak (~2.4 cm wider than C_tip just like Picture 3!)
-
-    # Measure neck cylinder on LEFT half (+X): 1.5*pi (center back) -> 2.5*pi - gorge_rad (high front collarbone gorge!)
-    th_half = np.linspace(math.pi * 1.5, math.pi * 2.5 - gorge_rad, n_col_half)
+    col_side_w = 0.038 if is_f else 0.042
+    phi_side = 1.40  # angle from centre front where the collar leaves the neck (~80 deg)
     neck_r_lim = 0.054 if is_f else 0.060
-    rn_half = body_polar_radius(base, shirt_top_y - 0.012, th_half, cxn, czn, r_max=0.088) + 0.0038
-    rn_half = np.minimum(rn_half, neck_r_lim + 0.013)
+
+    phi1 = np.linspace(math.pi, phi_side, n_c1)
+    rn1 = body_polar_radius(base, shirt_top_y - 0.012, math.pi * 0.5 - phi1, cxn, czn, r_max=0.088) + 0.0038
+    rn1 = np.minimum(rn1, neck_r_lim + 0.013)
     for _ in range(3):
-        rn_half[1:-1] = 0.25 * rn_half[:-2] + 0.5 * rn_half[1:-1] + 0.25 * rn_half[2:]
-    u_col = np.linspace(0.0, 1.0, n_col_half)
-    side_h = u_col ** 1.15
-
-    # HIGH tailored collar stand crest: sits ~1.1 cm below white shirt collar top at back, sweeping cleanly to high collarbone gorge (Picture 3!)
+        rn1[1:-1] = 0.25 * rn1[:-2] + 0.5 * rn1[1:-1] + 0.25 * rn1[2:]
+    u1 = (math.pi - phi1) / (math.pi - phi_side)  # 0 at centre back -> 1 at side of neck
+    # Collar stand crest ~1.1 cm below the white shirt collar top at the back, dropping a little toward the side
     y_back_crest = shirt_top_y - (0.0105 if is_f else 0.0115)
-    y_gorge_in = ny + (0.008 if is_f else 0.011)
-    y_crest_h = y_back_crest + (y_gorge_in - y_back_crest) * side_h
-    # Tight snug stand cleanly OUTSIDE the +3.8mm white dress shirt collar leaf (zero white peek-through!)
-    r_in_h = rn_half + 0.0074 + 0.0014 * side_h
-    r_roll_h = r_in_h + 0.0044 + 0.0012 * side_h
-    leaf_w_h = col_back_w + (col_tip_w - col_back_w) * (u_col ** 1.05)
+    y_crest1 = y_back_crest - 0.005 * ks * (u1 ** 1.5)
+    r_in1 = rn1 + 0.0074 + 0.0014 * u1      # snug outside the shirt collar leaf
+    r_roll1 = r_in1 + 0.0044 + 0.0012 * u1
+    lw1 = col_back_w + (col_side_w - col_back_w) * u1
 
-    gorge_x_abs = max(v_width * 0.84, float(abs(cxn + math.cos(th_half[-1]) * r_roll_h[-1] - cx)))
-    y_bot_lp = v_bottom_y - 0.004
+    # Gorge / notch landmarks (distances from the roll line, measured across the chest)
+    y_gi = ny - (0.048 if is_f else 0.052)
+    gx_in = x_roll_at(y_gi)
+    notch_dx, notch_dy = (0.033, 0.009) if is_f else (0.036, 0.010)
+    tip_dx, tip_dy = (0.014, 0.022) if is_f else (0.016, 0.024)
+    peak_dx, peak_dy = (0.064, 0.007) if is_f else (0.074, 0.008)
+    y_btn = v_bottom_y - 0.004
 
     all_verts = []
     all_ao = []
@@ -1745,64 +1909,88 @@ def build_suit_lapels_and_buttons(base, jacket_obj, v_bottom_y: float, v_width: 
         all_ao.append(float(ao_val))
         return idx
 
+    def hermite(p0, m0, p1, m1, t):
+        t2, t3 = t * t, t * t * t
+        return (2 * t3 - 3 * t2 + 1) * p0 + (t3 - 2 * t2 + t) * m0 + (-2 * t3 + 3 * t2) * p1 + (t3 - t2) * m1
+
     for sx in (1.0, -1.0):
-        # --- PART A: UPPER COLLAR (7 columns: stand_bot, stand_mid, roll_crest, leaf_30, leaf_60/G_notch, leaf_100/C_tip, return_lip) ---
-        col_pts = np.zeros((n_col_half, 7, 3), dtype=np.float64)
-        for m in range(n_col_half):
-            d_th = float(th_half[m] - math.pi * 1.5)
-            th_m = math.pi * 1.5 + sx * d_th
-            ca_m, sa_m = math.cos(th_m), math.sin(th_m)
-            yc = float(y_crest_h[m])
-            ri = float(r_in_h[m])
-            rr = float(r_roll_h[m])
-            lw = float(leaf_w_h[m])
-            sh = float(side_h[m])
+        # --- gorge row (exact landmarks shared with the lapel) ---
+        G_in = project_lapel(cx + sx * (gx_in + 0.003), y_gi, 0.0074)  # roll crest
+        tuck0 = project_lapel(cx + sx * (gx_in - 0.004), y_gi, -0.0018)
+        roll1 = project_lapel(cx + sx * (gx_in - 0.001), y_gi, 0.0042)
+        xn, yn = cx + sx * (gx_in + notch_dx), y_gi - notch_dy
+        G_notch = project_lapel(xn, yn, 0.0060)
+        G_notch_bot = project_lapel(xn, yn, -0.0015)
+        G_mid = project_lapel(0.5 * (float(G_in[0]) + xn), 0.5 * (y_gi + yn), 0.0068)
+        xt, yt = xn + sx * tip_dx, yn + tip_dy
+        C_tip = project_lapel(xt, yt, 0.0056)
+        C_tip_bot = project_lapel(xt, yt, -0.0015)
+        xp, yp = cx + sx * (gx_in + peak_dx), yn + peak_dy
+        L_peak = project_lapel(xp, yp, 0.0054)
+        L_peak_bot = project_lapel(xp, yp, -0.0015)
 
-            # At gorge (m = n_col_half - 1), outer leaf angles cleanly outward & gently downward (~20 deg -> crisp horizontal-ish Picture 3 collar bottom!)
-            th_out = th_m - sx * (0.20 * (sh ** 1.35))
-            co_m, so_m = math.cos(th_out), math.sin(th_out)
-            drop_tot = lw * (0.58 - 0.26 * sh)
-
+        # --- PART A: COLLAR (7 columns: stand_bot, stand_mid, roll_crest, leaf_30, leaf_58/G_notch, edge/C_tip, return) ---
+        col_pts = np.zeros((n_col, 7, 3), dtype=np.float64)
+        th1 = math.pi * 0.5 - sx * phi1
+        for m in range(n_c1):
+            ca_m, sa_m = math.cos(th1[m]), math.sin(th1[m])
+            yc, ri, rr, lw, uu = float(y_crest1[m]), float(r_in1[m]), float(r_roll1[m]), float(lw1[m]), float(u1[m])
+            drop_tot = lw * (0.58 - 0.20 * uu)
             p0 = np.array([cxn + ca_m * (ri - 0.0020), yc - 0.038, czn + sa_m * (ri - 0.0020)])
             p1 = np.array([cxn + ca_m * (ri - 0.0005), yc - 0.014, czn + sa_m * (ri - 0.0005)])
             p2 = np.array([cxn + ca_m * rr, yc + 0.0012, czn + sa_m * rr])
-
-            # Proud 3D folded leaf over jacket shoulder/trapezius (+5.8 to +8.0 mm proud -> NEVER dips behind white shirt collar!)
-            raw3 = np.array([cxn + co_m * (rr + lw * 0.30), yc - drop_tot * 0.28, czn + so_m * (rr + lw * 0.30)])
-            raw4 = np.array([cxn + co_m * (rr + lw * gorge_sewn_frac), yc - drop_tot * gorge_sewn_frac, czn + so_m * (rr + lw * gorge_sewn_frac)])
-            raw5 = np.array([cxn + co_m * (rr + lw * 1.00), yc - drop_tot * 1.00, czn + so_m * (rr + lw * 1.00)])
-
+            raw3 = np.array([cxn + ca_m * (rr + lw * 0.30), yc - drop_tot * 0.30, czn + sa_m * (rr + lw * 0.30)])
+            raw4 = np.array([cxn + ca_m * (rr + lw * 0.58), yc - drop_tot * 0.58, czn + sa_m * (rr + lw * 0.58)])
+            raw5 = np.array([cxn + ca_m * (rr + lw), yc - drop_tot, czn + sa_m * (rr + lw)])
             p3 = project_surface_3d(raw3, push_n=0.0084)
             p4 = project_surface_3d(raw4, push_n=0.0070)
             p5 = project_surface_3d(raw5, push_n=0.0056)
-            # Keep proud leaf crest cleanly arching down from p2 (never dip awkwardly behind stand)
-            p3[1] = max(p3[1], 0.68 * yc + 0.32 * p5[1])
-            p6 = project_surface_3d(raw5, push_n=-0.0015)  # 90-deg vertical tailored return lip tucked into jacket wool!
+            p3[1] = max(p3[1], 0.68 * yc + 0.32 * p5[1])  # leaf arches down from the crest, never dips behind it
+            p6 = project_surface_3d(raw5, push_n=-0.0015)  # return lip tucked into the jacket
             col_pts[m] = [p0, p1, p2, p3, p4, p5, p6]
 
-        # Smooth ONLY interior upper collar leaf rows (m=1..n_col_half-2) so sharp collar corner C_tip stays razor-crisp!
+        # Strap: crest follows a Hermite curve from the side of the neck to G_in, leaving the stand tangentially and
+        # arriving along the lapel roll line, so collar and lapel read as one unbroken roll.
+        P_s = col_pts[n_c1 - 1, 2].copy()
+        T_s = col_pts[n_c1 - 1, 2] - col_pts[n_c1 - 2, 2]
+        T_s /= max(1e-6, float(np.linalg.norm(T_s)))
+        Q = project_lapel(cx + sx * (x_roll_at(y_gi - 0.02) + 0.003), y_gi - 0.02, 0.0074)
+        T_e = Q - G_in
+        T_e /= max(1e-6, float(np.linalg.norm(T_e)))
+        L_h = float(np.linalg.norm(G_in - P_s))
+        off_s = col_pts[n_c1 - 1] - P_s
+        off_e = np.array([tuck0, roll1, G_in, G_mid, G_notch, C_tip, C_tip_bot]) - G_in
+        push_leaf = (0.0084, 0.0070, 0.0056, -0.0015)
+        push_lap = (0.0068, 0.0060, 0.0056, -0.0015)
+        for k in range(1, n_c2 + 1):
+            t = k / float(n_c2)
+            m = n_c1 - 1 + k
+            if k == n_c2:
+                col_pts[m] = [tuck0, roll1, G_in, G_mid, G_notch, C_tip, C_tip_bot]
+                break
+            c = hermite(P_s, T_s * L_h, G_in, T_e * L_h, t)
+            w = float(smoothstep(0.0, 1.0, t))
+            off = (1.0 - w) * off_s + w * off_e
+            row = c[None, :] + off
+            row[2] = c
+            for j, ci in enumerate((3, 4, 5, 6)):
+                a = project_surface_3d(row[ci], push_n=push_leaf[j])
+                b = project_lapel(float(row[ci][0]), float(row[ci][1]), push_lap[j])
+                row[ci] = (1.0 - w) * a + w * b
+            col_pts[m] = row
+
+        # Smooth interior collar rows (leaf columns only) so the outer edge runs clean; gorge row stays exact
         for _ in range(2):
             for ci in (3, 4, 5, 6):
                 col_pts[1:-1, ci, :] = 0.25 * col_pts[:-2, ci, :] + 0.50 * col_pts[1:-1, ci, :] + 0.25 * col_pts[2:, ci, :]
 
-        # Extract exact gorge landmarks from the final upper-collar row (m = n_col_half - 1) for 100% vertex-welded seam!
-        g_row = col_pts[-1]
-        G_in = g_row[2].copy()
-        G_mid = g_row[3].copy()
-        G_notch = g_row[4].copy()
-        C_tip = g_row[5].copy()
-        C_tip_bot = g_row[6].copy()
-        G_notch_bot = project_surface_3d(G_notch, push_n=-0.0015)
-
-        # Keep G_mid proudly OUTSIDE the white shirt collar (zero white dot peeking through!); sewn gorge seam reads cleanly via edge_ao!
-
-        # Add Upper Collar vertices + AO (share center-back row m=0 between left & right for 100% smooth back collar!)
-        col_idx = np.zeros((n_col_half, 7), dtype=np.int32)
-        for m in range(n_col_half):
+        # Collar vertices + AO (centre-back row m=0 shared between left & right)
+        col_idx = np.zeros((n_col, 7), dtype=np.int32)
+        for m in range(n_col):
             if m == 0 and back_row_ids is not None:
                 col_idx[0] = back_row_ids
                 continue
-            is_g = (m == n_col_half - 1)
+            is_g = (m == n_col - 1)
             for ci in range(7):
                 if ci == 6:
                     ao = 0.0
@@ -1816,8 +2004,7 @@ def build_suit_lapels_and_buttons(base, jacket_obj, v_bottom_y: float, v_width: 
         if back_row_ids is None:
             back_row_ids = col_idx[0].copy()
 
-        # Upper collar surface quads (verified outward winding for sx=+1 and sx=-1)
-        for m in range(n_col_half - 1):
+        for m in range(n_col - 1):
             for ci in range(6):
                 a = int(col_idx[m, ci])
                 b = int(col_idx[m + 1, ci])
@@ -1828,7 +2015,7 @@ def build_suit_lapels_and_buttons(base, jacket_obj, v_bottom_y: float, v_width: 
                 else:
                     all_faces.append((a, c, d, b))
 
-        # Solid 5.4 mm capped bottom lip on open upper collar wing (G_notch -> C_tip) facing DOWN into the '<' / '>' notch!
+        # Capped lower lip of the collar end (G_notch -> C_tip) facing down into the notch
         gn_bot_id = add_pt(G_notch_bot, 0.0)
         gn_top_id = int(col_idx[-1, 4])
         ct_top_id = int(col_idx[-1, 5])
@@ -1838,61 +2025,33 @@ def build_suit_lapels_and_buttons(base, jacket_obj, v_bottom_y: float, v_width: 
         else:
             all_faces.append((gn_top_id, ct_top_id, ct_bot_id, gn_bot_id))
 
-        # --- PART B: LOWER LAPEL (welded vertex-for-vertex to G_in -> G_mid -> G_notch, opening to bold sharp L_peak -> Button!) ---
-        x_in_g = float(abs(G_in[0] - cx))
-        x_peak = cx + sx * (x_in_g + max_lw)
-        y_peak = float(G_notch[1]) - (0.028 if is_f else 0.033)
-        z_g = cz_p + 0.11
-
-        L_peak = project_outer_jacket(x_peak, y_peak, z_g, push_n=0.0054)
-        L_peak_bot = project_outer_jacket(x_peak, y_peak, z_g, push_n=-0.0015)
-
-        # Build n_lap_rows x 7 lapel grid where row 0 is the exact gorge + upper notch edge (G_in -> G_mid -> G_notch -> L_peak)!
+        # --- PART B: LAPEL (row 0 = gorge seam, welded to the collar; inner edge follows the jacket V edge) ---
         lap_pts = np.zeros((n_lap_rows, 7, 3), dtype=np.float64)
-        lap_pts[0, 0] = project_outer_jacket(float(G_in[0]) - sx * 0.005, float(G_in[1]), z_g, push_n=-0.0018)
-        lap_pts[0, 1] = project_outer_jacket(float(G_in[0]) - sx * 0.002, float(G_in[1]), z_g, push_n=0.0042)
-        lap_pts[0, 2] = col_pts[-1, 2].copy()  # EXACT welded G_in
-        lap_pts[0, 3] = col_pts[-1, 3].copy()  # EXACT welded G_mid (sewn gorge crease)
-        lap_pts[0, 4] = col_pts[-1, 4].copy()  # EXACT welded G_notch
-        lap_pts[0, 5] = L_peak
-        lap_pts[0, 6] = L_peak_bot
-
-        # Anchor endpoints at top button stance (ir = n_lap_rows - 1)
-        x_btn_in = cx + sx * 0.003
-        x_btn_out = cx + sx * 0.009
+        lap_pts[0] = [tuck0, roll1, G_in, G_mid, G_notch, L_peak, L_peak_bot]
+        x_btn_out = cx + sx * 0.010
         for ir in range(1, n_lap_rows):
-            u = ir / float(n_lap_rows - 1)  # 0 at gorge/peak -> 1 at button
+            u = ir / float(n_lap_rows - 1)  # 0 at gorge -> 1 at top button
             t = 1.0 - u
-            # Inner roll line sweeps smoothly from G_in (high) down to top button
-            yy_in = float(G_in[1]) * (1.0 - u) + y_bot_lp * u
-            xx_in = float(G_in[0]) * (t ** 0.94) + x_btn_in * (1.0 - t ** 0.94)
-            # Outer straight tailored belly sweeps from sharp L_peak straight down to top button (+1.8 mm classic convex belly)
-            yy_out = float(L_peak[1]) * (1.0 - u) + y_bot_lp * u
-            belly = sx * (0.0022 * math.sin(u * math.pi))
-            xx_out = float(L_peak[0]) * (1.0 - u) + x_btn_out * u + belly
-
-            # Interpolate intermediate columns smoothly in (x, y) between roll line and outer belly, projected proudly onto chest!
-            # Scale proud lift smoothly down to +2.8 mm right at the top button so button sits cleanly on top
+            yy_in = y_gi * (1.0 - u) + y_btn * u
+            xx_in = cx + sx * x_roll_at(yy_in)
+            yy_out = float(yp) * (1.0 - u) + y_btn * u
+            xx_out = float(xp) * (1.0 - u) + x_btn_out * u + sx * 0.0022 * math.sin(u * math.pi)
             loft = 0.45 + 0.55 * (t ** 0.65)
-            p_in_tuck = project_outer_jacket(xx_in - sx * 0.004, yy_in, z_g, push_n=-0.0018)
-            p_in_roll = project_outer_jacket(xx_in - sx * 0.001, yy_in, z_g, push_n=0.0042 * loft)
-            p_crest = project_outer_jacket(xx_in + sx * 0.003 * t, yy_in, z_g, push_n=0.0074 * loft)
-            p_mid1 = project_outer_jacket(0.68 * xx_in + 0.32 * xx_out, 0.68 * yy_in + 0.32 * yy_out, z_g, push_n=0.0066 * loft)
-            p_mid2 = project_outer_jacket(0.32 * xx_in + 0.68 * xx_out, 0.32 * yy_in + 0.68 * yy_out, z_g, push_n=0.0058 * loft)
-            p_edge = project_outer_jacket(xx_out, yy_out, z_g, push_n=0.0050 * loft)
-            p_ret = project_outer_jacket(xx_out, yy_out, z_g, push_n=-0.0015)
+            p_in_tuck = project_lapel(xx_in - sx * 0.004, yy_in, -0.0018)
+            p_in_roll = project_lapel(xx_in - sx * 0.001, yy_in, 0.0042 * loft)
+            p_crest = project_lapel(xx_in + sx * 0.003 * t, yy_in, 0.0074 * loft)
+            p_mid1 = project_lapel(0.68 * xx_in + 0.32 * xx_out, 0.68 * yy_in + 0.32 * yy_out, 0.0066 * loft)
+            p_mid2 = project_lapel(0.32 * xx_in + 0.68 * xx_out, 0.32 * yy_in + 0.68 * yy_out, 0.0058 * loft)
+            p_edge = project_lapel(xx_out, yy_out, 0.0050 * loft)
+            p_ret = project_lapel(xx_out, yy_out, -0.0015)
             lap_pts[ir] = [p_in_tuck, p_in_roll, p_crest, p_mid1, p_mid2, p_edge, p_ret]
 
-        # Gently smooth Z along interior lapel rows (ir=1..n_lap_rows-2) while keeping row 0 (gorge/peak) razor-crisp!
         for _ in range(2):
             lap_pts[1:-1, :, 2] = 0.22 * lap_pts[:-2, :, 2] + 0.56 * lap_pts[1:-1, :, 2] + 0.22 * lap_pts[2:, :, 2]
 
-        # Add Lower Lapel vertices (SHARING exact vertex indices at row 0, ic=2..4 with Upper Collar -> 100% WELDED!)
         lap_idx = np.zeros((n_lap_rows, 7), dtype=np.int32)
-        lap_idx[0, 0] = add_pt(lap_pts[0, 0], 0.45)
-        lap_idx[0, 1] = add_pt(lap_pts[0, 1], 1.0)
-        for ci in (2, 3, 4):
-            lap_idx[0, ci] = col_idx[-1, ci]
+        for ci in range(5):
+            lap_idx[0, ci] = col_idx[-1, ci]  # tuck, roll, G_in, G_mid, G_notch welded to the collar
         lap_idx[0, 5] = add_pt(lap_pts[0, 5], 1.0)
         lap_idx[0, 6] = add_pt(lap_pts[0, 6], 0.0)
         for ir in range(1, n_lap_rows):
@@ -1900,7 +2059,6 @@ def build_suit_lapels_and_buttons(base, jacket_obj, v_bottom_y: float, v_width: 
                 ao = 0.0 if ci == 6 else (0.45 if ci == 0 else 1.0)
                 lap_idx[ir, ci] = add_pt(lap_pts[ir, ci], ao)
 
-        # Lower lapel surface quads (verified outward +Z winding for sx=+1 and sx=-1)
         for ir in range(n_lap_rows - 1):
             for ci in range(6):
                 a = int(lap_idx[ir, ci])
@@ -1912,7 +2070,7 @@ def build_suit_lapels_and_buttons(base, jacket_obj, v_bottom_y: float, v_width: 
                 else:
                     all_faces.append((a, c, d, b))
 
-        # Solid 5.4 mm capped upper notch lip on Lower Lapel (G_notch -> L_peak) facing UP-OUTWARD into the '<' / '>' notch!
+        # Capped upper lip of the lapel (G_notch -> L_peak) facing up-outward into the notch
         lp_top_id = int(lap_idx[0, 5])
         lp_bot_id = int(lap_idx[0, 6])
         if sx > 0:
