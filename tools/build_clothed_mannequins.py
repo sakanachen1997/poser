@@ -931,6 +931,199 @@ def _get_body_topo(base: dict):
     return base["_topo_cache"]
 
 
+def _limb_param(V: np.ndarray, j0: np.ndarray, j1: np.ndarray, j2: np.ndarray):
+    """Position along a two-segment limb (0..1 first segment, 1..2 second) plus radial vectors to its axis."""
+    ab, bc = j1 - j0, j2 - j1
+    L1, L2 = float(np.linalg.norm(ab)), float(np.linalg.norm(bc))
+    d1, d2 = ab / L1, bc / L2
+    s1 = np.dot(V - j0, d1) / L1
+    s2 = np.maximum(0.0, np.dot(V - j1, d2)) / L2
+    on2 = s1 > 1.0
+    t = np.where(on2, 1.0 + s2, s1)
+    axis_pt = np.where(on2[:, None], j1[None, :] + (s2 * L2)[:, None] * d2[None, :], j0[None, :] + (s1 * L1)[:, None] * d1[None, :])
+    dirs = np.where(on2[:, None], d2[None, :], d1[None, :])
+    rad = V - axis_pt
+    rad = rad - np.sum(rad * dirs, axis=1, keepdims=True) * dirs
+    return t, rad, L1, L2
+
+
+def drape_envelope(base: dict, V_out: np.ndarray, drape: dict) -> np.ndarray:
+    """Let fabric hang over the body instead of being painted on it (v10.2). Only ever moves vertices outward.
+
+    torso: {"k", "y_top", "y_bot"} -- polar grid around the torso's vertical axis. Going down from y_top, each
+        column's envelope is the running maximum of the body radius (fabric drops straight from the chest,
+        shoulder blades and lats); the target is r + k * (envelope - r), so k = 1 hangs dead straight and smaller
+        k keeps some waist shaping. Angular smoothing then bridges the spine groove and gluteal cleft.
+    arms / legs: {"round", "taper", "t0", "t1"} -- rings along each limb (t as in the sleeve / leg fields).
+        A ring's envelope may shrink by at most `taper` metres per metre going down the limb (sleeves and trouser
+        legs fall as tubes instead of wrapping biceps, forearms, quads and calves), and each cross-section is
+        rounded toward that envelope by `round`.
+    """
+    B = base["bone_heads"]
+    V_body = base["V_body"]
+    V = V_out.copy()
+
+    def smooth1d(a: np.ndarray, n: int, circular: bool = False, axis: int = 0) -> np.ndarray:
+        for _ in range(n):
+            if circular:
+                a = 0.25 * np.roll(a, 1, axis=axis) + 0.5 * a + 0.25 * np.roll(a, -1, axis=axis)
+            else:
+                b = a.copy()
+                sl = [slice(None)] * a.ndim
+                sl_m = list(sl); sl_m[axis] = slice(1, -1)
+                sl_l = list(sl); sl_l[axis] = slice(None, -2)
+                sl_r = list(sl); sl_r[axis] = slice(2, None)
+                b[tuple(sl_m)] = 0.25 * a[tuple(sl_l)] + 0.5 * a[tuple(sl_m)] + 0.25 * a[tuple(sl_r)]
+                a = b
+        return a
+
+    tor = drape.get("torso")
+    if tor:
+        k = float(tor["k"])
+        y_top, y_bot = float(tor["y_top"]), float(tor["y_bot"])
+        dy, n_a = 0.008, 120
+        n_y = int(math.ceil((y_top - y_bot) / dy)) + 2
+        m = (base["w_arm"] < 0.30) & (V_body[:, 1] < y_top + 0.05) & (V_body[:, 1] > y_bot - 0.03)
+        idx = np.nonzero(m)[0]
+        # ONE fixed vertical axis: with a per-row centre, "same radius" would no longer mean "falls straight down"
+        # and the front would bow out wherever the body's centre shifts backward (seat), like a paunch.
+        xc = float(B["pelvis"][0])
+        zz = V_body[idx, 2]
+        zc_fixed = 0.5 * (float(zz.min()) + float(zz.max()))
+        zc = np.full(n_y, zc_fixed)
+        P = V[idx]
+        fy = np.clip((y_top - P[:, 1]) / dy, 0.0, n_y - 1.001)
+        iy = fy.astype(int)
+        cz_v = np.interp(fy, np.arange(n_y), zc)
+        dx, dz = P[:, 0] - xc, P[:, 2] - cz_v
+        r = np.hypot(dx, dz)
+        a = np.arctan2(dz, dx)
+        ia = ((a + math.pi) / (2.0 * math.pi) * n_a).astype(int) % n_a
+        R = np.full((n_y, n_a), -1.0)
+        # only pure torso points define the envelope (shoulder caps / armpit points would hang a slab off the back)
+        pure = base["w_arm"][idx] < 0.05
+        np.maximum.at(R, (iy[pure], ia[pure]), r[pure])
+        for row in range(n_y):  # fill empty cells around each ring
+            good = R[row] > 0
+            if good.sum() >= 3:
+                gi = np.nonzero(good)[0]
+                R[row] = np.interp(np.arange(n_a), gi, R[row, gi], period=n_a)
+            elif row > 0:
+                R[row] = R[row - 1]
+        R = np.maximum(R, 0.0)
+        # Running max going DOWN from y_top, but the fabric may still fall inward at `slope` (m per m of height),
+        # so it curves softly under the chest / shoulder blades instead of forming a shelf.
+        # Front and back hang differently: the back of a jacket is shaped in at the waist (back seam), so it
+        # should not drop as a slab from the shoulder blades over the lumbar hollow.
+        ang_c = (np.arange(n_a) + 0.5) / n_a * 2.0 * math.pi - math.pi
+        w_front = smoothstep(-0.35, 0.35, np.sin(ang_c))
+        slope_a = float(tor.get("slope_back", tor.get("slope", 0.30))) * (1.0 - w_front) + float(tor.get("slope", 0.30)) * w_front
+        k_a = float(tor.get("k_back", k)) * (1.0 - w_front) + k * w_front
+        C = R.copy()
+        for row in range(1, n_y):
+            C[row] = np.maximum(R[row], C[row - 1] - slope_a * dy)
+        k_row = smoothstep(y_top, y_top - 0.10, y_top - (np.arange(n_y) + 0.5) * dy)
+        T = R + k_row[:, None] * k_a[None, :] * (C - R)
+        T = smooth1d(T, 6, circular=True, axis=1)
+        T = smooth1d(T, 3, axis=0)
+        fa = (a + math.pi) / (2.0 * math.pi) * n_a - 0.5
+        ia0 = np.floor(fa).astype(int)
+        wa = fa - ia0
+        iy0 = np.clip(np.floor(fy).astype(int), 0, n_y - 2)
+        wy = np.clip(fy - iy0, 0.0, 1.0)
+        a0, a1 = ia0 % n_a, (ia0 + 1) % n_a
+        T_v = ((1 - wy) * ((1 - wa) * T[iy0, a0] + wa * T[iy0, a1]) + wy * ((1 - wa) * T[iy0 + 1, a0] + wa * T[iy0 + 1, a1]))
+        dirn = np.column_stack([dx, np.zeros_like(dx), dz]) / np.maximum(1e-6, r)[:, None]
+        # only skin that faces outward hangs (never the crotch floor or the inner thigh)
+        N_body = _get_body_topo(base)[0][idx]
+        facing = smoothstep(0.15, 0.45, np.sum(N_body * dirn, axis=1))
+        fade = smoothstep(y_top + 0.01, y_top - 0.03, P[:, 1]) * (1.0 - smoothstep(0.18, 0.30, base["w_arm"][idx])) * facing
+        add = np.maximum(0.0, T_v - r) * fade
+        V[idx] = P + dirn * add[:, None]
+
+    for key, sides in (("arms", (("l", "upperarm", "lowerarm", "hand", "w_arm_l"), ("r", "upperarm", "lowerarm", "hand", "w_arm_r"))),
+                       ("legs", (("l", "thigh", "calf", "foot", "w_leg_l"), ("r", "thigh", "calf", "foot", "w_leg_r")))):
+        spec = drape.get(key)
+        if not spec:
+            continue
+        rnd, taper = float(spec["round"]), float(spec["taper"])
+        t0, t1 = float(spec.get("t0", 0.0)), float(spec.get("t1", 2.0))
+        for s, b0, b1, b2, wkey in sides:
+            j0, j1, j2 = (np.array(B[f"{b}_{s}"], dtype=np.float64) for b in (b0, b1, b2))
+            # One straight axis root -> end (limbs are nearly straight in the rest pose); t keeps the sleeve /
+            # leg-field meaning (0..1 upper segment, 1..2 lower) by splitting at the middle joint's projection.
+            ax = j2 - j0
+            L = float(np.linalg.norm(ax))
+            d = ax / L
+            s_mid = float(np.dot(j1 - j0, d))
+            idx = np.nonzero(base[wkey] > 0.40)[0]
+            sv = np.dot(V[idx] - j0, d)
+            t = np.where(sv < s_mid, sv / s_mid, 1.0 + (sv - s_mid) / max(1e-4, L - s_mid))
+            sel = (t > t0 - 0.05) & (t < t1 + 0.05)
+            idx, t, sv = idx[sel], t[sel], sv[sel]
+            if len(idx) < 50:
+                continue
+            dt = 0.03
+            n_t = int(math.ceil((t1 - t0) / dt)) + 3
+            it = np.clip(((t - t0) / dt).astype(int) + 1, 0, n_t - 1)
+            # ring centres = centroid of each cross-section (the bone runs off-centre through the muscle)
+            cnt = np.bincount(it, minlength=n_t).astype(np.float64)
+            cen = np.zeros((n_t, 3))
+            for c3 in range(3):
+                cen[:, c3] = np.bincount(it, weights=V[idx, c3], minlength=n_t)
+            good = cnt > 5
+            if good.sum() < 3:
+                continue
+            gi = np.nonzero(good)[0]
+            cen = np.column_stack([np.interp(np.arange(n_t), gi, cen[gi, c3] / cnt[gi]) for c3 in range(3)])
+            cen = smooth1d(cen, 12)
+            tc = t0 + (np.arange(n_t) - 1 + 0.5) * dt
+            c_v = np.column_stack([np.interp(t, tc, cen[:, c3]) for c3 in range(3)])
+            rad = V[idx] - c_v
+            rad = rad - np.sum(rad * d, axis=1, keepdims=True) * d
+            r = np.linalg.norm(rad, axis=1)
+            ring = np.zeros(n_t)
+            np.maximum.at(ring, it, r)
+            ring = np.interp(np.arange(n_t), gi, ring[gi])
+            seg_len = np.where(tc < 1.0, s_mid, L - s_mid) * dt
+            E = ring.copy()
+            for i in range(1, n_t):
+                E[i] = max(ring[i], E[i - 1] - taper * seg_len[i])
+            E = smooth1d(E, 6)
+            E_v = np.interp(t, tc, E)
+            fade = smoothstep(t0, t0 + 0.20, t)
+            target = r + rnd * (E_v - r)
+            add = np.maximum(0.0, target - r) * fade
+            dirn = rad / np.maximum(1e-6, r)[:, None]
+            newp = V[idx] + dirn * add[:, None]
+            if key == "legs":
+                # never push the inner thigh across the body midline toward the other leg
+                sx = 1.0 if s == "l" else -1.0
+                lim = float(B["pelvis"][0]) + sx * 0.006
+                inside_new = sx * (newp[:, 0] - lim) < 0.0
+                inside_old = sx * (V[idx, 0] - lim) < 0.0
+                newp[:, 0] = np.where(inside_new, np.where(inside_old, V[idx, 0], lim), newp[:, 0])
+            V[idx] = newp
+
+    # Smooth the displacement over the body topology: neighbouring vertices that ended up in different grid cells
+    # (or on the two walls of the spine groove) must not get abruptly different pushes, which shows as shards.
+    _, src, dst, inv_deg = _get_body_topo(base)
+    D = V - V_out
+    for _ in range(int(drape.get("smooth_iters", 6))):
+        acc = np.zeros_like(D)
+        np.add.at(acc, src, D[dst])
+        D = 0.5 * D + 0.5 * acc * inv_deg[:, None]
+    P = V_out + D
+    # Relax positions where the fabric moved: the crevice bridging upstream leaves folded triangles inside grooves
+    # (spine, scapula edge) that were hidden under the surface; once that surface is lifted they show as shards.
+    w = smoothstep(0.0005, 0.004, np.linalg.norm(D, axis=1))[:, None]
+    for _ in range(int(drape.get("relax_iters", 8))):
+        acc = np.zeros_like(P)
+        np.add.at(acc, src, P[dst])
+        P = P + 0.5 * w * (acc * inv_deg[:, None] - P)
+    return P
+
+
 def extract_body_shell_garment(
     base: dict,
     name: str,
@@ -944,6 +1137,7 @@ def extract_body_shell_garment(
     solidify_offset: float = 0.85,
     post_smooth_iters: int = 2,
     pre_solidify_cb=None,
+    drape: dict | None = None,
 ):
     """Extract a sleek, body-conforming garment directly from the high-res anatomical body mesh.
 
@@ -1022,6 +1216,10 @@ def extract_body_shell_garment(
                 need = on_shin & (r_min > r_cur) & (r_cur > 1e-4)
                 add_r = np.where(need, r_min - r_cur, 0.0)
                 V_out = V_out + (rad_v / np.maximum(1e-5, r_cur)[:, None]) * add_r[:, None]
+
+    # 4b. Fabric hangs from the high points instead of following every muscle groove (see drape_envelope)
+    if drape:
+        V_out = drape_envelope(base, V_out, drape)
 
     # 5. Cut exact garment silhouette on the high-resolution tailored surface
     obj = create_blender_obj(name, gltf_to_bl(V_out), tris_body.tolist())
@@ -2494,16 +2692,22 @@ def build_shoes_for_side(base, side: str, style: str, sole_h: float):
 
     # Graceful slim rounded-almond envelope (ZERO fat triangle / ZERO pointy flatiron beak!)
     cw_p = lat_mid - (0.050 * hw_base) * smoothstep(0.62, 1.0, u_p)
-    w_heel = (0.62 if is_dress else 0.66) + (0.34 if is_dress else 0.30) * smoothstep(0.10, 0.56, u_p)
+    w_heel = (0.70 if is_dress else 0.72) + (0.26 if is_dress else 0.24) * smoothstep(0.10, 0.56, u_p)
     arch_pinch = np.where(cf < 0.0, 0.16 if is_dress else 0.10, 0.06 if is_dress else 0.03) * np.exp(-((u_p - 0.35) / 0.12) ** 2)
     # Gentle rounded almond taper (NOT an aggressive sharp triangular pinch!)
     toe_slim = (0.11 if style == "oxford" else 0.07 if style == "loafer" else 0.04) * (smoothstep(0.66, 1.0, u_p) ** 1.15)
     w_env = np.maximum(0.50, w_heel - arch_pinch - toe_slim)
     # Slight super-elliptical fullness near the very front tip so overhead toe is a sleek rounded almond, not a sharp point!
     cf_round = np.sign(cf) * (np.abs(cf) ** (0.92 if is_dress else 0.88))
+    # Blunt, round heel cup: a 5:1 ellipse ends in a ~6 mm radius point (an awl-shaped heel seen from above / behind).
+    # Toward the heel tip both coordinates go super-elliptic, so the back reads as a ~3 cm radius U like a real last.
+    back_t = np.maximum(0.0, -sf)
+    p_back = 1.0 - (1.0 - 0.62) * back_t
+    sf_last = np.where(sf < 0.0, -(np.abs(sf) ** p_back), sf)
+    cf_round = np.where(back_t > 0.0, np.sign(cf) * (np.abs(cf) ** (p_back * (0.92 if is_dress else 0.88))), cf_round)
     l_asym = -0.018 * flen * np.maximum(0.0, cf) * smoothstep(0.54, 0.88, u_p) * (1.0 - smoothstep(0.88, 1.0, u_p))
     s_lat_last = cw_p + cf_round * (hw_base * w_env)
-    s_long_last = l_mid + sf * hl + l_asym
+    s_long_last = l_mid + sf_last * hl + l_asym
     u_last = np.clip((s_long_last - l_back) / flen, 0.0, 1.0)
 
     x_last, z_last = local_to_xz(s_long_last, s_lat_last)
@@ -2662,7 +2866,7 @@ def build_shoes_for_side(base, side: str, style: str, sole_h: float):
     # Precompute width & centerline vs longitudinal u in local frame for organic super-ellipse cross-section
     u_grid = np.linspace(0.0, 1.0, 41)
     cw_grid = lat_mid - (0.050 * hw_base) * smoothstep(0.62, 1.0, u_grid)
-    w_grid_base = (0.62 if is_dress else 0.66) + (0.34 if is_dress else 0.30) * smoothstep(0.10, 0.56, u_grid)
+    w_grid_base = (0.70 if is_dress else 0.72) + (0.26 if is_dress else 0.24) * smoothstep(0.10, 0.56, u_grid)
     w_grid_arch = (0.11 if is_dress else 0.06) * np.exp(-((u_grid - 0.35) / 0.12) ** 2)
     w_grid_toe = (0.11 if style == "oxford" else 0.07 if style == "loafer" else 0.04) * (smoothstep(0.66, 1.0, u_grid) ** 1.15)
     hw_grid = hw_base * np.maximum(0.50, w_grid_base - w_grid_arch - w_grid_toe)
@@ -3149,7 +3353,7 @@ def push_outside(obj_outer, V_inner_gl: np.ndarray, B: dict, gap: float = 0.004,
     print(f"    [Layering] moved {int(moved.sum())} verts of {obj_outer.name} outside the inner garment", flush=True)
 
 
-def build_top_garment(base, sleeve_end: float, hem_y: float, off_base: float, neck_r: float, neck_dip: float, sleeveless: bool = False, v_depth: float = 0.0, v_width: float = 0.08, front_bridge: float = 0.16, bending: float = 1.0, shrink: float = 0.0, solidify_t: float = 0.0020, hip_flare: float = 0.0, min_clear: float = 0.0040, extra_clearance_gl=None, extra_min_clear: float = 0.0, post_smooth_iters: int = 2, fitted_waist: bool = False, crew_scoop: bool = False, pre_solidify_cb=None, front_cutaway: float = 0.0, bridge_iters: int = 26, shoulder_pad: float = 0.0):
+def build_top_garment(base, sleeve_end: float, hem_y: float, off_base: float, neck_r: float, neck_dip: float, sleeveless: bool = False, v_depth: float = 0.0, v_width: float = 0.08, front_bridge: float = 0.16, bending: float = 1.0, shrink: float = 0.0, solidify_t: float = 0.0020, hip_flare: float = 0.0, min_clear: float = 0.0040, extra_clearance_gl=None, extra_min_clear: float = 0.0, post_smooth_iters: int = 2, fitted_waist: bool = False, crew_scoop: bool = False, pre_solidify_cb=None, front_cutaway: float = 0.0, bridge_iters: int = 26, shoulder_pad: float = 0.0, drape: dict | None = None):
     """Build a sleek, body-conforming upper garment directly from the 42k-vertex studio anatomy mesh.
 
     Eliminates floating barrel cages, voxel puffing, and cloth-sim lumps: fabric hugs shoulders, clavicles,
@@ -3249,13 +3453,14 @@ def build_top_garment(base, sleeve_end: float, hem_y: float, off_base: float, ne
         solidify_offset=0.85,
         post_smooth_iters=post_smooth_iters,
         pre_solidify_cb=pre_solidify_cb,
+        drape=drape,
     )
     if extra_clearance_gl is not None and extra_min_clear > 0.0:
         enforce_body_clearance(obj, extra_clearance_gl, extra_min_clear)
     return obj
 
 
-def build_bottom_garment(base, leg_end: float, waist_y: float, off_base: float, min_cuff_r: float = 0.050, cuff_ratio: float = 0.80, bending: float = 2.0, solidify_t: float = 0.0020, min_clear: float = 0.0025, short_hang: float = 0.75, bridge_iters: int = 34):
+def build_bottom_garment(base, leg_end: float, waist_y: float, off_base: float, min_cuff_r: float = 0.050, cuff_ratio: float = 0.80, bending: float = 2.0, solidify_t: float = 0.0020, min_clear: float = 0.0025, short_hang: float = 0.75, bridge_iters: int = 34, drape: dict | None = None):
     """Build sleek, body-conforming tailored trousers/shorts directly from the studio anatomy mesh."""
     B = base["bone_heads"]
     cx = B["pelvis"][0]
@@ -3307,6 +3512,7 @@ def build_bottom_garment(base, leg_end: float, waist_y: float, off_base: float, 
         solidify_t=solidify_t,
         solidify_offset=0.85,
         post_smooth_iters=2,
+        drape=drape,
     )
 
 
@@ -3516,11 +3722,13 @@ def build_outfit_character(base: dict, outfit_spec: dict):
         trousers = build_bottom_garment(
             base, leg_end=1.89, waist_y=j_hem + 0.018, off_base=0.0036,
             min_cuff_r=0.049 if is_f else 0.053, solidify_t=0.0018, bridge_iters=38,
+            drape={"legs": {"round": 0.30, "taper": 0.14, "t0": 0.10, "t1": 1.89}},
         )
         add_mesh_part(trousers, 0x262b35, 1.0)
         V_trousers_gl, _ = extract_obj_arrays(trousers)
 
         # 3. Structured tailored blazer jacket (neck_r cleanly outside white shirt collar -> ZERO dark rim inside collar!)
+        sh_y_s = 0.5 * (B["upperarm_l"][1] + B["upperarm_r"][1])
         j_obj = build_top_garment(
             base,
             sleeve_end=1.78,
@@ -3537,6 +3745,11 @@ def build_outfit_character(base: dict, outfit_spec: dict):
             shoulder_pad=0.0034,
             extra_clearance_gl=V_trousers_gl,
             extra_min_clear=0.0020,
+            drape={
+                "torso": {"k": 0.45 if is_f else 0.55, "slope": 0.80 if is_f else 0.60, "k_back": 0.30,
+                          "slope_back": 1.00, "y_top": sh_y_s + 0.02, "y_bot": j_hem - 0.01},
+                "arms": {"round": 0.28, "taper": 0.16, "t0": 0.22, "t1": 1.78},
+            },
         )
         add_mesh_part(j_obj, 0x2d3340, 0.95)
         lapels, front_btns, cuff_btns = build_suit_lapels_and_buttons(base, j_obj, v_bot_y, v_width, j_hem, collar_obj=collar)

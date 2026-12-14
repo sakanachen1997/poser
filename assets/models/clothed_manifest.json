@@ -1,7 +1,7 @@
 {
   "studio_male_tee_shorts": {
     "file": "studio_male_tee_shorts.glb",
-    "vertices": 60082,
+    "vertices": 60084,
     "triangles": 117724,
     "bones": 59,
     "morphTargets": [],
@@ -20,7 +20,7 @@
   },
   "studio_male_longsleeve_pants": {
     "file": "studio_male_longsleeve_pants.glb",
-    "vertices": 66036,
+    "vertices": 66038,
     "triangles": 129632,
     "bones": 59,
     "morphTargets": [],
@@ -39,8 +39,8 @@
   },
   "studio_male_suit": {
     "file": "studio_male_suit.glb",
-    "vertices": 70497,
-    "triangles": 133675,
+    "vertices": 70362,
+    "triangles": 133707,
     "bones": 59,
     "morphTargets": [],
     "heightMeters": 1.802,
@@ -58,7 +58,7 @@
   },
   "studio_female_tee_shorts": {
     "file": "studio_female_tee_shorts.glb",
-    "vertices": 59953,
+    "vertices": 59954,
     "triangles": 117466,
     "bones": 59,
     "morphTargets": [],
@@ -77,7 +77,7 @@
   },
   "studio_female_longsleeve_pants": {
     "file": "studio_female_longsleeve_pants.glb",
-    "vertices": 65937,
+    "vertices": 65938,
     "triangles": 129434,
     "bones": 59,
     "morphTargets": [],
@@ -96,8 +96,8 @@
   },
   "studio_female_suit": {
     "file": "studio_female_suit.glb",
-    "vertices": 70424,
-    "triangles": 133604,
+    "vertices": 70371,
+    "triangles": 133640,
     "bones": 59,
     "morphTargets": [],
     "heightMeters": 1.681,
@@ -115,8 +115,8 @@
   },
   "studio_female_uniform": {
     "file": "studio_female_uniform.glb",
-    "vertices": 71083,
-    "triangles": 133489,
+    "vertices": 71940,
+    "triangles": 135173,
     "bones": 59,
     "morphTargets": [],
     "heightMeters": 1.68,
