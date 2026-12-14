@@ -1,4 +1,5 @@
 """End-to-end verification: GLB audit, PowerShell server HTTP check, and headless Edge WebGL + DOM self-test."""
+import json
 import os
 import re
 import subprocess
@@ -52,18 +53,15 @@ def check_http_assets(base_url: str) -> None:
         "/assets/thumbs/hands_atlas.webp",
         "/assets/thumbs/props_atlas.webp",
         "/assets/props/manifest.json",
-        "/assets/props/wooden_chair.glb",
-        "/assets/props/office_chair.glb",
-        "/assets/props/lounge_sofa.glb",
-        "/assets/props/wooden_table.glb",
-        "/assets/props/single_bed.glb",
-        "/assets/props/bookshelf.glb",
-        "/assets/props/pistol_handgun.glb",
-        "/assets/props/knight_shield.glb",
-        "/assets/props/recurve_bow.glb",
-        "/assets/props/coffee_mug.glb",
         "/assets/models/studio_male.glb",
         "/assets/models/studio_female.glb",
+        "/assets/models/studio_male_tee_shorts.glb",
+        "/assets/models/studio_male_longsleeve_pants.glb",
+        "/assets/models/studio_male_suit.glb",
+        "/assets/models/studio_female_tee_shorts.glb",
+        "/assets/models/studio_female_longsleeve_pants.glb",
+        "/assets/models/studio_female_suit.glb",
+        "/assets/models/studio_female_uniform.glb",
         "/assets/models/male.glb",
         "/assets/models/female.glb",
         "/assets/models/male_pro.glb",
@@ -72,6 +70,9 @@ def check_http_assets(base_url: str) -> None:
         "/assets/models/female_anat.glb",
         "/assets/models/manifest.json",
     ]
+    # every prop GLB listed in the props manifest (Kenney + Poly Haven CC0)
+    props_manifest = json.loads((ROOT_DIR / "assets" / "props" / "manifest.json").read_text(encoding="utf-8"))
+    paths += [f"/assets/props/{info['file']}" for info in props_manifest.values()]
     for p in paths:
         with urllib.request.urlopen(base_url + p.lstrip("/"), timeout=5) as r:
             assert r.status == 200, f"HTTP {r.status} for {p}"

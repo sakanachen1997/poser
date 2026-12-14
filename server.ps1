@@ -1,6 +1,7 @@
 param(
     [int]$Port = 8080,
-    [switch]$OpenBrowser
+    [switch]$OpenBrowser,
+    [string]$Path = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -41,7 +42,7 @@ if (-not $listener) {
     exit 1
 }
 
-$url = "http://127.0.0.1:$Port/"
+$url = "http://127.0.0.1:$Port/$Path"
 Write-Host "PoseStudio local server running at $url"
 Write-Host "Root: $RootDir"
 Write-Host "Press Ctrl+C to stop."

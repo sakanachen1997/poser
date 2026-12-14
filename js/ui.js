@@ -93,6 +93,7 @@ export class StudioUI {
     this.btnObjRotate = document.getElementById('btn-obj-rotate');
     this.btnObjScale = document.getElementById('btn-obj-scale');
     this.btnObjGround = document.getElementById('btn-obj-ground');
+    this.btnObjVis = document.getElementById('btn-obj-vis');
     this.btnObjDelete = document.getElementById('btn-obj-delete');
     this.rngJx = document.getElementById('rng-jx');
     this.rngJy = document.getElementById('rng-jy');
@@ -184,7 +185,7 @@ export class StudioUI {
       btn.dataset.propType = spec.key;
       btn.title = spec.name;
       btn.setAttribute('aria-label', spec.name);
-      this._applyAtlasSprite(btn, './assets/thumbs/props_atlas.webp', allKeys.indexOf(spec.key), 6, 4);
+      this._applyAtlasSprite(btn, './assets/thumbs/props_atlas.webp', allKeys.indexOf(spec.key), 6, Math.ceil(allKeys.length / 6));
       btn.innerHTML = `<span class="thumb-label">${spec.name}</span>`;
       btn.addEventListener('click', () => {
         if (!this.propMgr) return;
@@ -825,6 +826,14 @@ export class StudioUI {
       this.history.push(this.captureSnapshot());
       this.showToast('已完成贴地校准');
     });
+    this.btnObjVis?.addEventListener('click', () => {
+      if (this.joints.selectionMode === 'figure') {
+        const fig = this.mannequinMgr.getActiveFigure();
+        if (fig) this._toggleFigureVisibility(fig.id);
+      } else if (this.joints.selectionMode === 'prop' && this.propMgr?.selectedPropId) {
+        this._togglePropVisibility(this.propMgr.selectedPropId);
+      }
+    });
     this.btnObjDelete.addEventListener('click', () => {
       if (this.joints.selectionMode === 'prop' && this.propMgr?.selectedPropId) {
         this.propMgr.removeProp(this.propMgr.selectedPropId);
@@ -908,6 +917,7 @@ export class StudioUI {
       this.btnObjRotate.style.display = 'none';
       this.btnObjScale.style.display = 'none';
       this.btnObjGround.style.display = 'none';
+      if (this.btnObjVis) this.btnObjVis.style.display = 'none';
       this.btnObjDelete.style.display = 'none';
     };
 
@@ -916,13 +926,19 @@ export class StudioUI {
     if (mode === 'figure') {
       const fig = this.mannequinMgr.getActiveFigure();
       const idx = fig ? this.mannequinMgr.figures.indexOf(fig) + 1 : 1;
-      this.jointBarName.textContent = `全身选中 · ${idx} 号人偶`;
+      const figHidden = fig && fig.visible === false;
+      this.jointBarName.textContent = `全身选中 · ${idx} 号人偶${figHidden ? '（已隐藏）' : ''}`;
       this.jointBar.classList.add('open');
       this.btnObjMove.style.display = 'inline-block';
       this.btnObjRotate.style.display = 'inline-block';
       this.btnObjMove.classList.toggle('active', this.joints.wholeTransformMode === 'translate');
       this.btnObjRotate.classList.toggle('active', this.joints.wholeTransformMode === 'rotate');
       this.btnObjGround.style.display = 'inline-block';
+      if (this.btnObjVis) {
+        this.btnObjVis.style.display = 'inline-block';
+        this.btnObjVis.textContent = figHidden ? '显示' : '隐藏';
+        this.btnObjVis.classList.toggle('active', !!figHidden);
+      }
       this.btnBodyFlip.style.display = 'inline-block';
       if (this.mannequinMgr.figures.length > 1) this.btnObjDelete.style.display = 'inline-block';
       this.figYRotRow.style.display = 'flex';
@@ -938,7 +954,8 @@ export class StudioUI {
         this.jointBar.classList.remove('open');
         return;
       }
-      this.jointBarName.textContent = `道具 · ${prop.label}${prop.attachTo ? '（已绑定手掌）' : ''}`;
+      const propHidden = !prop.visible;
+      this.jointBarName.textContent = `道具 · ${prop.label}${prop.attachTo ? '（已绑定手掌）' : ''}${propHidden ? '（已隐藏）' : ''}`;
       this.jointBar.classList.add('open');
       if (!prop.attachTo) {
         this.btnObjMove.style.display = 'inline-block';
@@ -948,6 +965,11 @@ export class StudioUI {
         this.btnObjRotate.classList.toggle('active', this.joints.propTransformMode === 'rotate');
         this.btnObjScale.classList.toggle('active', this.joints.propTransformMode === 'scale');
         this.btnObjGround.style.display = 'inline-block';
+      }
+      if (this.btnObjVis) {
+        this.btnObjVis.style.display = 'inline-block';
+        this.btnObjVis.textContent = propHidden ? '显示' : '隐藏';
+        this.btnObjVis.classList.toggle('active', propHidden);
       }
       this.btnObjDelete.style.display = 'inline-block';
       this.syncPropsPanel();
@@ -1048,6 +1070,7 @@ export class StudioUI {
         const key = btn.dataset.model;
         await this.mannequinMgr.switchActiveModel(key);
         this.syncGenderButtons();
+        this.syncOutfitButtons();
         this.joints.deselectJoint();
         this.history.push(this.captureSnapshot());
         const label = btn.querySelector('span')?.textContent || key;
@@ -1114,16 +1137,105 @@ export class StudioUI {
     rngHead.addEventListener('change', () => this.history.push(this.captureSnapshot()));
   }
 
+  _eyeIconSvg(visible) {
+    return visible
+      ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>'
+      : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.77 21.77 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 7 11 7a21.8 21.8 0 0 1-3.16 4.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+  }
+
+  _toggleFigureVisibility(figId) {
+    const fig = this.mannequinMgr.getFigure(figId);
+    if (!fig) return;
+    const idx = this.mannequinMgr.figures.indexOf(fig) + 1;
+    const nowVis = this.mannequinMgr.toggleFigureVisible(figId);
+    this.joints.syncVisibilityState();
+    this.syncGenderButtons();
+    this.syncJointBar();
+    this.history.push(this.captureSnapshot());
+    this.showToast(nowVis ? `已显示 ${idx} 号人偶` : `已隐藏 ${idx} 号人偶`);
+  }
+
+  _togglePropVisibility(propId) {
+    const prop = this.propMgr?.getProp(propId);
+    if (!prop) return;
+    const nowVis = this.propMgr.togglePropVisible(propId);
+    this.joints.syncVisibilityState();
+    this.syncPropsPanel();
+    this.syncJointBar();
+    this.history.push(this.captureSnapshot());
+    this.showToast(nowVis ? `已显示道具：${prop.label}` : `已隐藏道具：${prop.label}`);
+  }
+
+  syncVisibilityList() {
+    const box = document.getElementById('scene-visibility-list');
+    if (!box) return;
+    box.innerHTML = '';
+    const activeFig = this.mannequinMgr.getActiveFigure();
+    this.mannequinMgr.figures.forEach((f, i) => {
+      const vis = f.visible !== false;
+      const row = document.createElement('div');
+      row.className = `item-vis-row${vis ? '' : ' is-hidden-item'}`;
+      const mainBtn = document.createElement('button');
+      mainBtn.className = `mini-btn item-main-btn${activeFig && f.id === activeFig.id && this.joints.selectionMode !== 'prop' ? ' active' : ''}`;
+      const mLabel = MODEL_CATALOG[f.modelKey]?.label || f.modelKey;
+      mainBtn.textContent = `人偶 ${i + 1} · ${mLabel.replace('Blender ', '')}`;
+      mainBtn.addEventListener('click', () => {
+        this.joints.selectWholeFigure(f.id, this.joints.wholeTransformMode);
+        this.syncGenderButtons();
+      });
+      const eyeBtn = document.createElement('button');
+      eyeBtn.className = `vis-eye-btn${vis ? '' : ' is-hidden'}`;
+      eyeBtn.title = vis ? '隐藏此人偶' : '显示此人偶';
+      eyeBtn.setAttribute('aria-label', eyeBtn.title);
+      eyeBtn.dataset.visFigure = f.id;
+      eyeBtn.innerHTML = this._eyeIconSvg(vis);
+      eyeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._toggleFigureVisibility(f.id);
+      });
+      row.append(mainBtn, eyeBtn);
+      box.appendChild(row);
+    });
+    if (this.propMgr && this.propMgr.props.length > 0) {
+      const selProp = this.propMgr.getSelectedProp();
+      for (const p of this.propMgr.props) {
+        const vis = p.visible !== false;
+        const row = document.createElement('div');
+        row.className = `item-vis-row${vis ? '' : ' is-hidden-item'}`;
+        const mainBtn = document.createElement('button');
+        mainBtn.className = `mini-btn item-main-btn${selProp && selProp.id === p.id ? ' active' : ''}`;
+        const tag = p.attachTo === 'hand_l' ? ' · 左手' : p.attachTo === 'hand_r' ? ' · 右手' : '';
+        mainBtn.textContent = `道具 · ${p.label}${tag}`;
+        mainBtn.addEventListener('click', () => {
+          this.joints.selectProp(p.id);
+          this.syncPropsPanel();
+        });
+        const eyeBtn = document.createElement('button');
+        eyeBtn.className = `vis-eye-btn${vis ? '' : ' is-hidden'}`;
+        eyeBtn.title = vis ? '隐藏此道具' : '显示此道具';
+        eyeBtn.setAttribute('aria-label', eyeBtn.title);
+        eyeBtn.dataset.visProp = p.id;
+        eyeBtn.innerHTML = this._eyeIconSvg(vis);
+        eyeBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this._togglePropVisibility(p.id);
+        });
+        row.append(mainBtn, eyeBtn);
+        box.appendChild(row);
+      }
+    }
+  }
+
   syncGenderButtons() {
     const fig = this.mannequinMgr.getActiveFigure();
     if (!fig) return;
     document.querySelectorAll('#model-select-grid [data-model]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.model === fig.modelKey);
+      btn.classList.toggle('active', !fig.clothed && btn.dataset.model === fig.modelKey);
     });
     const idx = this.mannequinMgr.figures.indexOf(fig) + 1;
     const entry = MODEL_CATALOG[fig.modelKey];
     document.getElementById('active-figure-label').textContent =
-      `当前选中：${idx} 号人偶（${(entry && entry.label) || fig.modelKey}）`;
+      `当前选中：${idx} 号人偶（${(entry && entry.label) || fig.modelKey}${fig.visible === false ? ' · 已隐藏' : ''}）`;
     document.getElementById('rng-muscle').value = fig.muscleTension ?? 1.0;
     document.getElementById('val-muscle').textContent = `${Math.round((fig.muscleTension ?? 1.0) * 100)}%`;
     document.getElementById('rng-scale').value = fig.scale;
@@ -1135,18 +1247,33 @@ export class StudioUI {
     if (figList) {
       figList.innerHTML = '';
       this.mannequinMgr.figures.forEach((f, i) => {
+        const vis = f.visible !== false;
+        const row = document.createElement('div');
+        row.className = `item-vis-row${vis ? '' : ' is-hidden-item'}`;
         const b = document.createElement('button');
-        b.className = `mini-btn${f.id === fig.id ? ' active' : ''}`;
-        b.style.padding = '7px 6px';
+        b.className = `mini-btn item-main-btn${f.id === fig.id ? ' active' : ''}`;
         const mLabel = MODEL_CATALOG[f.modelKey]?.label || f.modelKey;
         b.textContent = `${i + 1}号 · ${mLabel.replace('Blender ', '')}`;
         b.addEventListener('click', () => {
           this.joints.selectWholeFigure(f.id, this.joints.wholeTransformMode);
           this.syncGenderButtons();
+          this.syncOutfitButtons();
         });
-        figList.appendChild(b);
+        const eye = document.createElement('button');
+        eye.className = `vis-eye-btn${vis ? '' : ' is-hidden'}`;
+        eye.title = vis ? '隐藏此人偶' : '显示此人偶';
+        eye.setAttribute('aria-label', eye.title);
+        eye.dataset.visFigure = f.id;
+        eye.innerHTML = this._eyeIconSvg(vis);
+        eye.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this._toggleFigureVisibility(f.id);
+        });
+        row.append(b, eye);
+        figList.appendChild(row);
       });
     }
+    this.syncVisibilityList();
   }
 
   _bindPosesTab() {
@@ -1330,6 +1457,11 @@ export class StudioUI {
       this.propMgr.snapPropToGround(prop.id);
       this.history.push(this.captureSnapshot());
     });
+    document.getElementById('btn-prop-vis')?.addEventListener('click', () => {
+      const prop = this.propMgr?.getSelectedProp();
+      if (!prop) return;
+      this._togglePropVisibility(prop.id);
+    });
     document.getElementById('btn-prop-delete')?.addEventListener('click', () => {
       const prop = this.propMgr?.getSelectedProp();
       if (!prop) return;
@@ -1350,26 +1482,45 @@ export class StudioUI {
       listEl.innerHTML = '<div class="card-sub" style="grid-column:1/-1;">暂无场景道具，可点击上方添加</div>';
     } else {
       for (const p of this.propMgr.props) {
+        const vis = p.visible !== false;
+        const row = document.createElement('div');
+        row.className = `item-vis-row${vis ? '' : ' is-hidden-item'}`;
         const b = document.createElement('button');
-        b.className = `mini-btn${sel && sel.id === p.id ? ' active' : ''}`;
-        b.style.padding = '7px 6px';
+        b.className = `mini-btn item-main-btn${sel && sel.id === p.id ? ' active' : ''}`;
         const tag = p.attachTo === 'hand_l' ? ' · 左手' : p.attachTo === 'hand_r' ? ' · 右手' : '';
         b.textContent = `${p.label}${tag}`;
         b.addEventListener('click', () => {
           this.joints.selectProp(p.id);
           this.syncPropsPanel();
         });
-        listEl.appendChild(b);
+        const eye = document.createElement('button');
+        eye.className = `vis-eye-btn${vis ? '' : ' is-hidden'}`;
+        eye.title = vis ? '隐藏此道具' : '显示此道具';
+        eye.setAttribute('aria-label', eye.title);
+        eye.dataset.visProp = p.id;
+        eye.innerHTML = this._eyeIconSvg(vis);
+        eye.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this._togglePropVisibility(p.id);
+        });
+        row.append(b, eye);
+        listEl.appendChild(row);
       }
     }
+    this.syncVisibilityList();
     if (!sel) {
       inspEl.style.display = 'none';
       return;
     }
     inspEl.style.display = 'flex';
-    document.getElementById('prop-selected-name').textContent = sel.label;
+    document.getElementById('prop-selected-name').textContent = `${sel.label}${sel.visible ? '' : '（已隐藏）'}`;
     document.getElementById('prop-attach-status').textContent =
       sel.attachTo === 'hand_l' ? '已绑至左手' : sel.attachTo === 'hand_r' ? '已绑至右手' : '自由放置';
+    const btnPropVis = document.getElementById('btn-prop-vis');
+    if (btnPropVis) {
+      btnPropVis.textContent = sel.visible ? '隐藏道具' : '显示道具';
+      btnPropVis.classList.toggle('active', !sel.visible);
+    }
     document.getElementById('btn-prop-free').classList.toggle('active', !sel.attachTo);
     document.getElementById('btn-prop-bind-l').classList.toggle('active', sel.attachTo === 'hand_l');
     document.getElementById('btn-prop-bind-r').classList.toggle('active', sel.attachTo === 'hand_r');
@@ -1486,6 +1637,26 @@ export class StudioUI {
     document.getElementById('chk-wireframe').addEventListener('change', (e) => {
       this.mannequinMgr.setWireframe(e.target.checked);
     });
+
+    document.querySelectorAll('#outfit-grid .card-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        await this.mannequinMgr.setOutfit(btn.dataset.outfit);
+        this.joints.deselectJoint();
+        this.syncGenderButtons();
+        this.syncOutfitButtons();
+        this.history.push(this.captureSnapshot());
+      });
+    });
+  }
+
+  /** Highlight the outfit button of the outfit currently worn (js/garments.js OUTFITS). */
+  syncOutfitButtons() {
+    const fig = this.mannequinMgr.getActiveFigure();
+    let key = 'none';
+    if (fig && fig.clothed) {
+      key = this.mannequinMgr.outfitKey === 'formal' ? 'formal' : (fig.outfitKey || this.mannequinMgr.outfitKey || 'none');
+    }
+    document.querySelectorAll('#outfit-grid .card-btn').forEach((b) => b.classList.toggle('active', b.dataset.outfit === key));
   }
 
   _bindHistory() {

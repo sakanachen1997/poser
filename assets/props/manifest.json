@@ -1,17 +1,4 @@
 {
-  "wooden_chair": {
-    "file": "wooden_chair.glb",
-    "verts": 230,
-    "tris": 170,
-    "sizeMeters": [
-      0.4,
-      0.94,
-      0.4
-    ],
-    "sourceRepo": "https://github.com/shorepine/kenney",
-    "sourcePath": "3d/furniture/chair.glb",
-    "license": "CC0 1.0 Universal (Kenney.nl)"
-  },
   "office_chair": {
     "file": "office_chair.glb",
     "verts": 1698,
@@ -23,71 +10,6 @@
     ],
     "sourceRepo": "https://github.com/shorepine/kenney",
     "sourcePath": "3d/furniture/chairDesk.glb",
-    "license": "CC0 1.0 Universal (Kenney.nl)"
-  },
-  "lounge_sofa": {
-    "file": "lounge_sofa.glb",
-    "verts": 392,
-    "tris": 128,
-    "sizeMeters": [
-      1.62,
-      0.7604,
-      0.6778
-    ],
-    "sourceRepo": "https://github.com/shorepine/kenney",
-    "sourcePath": "3d/furniture/loungeSofa.glb",
-    "license": "CC0 1.0 Universal (Kenney.nl)"
-  },
-  "wooden_table": {
-    "file": "wooden_table.glb",
-    "verts": 380,
-    "tris": 198,
-    "sizeMeters": [
-      1.433,
-      0.75,
-      0.7654
-    ],
-    "sourceRepo": "https://github.com/shorepine/kenney",
-    "sourcePath": "3d/furniture/desk.glb",
-    "license": "CC0 1.0 Universal (Kenney.nl)"
-  },
-  "single_bed": {
-    "file": "single_bed.glb",
-    "verts": 768,
-    "tris": 214,
-    "sizeMeters": [
-      1.0151,
-      0.6667,
-      2.0
-    ],
-    "sourceRepo": "https://github.com/shorepine/kenney",
-    "sourcePath": "3d/furniture/bedSingle.glb",
-    "license": "CC0 1.0 Universal (Kenney.nl)"
-  },
-  "bookshelf": {
-    "file": "bookshelf.glb",
-    "verts": 400,
-    "tris": 320,
-    "sizeMeters": [
-      0.7818,
-      1.72,
-      0.4886
-    ],
-    "sourceRepo": "https://github.com/shorepine/kenney",
-    "sourcePath": "3d/furniture/bookcaseOpen.glb",
-    "license": "CC0 1.0 Universal (Kenney.nl)"
-  },
-  "pistol_handgun": {
-    "file": "pistol_handgun.glb",
-    "verts": 632,
-    "tris": 368,
-    "sizeMeters": [
-      0.25,
-      0.1848,
-      0.0922
-    ],
-    "sourceRepo": "https://github.com/shorepine/kenney",
-    "sourcePath": "3d/blaster/blaster-b.glb",
     "license": "CC0 1.0 Universal (Kenney.nl)"
   },
   "knight_shield": {
@@ -128,5 +50,411 @@
     "sourceRepo": "https://github.com/shorepine/kenney",
     "sourcePath": "3d/food/mug.glb",
     "license": "CC0 1.0 Universal (Kenney.nl)"
+  },
+  "hq_dining_chair": {
+    "file": "hq_dining_chair.glb",
+    "verts": 7771,
+    "tris": 13999,
+    "sizeMeters": [
+      0.4336,
+      0.9734,
+      0.5764
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/dining_chair_02",
+    "author": "James Ray Cock",
+    "license": "CC0-1.0"
+  },
+  "hq_armchair": {
+    "file": "hq_armchair.glb",
+    "verts": 4486,
+    "tris": 8916,
+    "sizeMeters": [
+      0.8203,
+      1.0229,
+      0.9866
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/modern_arm_chair_01",
+    "author": "Vibrant Nordic",
+    "license": "CC0-1.0"
+  },
+  "hq_rocking_chair": {
+    "file": "hq_rocking_chair.glb",
+    "verts": 6159,
+    "tris": 11866,
+    "sizeMeters": [
+      0.7081,
+      0.9949,
+      0.8335
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/Rockingchair_01",
+    "author": "Jorge Camacho",
+    "license": "CC0-1.0"
+  },
+  "hq_plastic_chair": {
+    "file": "hq_plastic_chair.glb",
+    "verts": 1660,
+    "tris": 3356,
+    "sizeMeters": [
+      0.6419,
+      0.8798,
+      0.6276
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/plastic_monobloc_chair_01",
+    "author": "Kuutti Siitonen",
+    "license": "CC0-1.0"
+  },
+  "hq_wooden_stool": {
+    "file": "hq_wooden_stool.glb",
+    "verts": 5493,
+    "tris": 10946,
+    "sizeMeters": [
+      0.4254,
+      0.4374,
+      0.4424
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/wooden_stool_01",
+    "author": "Kuutti Siitonen",
+    "license": "CC0-1.0"
+  },
+  "hq_bar_stool": {
+    "file": "hq_bar_stool.glb",
+    "verts": 8282,
+    "tris": 14372,
+    "sizeMeters": [
+      0.4832,
+      0.7505,
+      0.486
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/bar_chair_round_01",
+    "author": "Dairon Sanchez",
+    "license": "CC0-1.0"
+  },
+  "hq_sofa": {
+    "file": "hq_sofa.glb",
+    "verts": 1387,
+    "tris": 2728,
+    "sizeMeters": [
+      1.8072,
+      0.7095,
+      0.8178
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/sofa_02",
+    "author": "Kirill Sannikov",
+    "license": "CC0-1.0"
+  },
+  "hq_ottoman": {
+    "file": "hq_ottoman.glb",
+    "verts": 2202,
+    "tris": 4240,
+    "sizeMeters": [
+      0.8846,
+      0.6243,
+      0.6211
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/Ottoman_01",
+    "author": "Caspian Fortune",
+    "license": "CC0-1.0"
+  },
+  "hq_bench": {
+    "file": "hq_bench.glb",
+    "verts": 315,
+    "tris": 630,
+    "sizeMeters": [
+      1.1649,
+      0.8893,
+      0.4965
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/painted_wooden_bench",
+    "author": "Kirill Sannikov",
+    "license": "CC0-1.0"
+  },
+  "hq_round_table": {
+    "file": "hq_round_table.glb",
+    "verts": 2318,
+    "tris": 4254,
+    "sizeMeters": [
+      0.7962,
+      0.746,
+      0.7962
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/round_wooden_table_02",
+    "author": "Ulan Cabanilla",
+    "license": "CC0-1.0"
+  },
+  "hq_coffee_table": {
+    "file": "hq_coffee_table.glb",
+    "verts": 2222,
+    "tris": 4504,
+    "sizeMeters": [
+      1.2018,
+      0.39,
+      0.6
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/modern_coffee_table_01",
+    "author": "Amin",
+    "license": "CC0-1.0"
+  },
+  "hq_school_desk": {
+    "file": "hq_school_desk.glb",
+    "verts": 2262,
+    "tris": 4160,
+    "sizeMeters": [
+      0.7118,
+      0.8826,
+      0.546
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/SchoolDesk_01",
+    "author": "Ethan Place",
+    "license": "CC0-1.0"
+  },
+  "hq_office_desk": {
+    "file": "hq_office_desk.glb",
+    "verts": 3599,
+    "tris": 6898,
+    "sizeMeters": [
+      2.0,
+      0.7875,
+      0.9472
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/metal_office_desk",
+    "author": "Ulan Cabanilla",
+    "license": "CC0-1.0"
+  },
+  "hq_side_table": {
+    "file": "hq_side_table.glb",
+    "verts": 1708,
+    "tris": 2756,
+    "sizeMeters": [
+      0.55,
+      0.5507,
+      0.45
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/side_table_01",
+    "author": "James Ray Cock",
+    "license": "CC0-1.0"
+  },
+  "hq_bookshelf": {
+    "file": "hq_bookshelf.glb",
+    "verts": 5963,
+    "tris": 10106,
+    "sizeMeters": [
+      1.374,
+      2.0634,
+      0.5813
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/wooden_bookshelf_worn",
+    "author": "Ulan Cabanilla",
+    "license": "CC0-1.0"
+  },
+  "hq_bed": {
+    "file": "hq_bed.glb",
+    "verts": 9257,
+    "tris": 16000,
+    "sizeMeters": [
+      1.4938,
+      1.5336,
+      2.04
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/GothicBed_01",
+    "author": "Kirill Sannikov",
+    "license": "CC0-1.0"
+  },
+  "hq_drawer_cabinet": {
+    "file": "hq_drawer_cabinet.glb",
+    "verts": 7465,
+    "tris": 14000,
+    "sizeMeters": [
+      1.1411,
+      1.8813,
+      0.4881
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/drawer_cabinet",
+    "author": "Ulan Cabanilla",
+    "license": "CC0-1.0"
+  },
+  "hq_desk_lamp": {
+    "file": "hq_desk_lamp.glb",
+    "verts": 7064,
+    "tris": 14000,
+    "sizeMeters": [
+      0.6139,
+      0.8926,
+      0.2018
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/desk_lamp_arm_01",
+    "author": "Yann Kervran, Kuutti Siitonen",
+    "license": "CC0-1.0"
+  },
+  "hq_teacup": {
+    "file": "hq_teacup.glb",
+    "verts": 2078,
+    "tris": 4156,
+    "sizeMeters": [
+      0.1069,
+      0.0674,
+      0.133
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/tea_set_01",
+    "author": "James Ray Cock, Rico Cilliers, Jurita Burger",
+    "license": "CC0-1.0"
+  },
+  "hq_teapot": {
+    "file": "hq_teapot.glb",
+    "verts": 6000,
+    "tris": 12000,
+    "sizeMeters": [
+      0.1648,
+      0.1643,
+      0.2678
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/tea_set_01",
+    "author": "James Ray Cock, Rico Cilliers, Jurita Burger",
+    "license": "CC0-1.0"
+  },
+  "hq_book": {
+    "file": "hq_book.glb",
+    "verts": 1744,
+    "tris": 3392,
+    "sizeMeters": [
+      0.1631,
+      0.0387,
+      0.2374
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/book_encyclopedia_set_01",
+    "author": "John Malcolm",
+    "license": "CC0-1.0"
+  },
+  "hq_wine_bottle": {
+    "file": "hq_wine_bottle.glb",
+    "verts": 3301,
+    "tris": 6520,
+    "sizeMeters": [
+      0.0745,
+      0.298,
+      0.0745
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/wine_bottles_01",
+    "author": "Rico Cilliers, Jurita Burger",
+    "license": "CC0-1.0"
+  },
+  "hq_ukulele": {
+    "file": "hq_ukulele.glb",
+    "verts": 5060,
+    "tris": 8912,
+    "sizeMeters": [
+      0.527,
+      0.1779,
+      0.0508
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/Ukulele_01",
+    "author": "Joseph Burgan",
+    "license": "CC0-1.0"
+  },
+  "hq_camera": {
+    "file": "hq_camera.glb",
+    "verts": 7487,
+    "tris": 13999,
+    "sizeMeters": [
+      0.1473,
+      0.0776,
+      0.0888
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/Camera_01",
+    "author": "Rajil Jose Macatangay",
+    "license": "CC0-1.0"
+  },
+  "hq_lantern": {
+    "file": "hq_lantern.glb",
+    "verts": 7066,
+    "tris": 14000,
+    "sizeMeters": [
+      0.1221,
+      0.2942,
+      0.0971
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/Lantern_01",
+    "author": "Rajil Jose Macatangay",
+    "license": "CC0-1.0"
+  },
+  "hq_pistol": {
+    "file": "hq_pistol.glb",
+    "verts": 3907,
+    "tris": 7554,
+    "sizeMeters": [
+      0.2219,
+      0.1295,
+      0.0318
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/service_pistol",
+    "author": "Mateusz Sadek",
+    "license": "CC0-1.0"
+  },
+  "hq_rifle": {
+    "file": "hq_rifle.glb",
+    "verts": 8873,
+    "tris": 15999,
+    "sizeMeters": [
+      1.231,
+      0.2045,
+      0.0666
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/bolt_action_rifle_7_62",
+    "author": "Mateusz Sadek",
+    "license": "CC0-1.0"
+  },
+  "hq_magnifier": {
+    "file": "hq_magnifier.glb",
+    "verts": 3677,
+    "tris": 7240,
+    "sizeMeters": [
+      0.1321,
+      0.2716,
+      0.0267
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/magnifying_glass_01",
+    "author": "Nazar Borodavka",
+    "license": "CC0-1.0"
+  },
+  "hq_binoculars": {
+    "file": "hq_binoculars.glb",
+    "verts": 6101,
+    "tris": 12000,
+    "sizeMeters": [
+      0.1523,
+      0.0637,
+      0.1177
+    ],
+    "sourceRepo": "Poly Haven (polyhaven.com)",
+    "sourcePath": "https://polyhaven.com/a/binoculars",
+    "author": "Derek Wight",
+    "license": "CC0-1.0"
   }
 }

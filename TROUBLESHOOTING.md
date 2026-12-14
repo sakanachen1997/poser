@@ -22,12 +22,24 @@
 | `cross_legged` | `&probe=cross_legged&abd=45&elev=-10&knee=140&cross=0.35&tilt=-14&foot=-30,0,0&clamp=1` | 按目标几何（大腿方向、膝屈曲、骨盆后倾）反解髋 / 膝角度，同时输出 swing-twist 和关节坐标，以及当前限位会夹掉多少。`clamp=0` 看理想姿势，`clamp=1` 看用户实际能摆到的姿势。可照此为其他姿势写反解探针 |
 | `foot_drag_cross` | `&probe=foot_drag_cross&leg=l` | 用真实拖拽路径（`beginHandleDrag` / `dragHandleTo`）把脚从伸腿拖到盘腿位置，输出脚 / 膝误差和每步膝盖位移。检查交互手感（会不会跳、能不能到位）时，照此模拟拖拽，不要只测最终姿势 |
 | `foot_grab` | `&probe=foot_grab&pose=seated&leg=l&knee=40&dx=0.01` | 先把膝盖绕"髋 → 踝"连线外转，再抓住脚腕推一点，看膝盖会不会弹。`dx=0.0001` 检查只按住不动时有没有跳变 |
-| `worst_edges` | `&probe=worst_edges&ymin=&ymax=&n=8`，配合 `--dump-dom` 读 `<pre id="debug-out">` | 拉伸比最大的边，以及两端顶点的骨骼权重。能直接看出"相邻两顶点权重突变" |
+| `worst_edges` | `&probe=worst_edges&ymin=&ymax=&n=8`，配合 `--dump-dom` 读 `<pre id="debug-out">` | 拉伸比最大的边，以及两端顶点的骨骼权重。能直接看出"相邻两顶点权重突变"。`&dqs=0` 按 LBS 计算 |
+| `region_audit` | `?model=studio_male&probe=region_audit&top=3`（可加 `&poses=seated,kneel`） | 遍历全部预设，按关节区域（肩 / 肘 / 腕 / 颈 / 腰 / 髋 / 膝 / 踝）报最大边拉伸比和最小局部面积比，以及出现在哪个姿势。**排查"还有哪里会出同类问题"时先跑它**，修改前后各跑一次对比 |
+| `weight_jumps` | `&probe=weight_jumps&n=20`（`&skip=_addShoulderHelpers` 关掉某个加载步骤后再扫） | 静止姿势下全身每条边两端的权重差（按每毫米排序、5 cm 聚类）。不用摆姿势就能找出所有"相邻顶点权重突变"；`skip` 用来判断突变是哪个加载步骤引入的。指节处的大跳变是正常的（指节近似刚性） |
+| `abs_stretch` | `&probe=abs_stretch`（`&case=current` 用当前 `pose` / `posefile`） | 自检 v7.1 极限抬臂姿势（或当前姿势）里绝对拉伸最大的边及其权重，用来追查 `unclamped170StretchCm` 的变化 |
+| `arm_grab` | `&probe=arm_grab&pose=thinker&arm=l&elbow=40&dx=0.01`（`&nooffset=1` 看去掉修复时的跳变） | `foot_grab` 的手臂版：先把肘绕"肩 → 腕"连线转开，再抓手腕推一点 |
+| `morphs` | `&probe=morphs`（`&zero=*` 或 `&zero=deltoid_r,overcross_r`） | 列出当前姿势下生效的矫正 / 肌肉形变；`zero` 之后截图同一 URL，判断伪影是否来自形变目标 |
+| `hand_axes` | `&probe=hand_axes&side=r`（可加 `&pose=` `&hand=`） | 手骨局部 X / Y / Z 轴分别对应拇指侧 / 手指方向 / 掌心的程度。设定道具 `handRotDeg` 前先跑它（右手：+X 拇指侧、+Y 指向手指、+Z 掌心） |
+| `bone_names` | `&probe=bone_names` | 骨骼名、静止位置、网格顶点数 / 属性 / 形变目标数 |
+| `garment_debug` | `&probe=garment_debug`（可加 `&pose=`） | 衣服生成读到的坐标系：bindMatrix、骨骼静止位置、身体外的离群顶点。摆姿势前后对比，可发现"静止数据"是否被姿势污染 |
+| `garment_field` | `&probe=garment_field&outfit=tee_shorts&piece=0` | 按身体区域统计衣服切割场：每个区域保留了多少顶点、场值范围。某个区域整块被保留或被切掉，说明 `pieceField()` 对应的那一项有问题 |
+| `garment_landmarks` | `&probe=garment_landmarks`（换 `model=` 对比） | 衣服定位依据的静止姿势骨骼高度、裆部最低点、胸前最前点。调整下摆 / 领口 / 裙长参数前先看 |
+| `transplant_debug` | `?model=studio_male_tee_shorts&probe=transplant_debug&pose=reach_high&ymin=1.1&ymax=1.6`（`&transplant=0` 对比旧绑定） | 穿衣模型移植绑定后拉伸最大的边：两端离裸模皮肤的距离、是布料还是露出的皮肤、权重、移植的形变列表。耗时看控制台 `[rig transplant]` 一行（`--virtual-time-budget` 下 `performance.now()` 不走，要用真实时间跑） |
+| `skirt_rig` | `&probe=skirt_rig&outfit=dress&pose=walk_stride` | 裙骨的摆角，以及被身体顶穿的裙片顶点（CPU 蒙皮，按圈 / 角度 / 权重抽样）。腿穿出裙子时用它判断是权重过渡太慢还是骨骼角度不对 |
 
 ### 1.3 逐项排除
 依次关掉以下各项，看伪影是否消失：
-- 矫正形变（overhead / elbow / 肌肉）；
-- DQS（`setSkinningBlend(0)` 切到 LBS）；
+- 矫正形变（overhead / elbow / 肌肉；`&probe=morphs&zero=*`）；
+- DQS（`setSkinningBlend(0)` 切到 LBS，URL 用 `&dqs=0`）；
 - 细节法线贴图（`&detail=0`）；
 - 改变相关关节的扭转角。
 
@@ -70,6 +82,12 @@
   3. 最后才把最弱的影响并入辅助骨。
 
   直接丢弃最弱的影响，或把锁骨并入脊柱这类跨组合并，都会让相邻顶点被撕开。实测极限姿势的边拉伸会从 4.3 cm 升到 6.9–8.0 cm。
+- **合并规则本身必须对权重连续**（v8.6）。"把弱的并给同组里强的"在两根骨骼权重相近处会翻转：相邻两个顶点一个 0.98 给 `upperarm`、一个 0.98 给 `upperarm_roll`（7 mm 内），`spine_02 / spine_03` 也是 0.6 ↔ 0.6（10 mm 内），`roll` 骨反向滚转时被撕开（`weight_jumps` 能直接扫出来）。现在的做法：
+  1. 合并方向固定（`spine_02 → spine_03`、`upperarm → upperarm_roll`，取离关节近、本区域本来就占主导的一侧）；
+  2. 合并量 = 原权重 × `smoothstep(0, 0.04, 第 5 大权重)`，溢出越多合并越多，没有溢出就不动；
+  3. 还超过 4 根时用 `softCapInfluences`：保留的 4 个都减去第 5 大的权重再归一化，被去掉的骨骼恰好在离开前 4 名时降到 0；
+  4. 辅助骨权重从 0 平滑淡入（`m × smoothstep(0.002, 0.012, m)`），不要用 `if (m < 0.01) continue` 这种阈值。
+- 软上限**只用在确实会溢出的局部**。试过把 `_refineBodyWeights` 最后的 top-4 截断也全部换成软上限：减去第 5 大权重会让小权重相对失真，`unclamped170StretchCm` 从 4.0 升到 6.1，不做组内合并时 `handup` 检查直接失败（6.3 cm）。那里已有针对已知截断台阶的 C1 折叠，保持原样。
 - **适用位置**：肩，以及将来可能需要的髋 / 腹股沟（大腿与骨盆）、膝窝、腕。辅助骨只加在蒙皮骨架里，不进入 `fig.bones`，不产生控制点，也不影响姿势导出。
 
 ### 2.3 静止姿势烘焙的细节"粘"在皮肤上 → 按区域衰减
@@ -94,6 +112,8 @@
   - 改完用探针逐个检查已有预设的夹取量，确认没有回归。
   - 外展 ±90° 附近是坐标奇异点，写测试时避开。
 
+- **由扭转量驱动的其他东西也要换坐标系**（v8.6）：扭转辅助骨、肌肉 / 矫正形变的驱动量，只要读的是 swing-twist 的 `ty`，就会在屈 + 展组合位置多读几十度。例如髋改用解剖坐标限位后，`thigh_roll` 仍按 `ty` 反向滚转：盘腿时 `ty ≈ −123°`，解剖外旋只有约 −80°，大腿上段被多拧约 27°。改成读 `hipJCSFromST(...).rot`。上臂仍用 swing-twist 加"抬高后衰减"的近似（`updateTwistBones`），以后给肩改解剖坐标时要一起改。
+
 ### 2.6 同一公式有多份副本 → 改一处要同步所有副本
 - 例如锁骨节律 `_rhythmQuat`（`js/joints.js`）在 `_addOverheadCorrectives`（`js/mannequin.js`）里有一份副本，用于烘焙关键姿势。只改一处，矫正形变就会烘焙在错误的姿势上（v8.0 中竖直上举的权重因此从 0.98 掉到 0.62）。
 - 改动后要检查所有依赖该公式的关键姿势参数。必要时男女分别设置（`uaF`）。
@@ -107,10 +127,38 @@
   - 验收要模拟"用户从任意已摆好的姿势抓起"，而不只是"从默认姿势拖到目标"；
   - 用 `foot_grab` 这类探针测"按住不动 / 推 1 cm"时的位移；
   - 先确认测试在去掉修复时会失败。
+- **每条 IK 肢体都要有同样的处理**：v8.5 只修了膝盖，手臂一抓手腕肘部就弹回默认方向（即使从未手动调过：`combat_guard` 推 1 cm，肘部跳 15.7 cm）。v8.6 把默认膝向 / 肘向抽成 `_defaultPole`，`_limbPoleOffset` 对四肢统一记录起始偏差。
+- **余量 / 安全边距不能把已经超出它的当前状态拉回来**：双骨 IK 的最大伸展距离是"臂长 − 8 mm"，`_reachAssist` 是"臂长 × 0.985"。站直的腿、T 字伸直的手臂本来就比这更直，于是只要按住脚踝，膝盖就弹出 4.3 cm、脚被拉偏 8 mm；按住手腕，胸口前倾、肘部下垂 3.9 cm。改成"取余量和当前伸展距离中较大的一个"。凡是带 margin 的 clamp 都照此检查。
+
+### 2.8 已知未解决：密网格区的拓扑平滑覆盖不够
+- 权重平滑按"拓扑跳数"迭代（`_refineBodyWeights` 第 5 步），不是按距离。后腋襞一带边长只有 1.5–4 mm，30 轮平滑只覆盖约 1 cm，权重仍在几毫米内变化 0.1 左右。
+- 在手臂横过胸前或举过头顶等极端姿势里，`spine_03` 和手臂骨对这些顶点的预测位置相差 30 cm 以上，0.01 的权重差就能多出几毫米拉伸（`region_audit` 里 `baseball_swing` 肩部 1.5 mm 的边拉伸比 > 20）。
+- 改进方向：对肩部区域按测地距离（或按边长加权的拉普拉斯）平滑，并用 `handup` / `unclamped170` / `stress` 三项自检和 `region_audit` 对比。
+
+### 2.9 离线生成的衣服：一侧鼓包 / 褶团、层叠穿模（`tools/build_clothed_mannequins.py`）
+- **先看是否左右对称**。衣服按左右对称的身体生成，只出现在一侧的鼓包几乎一定是生成过程的故障，而不是版型。
+  - 比较布料模拟前后的位移（写个 Blender 脚本包住 `run_cloth_sim`，打印位移最大的顶点）：一簇顶点被推出几厘米 → 模拟卡在碰撞体上，由 `_clean_sim_displacement` 去掉。
+  - 模拟前就不对称 → 查生成管子的半径。"切片内最大半径"会被一个离群顶点撑大，改成左右镜像后逐格取较小值（`make_limb_tube`）。
+- **两层衣服互相穿出**：用 `push_outside` 把外层推到内层的极坐标包络之外。硬推会在推动区域边缘留下一道棱，要与位移平滑交替，并让包络向上按斜率收拢。
+- **领子、领带这类小部件**：不要用固定半径的圆，按 `body_polar_radius` 实测的颈 / 胸截面逐角度贴合，否则前端会翘起或悬空。
+- 重建：`tools/.cache/blender/blender-4.2.3-windows-x64/blender.exe --background --python tools/build_clothed_mannequins.py -- --only <key1,key2>`（每批约 1 分钟）。截图直接用 `?model=studio_male_suit` 加载穿衣模型；同时开多个无头 Edge 会把 `server.ps1` 压满导致页面卡住，最多并行 2 个。
+
+### 2.10 穿衣模型和裸模摆同一姿势不一样 → 移植裸模的运行时绑定，不要各修各的
+- **现象**：换上衣服后同一预设手臂角度变了、肩部像从腋下长出、腋下 / 肩部的修复都没了。
+- **原因**：裸模的修复全在加载时做（转轴、权重、辅助骨、矫正形变），离线生成的穿衣 GLB 有自己的骨架和热扩散权重，这些修复一个都没有。以后再加裸模修复，穿衣模型会通过 `_transplantRig` 自动继承，不要再给穿衣模型单独写一份。
+- **把权重从皮肤传到布料上时的坑**：
+  1. 最近几个点反距离插值：离皮肤 1–4 cm 的布料，最近点会在相邻顶点之间换到另一块身体（腋下：手臂 ↔ 胸壁），布料撕成条。要用随离皮肤距离变大的核（ρ = 1 cm + 1.2 × 距离），让皮肤点以权重 0 进出，结果对位置连续。
+  2. 不要用布料自身的法线做一致性加权：折痕处相邻顶点法线相反，权重直接翻转。改用"皮肤点是否正对布料点"（只依赖位置）。
+  3. 混合后一个顶点常有 6–8 根骨骼的相近权重，直接截到 4 根（哪怕是软上限）会把 0.28 放大成 0.73。先在关节附近按位置平滑地合并近刚性的骨骼对（`upperarm → roll`、`spine_02 → spine_03`、`thigh → thigh_roll`），再处理溢出。
+  4. 袖子和衣身的缝是两片布料的折线，相邻顶点在不同的片上，空间插值也解决不了，只能沿布料拓扑平滑。判断"哪里需要平滑"要用梯度（L1 变化 / 边长 > 0.05/mm），不能用每条边的绝对差：布料边长 1–2 cm，正常的关节过渡每条边也有 0.2–0.5。
+  5. 全布料迭代平滑（5 万顶点 × 50 根骨骼 × 48 轮，外加 32 个形变）首次换装要 50 s；只平滑梯度超标处（约 5000 顶点）是 4 s。
+- **A/B**：`?transplant=0` 加载旧的离线绑定；selftest 比较 `reach_high` 下穿衣与裸模的关节位置（应 < 2 mm）。
 
 ## 3. 验收
 - 用户姿势前 / 后 / 斜 / 特写多角度截图对比，并检查几个反向和极端姿势：
   - T 字侧平举、深蹲（勾脚）、跪姿（绷脚）；
   - 男女模型各一次。
 - 用 `worst_edges` 对比修改前后同一姿势、同一区域的边拉伸比：修改后应不高于修改前。修改前的数值可以把 `MODEL_CATALOG` 里对应开关临时关掉来测。
+- 全身回归用 `region_audit`（男女各一次），并跑 `weight_jumps` 确认没有引入新的权重突变。
+- 拉伸比在 1–2 mm 的短边上会被放大（0.01 的权重差都可能变成几倍），判断时同时看自检里的绝对拉伸（cm）。
 - 新增的修复要在 `?selftest=1` 里加一项检查，然后运行 `python tools/verify_app.py` 确认全部 PASS。

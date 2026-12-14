@@ -102,7 +102,7 @@ export class ViewCube {
       const offset = cam.position.clone().sub(target);
       const sph = new THREE.Spherical().setFromVector3(offset);
       sph.theta -= dx * 0.012;
-      sph.phi = Math.max(0.08, Math.min(Math.PI * 0.495, sph.phi - dy * 0.012));
+      sph.phi = Math.max(0.03, Math.min(Math.PI - 0.03, sph.phi - dy * 0.012));
       offset.setFromSpherical(sph);
       cam.position.copy(target).add(offset);
       cam.lookAt(target);

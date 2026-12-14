@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { composeSwingTwistY, decomposeSwingTwistY } from './joints.js';
+import { composeSwingTwistY, decomposeSwingTwistY, hipJCSFromST } from './joints.js';
+import { OUTFITS, resolveOutfit, resolveClothedModelKey, inferOutfitFromModelKey, attachSkirtHelpers, disposeFigureOutfits } from './garments.js';
 
 export const MODEL_CATALOG = {
   // detailMap: multires level 1<-3 sculpt bake (tools/bake_studio_detail_maps.py): RG = normal, B = cavity
@@ -10,6 +11,13 @@ export const MODEL_CATALOG = {
   // region), so a raised arm swung up beneath a stationary shoulder cap; see _fixShoulderPivot.
   studio_male: { key: 'studio_male', gender: 'male', label: 'Blender 精雕男性', file: 'studio_male.glb', pro: true, family: 'studio', detailMap: 'studio_male_detail.webp', garmentAnchor: 'crotch', fixHeadPivot: true, fixShoulderPivot: true, fixAnklePivot: true },
   studio_female: { key: 'studio_female', gender: 'female', label: 'Blender 精雕女性', file: 'studio_female.glb', pro: true, family: 'studio', detailMap: 'studio_female_detail.webp', garmentAnchor: 'crotch', fixHeadPivot: true, fixShoulderPivot: true, fixAnklePivot: true },
+  studio_male_tee_shorts: { key: 'studio_male_tee_shorts', gender: 'male', label: '休闲短袖男性', file: 'studio_male_tee_shorts.glb', pro: true, family: 'studio', clothed: true, hidden: true, fixHeadPivot: true },
+  studio_male_longsleeve_pants: { key: 'studio_male_longsleeve_pants', gender: 'male', label: '休闲长袖男性', file: 'studio_male_longsleeve_pants.glb', pro: true, family: 'studio', clothed: true, hidden: true, fixHeadPivot: true },
+  studio_male_suit: { key: 'studio_male_suit', gender: 'male', label: '西装男性', file: 'studio_male_suit.glb', pro: true, family: 'studio', clothed: true, hidden: true, fixHeadPivot: true },
+  studio_female_tee_shorts: { key: 'studio_female_tee_shorts', gender: 'female', label: '休闲短袖女性', file: 'studio_female_tee_shorts.glb', pro: true, family: 'studio', clothed: true, hidden: true, fixHeadPivot: true },
+  studio_female_longsleeve_pants: { key: 'studio_female_longsleeve_pants', gender: 'female', label: '休闲长袖女性', file: 'studio_female_longsleeve_pants.glb', pro: true, family: 'studio', clothed: true, hidden: true, fixHeadPivot: true },
+  studio_female_suit: { key: 'studio_female_suit', gender: 'female', label: '西装女性', file: 'studio_female_suit.glb', pro: true, family: 'studio', clothed: true, hidden: true, fixHeadPivot: true },
+  studio_female_uniform: { key: 'studio_female_uniform', gender: 'female', label: '制服短裙女性', file: 'studio_female_uniform.glb', pro: true, family: 'studio', clothed: true, hasSkirt: true, hidden: true, fixHeadPivot: true },
   male_anat: { key: 'male_anat', gender: 'male', label: '写实男性 解剖版', file: 'male_anat.glb', pro: true, family: 'anat' },
   female_anat: { key: 'female_anat', gender: 'female', label: '写实女性 解剖版', file: 'female_anat.glb', pro: true, family: 'anat' },
   male_pro: { key: 'male_pro', gender: 'male', label: '写实男性 Pro', file: 'male_pro.glb', pro: true, family: 'pro' },
@@ -22,7 +30,7 @@ export const DEFAULT_MODEL = 'studio_male';
 
 /** Same model family (studio / anat / pro / classic) in the other gender. */
 export function modelKeyFor(gender, family) {
-  const hit = Object.values(MODEL_CATALOG).find((m) => m.gender === gender && m.family === family);
+  const hit = Object.values(MODEL_CATALOG).find((m) => !m.hidden && m.gender === gender && m.family === family);
   return hit ? hit.key : gender === 'female' ? 'studio_female' : 'studio_male';
 }
 
@@ -215,6 +223,31 @@ export function patchShaderForDQS(shader) {
     .replace('#include <skinning_vertex>', DQS_SKINNING);
 }
 
+/** k-th largest value of a Map<bone, weight> (0 if it has fewer entries). */
+function kthLargest(map, k) {
+  if (map.size < k) return 0;
+  return [...map.values()].sort((x, y) => y - x)[k - 1];
+}
+
+/**
+ * Reduce a bone -> weight map to at most n influences, continuously in the weights (v8.6). Truncating to the
+ * top n is a step wherever the n-th and (n+1)-th weights swap rank, and neighbouring vertices then drop
+ * different bones and tear apart. Here every kept weight gives up the (n+1)-th largest weight instead (a
+ * continuous function of the weights), so the dropped bone fades to zero exactly where it leaves the top n.
+ * Returns [[bone, weight], ...] sorted descending, normalized to 1.
+ */
+function softCapInfluences(map, n = 4) {
+  const list = [...map.entries()].filter((e) => e[1] > 0).sort((x, y) => y[1] - x[1]);
+  if (list.length > n) {
+    const cut = list[n][1];
+    list.length = n;
+    for (const e of list) e[1] -= cut;
+  }
+  const sum = list.reduce((acc, e) => acc + e[1], 0);
+  if (!(sum > 1e-9)) return list.slice(0, 1).map(([b]) => [b, 1]);
+  return list.filter((e) => e[1] > 0).map(([b, w]) => [b, w / sum]);
+}
+
 export class MannequinManager {
   constructor(studioScene) {
     this.studioScene = studioScene;
@@ -224,6 +257,7 @@ export class MannequinManager {
     this.figures = [];
     this.activeFigureId = null;
     this.materialMode = 'plaster_shorts';
+    this.outfitKey = 'none'; // js/garments.js OUTFITS, worn by every figure
     this.wireframe = false;
     this.detailStrength = 1.3;
     this.outlineVisible = false;
@@ -1330,7 +1364,8 @@ export class MannequinManager {
       const hIdx = bonesArr.indexOf(h);
       const arm = new Set([idxOf(`upperarm_${s}`), idxOf(`upperarm_roll_${s}`)].filter((i) => i >= 0));
       const girdle = new Set([idxOf(`clavicle_${s}`), idxOf('spine_03'), idxOf('spine_02'), idxOf('neck_01')].filter((i) => i >= 0));
-      const spineGrp = new Set([idxOf('spine_03'), idxOf('spine_02'), idxOf('neck_01')].filter((i) => i >= 0));
+      const uaIdx = idxOf(`upperarm_${s}`);
+      const rollIdx = idxOf(`upperarm_roll_${s}`);
       const J = bindPos(bones[`upperarm_${s}`]);
       const L1 = J.distanceTo(bindPos(bones[`lowerarm_${s}`]));
       for (let i = 0; i < pos.count; i++) {
@@ -1348,9 +1383,11 @@ export class MannequinManager {
           if (arm.has(b)) a += w;
           else if (girdle.has(b)) c += w;
         }
-        // Smooth in a and c (no kink at a = c), so the helper weight has no steep gradient across the skin
-        const m = reach * a * c;
-        if (m < 0.01) continue;
+        // Smooth in a and c (no kink at a = c), so the helper weight has no steep gradient across the skin;
+        // faded in from 0 (no threshold step where the helper first appears)
+        const m0 = reach * a * c;
+        const m = m0 * smooth01(0.002, 0.012, m0);
+        if (m < 1e-4) continue;
         const fa = (a - m) / a;
         const fc = (c - m) / c;
         const map = new Map();
@@ -1360,33 +1397,26 @@ export class MannequinManager {
           map.set(b, (map.get(b) || 0) + nw);
         }
         map.set(hIdx, (map.get(hIdx) || 0) + 2 * m);
-        // More than 4 influences: fold the weakest into the strongest bone of its own group (girdle /
-        // arm) instead of dropping it, otherwise neighbours that drop different bones tear apart.
-        while (map.size > 4) {
-          // Merge where it costs least: spine_02/03 + neck barely rotate relative to each other, then the
-          // two arm bones (upperarm / roll); only then fold the weakest influence into the helper.
-          let merged = false;
-          for (const grp of [spineGrp, arm]) {
-            const lst = [...map.entries()].filter(([bb]) => grp.has(bb)).sort((x, y) => x[1] - y[1]);
-            if (lst.length >= 2) {
-              const host = lst[lst.length - 1][0];
-              map.delete(lst[0][0]);
-              map.set(host, map.get(host) + lst[0][1]);
-              merged = true;
-              break;
-            }
+        // More than 4 influences (v8.6). Every rule here must be continuous in the weights: the old "fold the
+        // weakest into the strongest of its group" flipped between neighbours wherever two bones were about
+        // equal (upperarm / roll: 0.98 -> 0.98 within 7 mm; spine_02 / spine_03: 0.6 -> 0.6 within 10 mm) and
+        // tore up to 23x at the posterior axillary fold. First merge within a group in a fixed direction
+        // (spine_02 -> spine_03, upperarm -> roll; both near-rigid pairs here), by an amount that grows with
+        // the overflow (the 5th-largest weight), then cap the rest softly.
+        const press = smooth01(0, 0.04, kthLargest(map, 5));
+        if (press > 0) {
+          for (const [from, to] of [[idxOf('spine_02'), idxOf('spine_03')], [uaIdx, rollIdx]]) {
+            if (from < 0 || to < 0 || !map.has(from)) continue;
+            const mv = map.get(from) * press;
+            map.set(from, map.get(from) - mv);
+            map.set(to, (map.get(to) || 0) + mv);
           }
-          if (merged) continue;
-          const [wb, ww] = [...map.entries()].filter(([bb]) => bb !== hIdx).sort((x, y) => x[1] - y[1])[0];
-          map.delete(wb);
-          map.set(hIdx, map.get(hIdx) + ww);
         }
-        const list = [...map.entries()].sort((x, y) => y[1] - x[1]);
-        const sum = list.reduce((acc, e) => acc + e[1], 0) || 1;
+        const list = softCapInfluences(map, 4);
         for (let k = 0; k < 4; k++) {
           const e = list[k];
           ji.setComponent(i, k, e ? e[0] : 0);
-          wi.setComponent(i, k, e ? e[1] / sum : 0);
+          wi.setComponent(i, k, e ? e[1] : 0);
         }
       }
     }
@@ -2388,6 +2418,681 @@ export class MannequinManager {
     g.userData.backDetailMasked = true;
   }
 
+  /**
+   * Fully processed naked figure of `baseKey` (shoulder / ankle / head pivots, refined weights, shoulder helpers,
+   * correctives), kept at rest and never added to the scene: the rig donor for the clothed GLBs (v9.2).
+   */
+  _getRigReference(baseKey) {
+    if (!this._rigRefCache) this._rigRefCache = new Map();
+    let p = this._rigRefCache.get(baseKey);
+    if (!p) {
+      p = this._instantiateFigure(baseKey, `rigref_${baseKey}`).then((fig) => {
+        fig.rootGroup.updateMatrixWorld(true);
+        return fig;
+      });
+      p.catch(() => this._rigRefCache.delete(baseKey));
+      this._rigRefCache.set(baseKey, p);
+    }
+    return p;
+  }
+
+  /**
+   * v9.2: the clothed GLBs come with their own offline rig (raw Blender heat weights, shoulder joint in the armpit,
+   * ankle pivot high, no correctives), so the same pose looked different and stiffer than on the naked model.
+   * Give the clothed mesh the naked model's final rig instead:
+   *  - every bone's rest transform (the pelvis keeps its own height: the clothed body stands on shoe soles);
+   *  - the shoulder helper bones, and inverse binds that keep the clothed rest pose vertex-for-vertex;
+   *  - skin weights and every corrective / muscle morph, interpolated from the nearest naked-skin vertices
+   *    (inverse distance, normal-aligned: a sleeve's inner face takes the arm, not the chest wall it faces).
+   * Exposed skin coincides with the naked skin and gets its weights exactly. The pleated skirt keeps its own
+   * pelvis / thigh weights (attachSkirtHelpers turns them into skirt bones).
+   */
+  _transplantRig(rootGroup, mesh, bones, restQuats, restPos, ref, cacheKey) {
+    const refMesh = ref.skinnedMesh;
+    const refSkel = refMesh.skeleton;
+    const skel = mesh.skeleton;
+    rootGroup.updateMatrixWorld(true);
+
+    // 1. Bone rest transforms (the pelvis keeps its own position: sole lift)
+    for (const [name, b] of Object.entries(bones)) {
+      const rb = ref.bones[name];
+      if (!rb) continue;
+      b.quaternion.copy(ref.restQuats[name]);
+      if (name !== 'pelvis') b.position.copy(ref.restPos[name]);
+      restQuats[name] = b.quaternion.clone();
+      restPos[name] = b.position.clone();
+    }
+    // Helper bones that exist only in the donor skeleton (shoulder_helper_*), same parent / rest transform
+    const bonesArr = skel.bones.slice();
+    const byName = new Map(bonesArr.map((b) => [b.name, b]));
+    const helpers = {};
+    for (const rb of refSkel.bones) {
+      if (byName.has(rb.name)) continue;
+      const parent = rb.parent && byName.get(rb.parent.name);
+      if (!parent) continue;
+      const h = new THREE.Bone();
+      h.name = rb.name;
+      h.position.copy(rb.position);
+      h.quaternion.copy(rb.quaternion);
+      parent.add(h);
+      bonesArr.push(h);
+      byName.set(h.name, h);
+      const m = /^shoulder_helper_([lr])$/.exec(rb.name);
+      if (m) helpers[m[1]] = h;
+    }
+    rootGroup.updateMatrixWorld(true);
+
+    // 2. Inverse binds: donor's rest product (bone world x inverse bind), carried along by the sole lift
+    const lift = new THREE.Vector3().setFromMatrixPosition(bones.pelvis.matrixWorld)
+      .sub(new THREE.Vector3().setFromMatrixPosition(ref.bones.pelvis.matrixWorld));
+    const T = new THREE.Matrix4().makeTranslation(lift.x, lift.y, lift.z);
+    const Tinv = new THREE.Matrix4().makeTranslation(-lift.x, -lift.y, -lift.z);
+    const refIdx = new Map(refSkel.bones.map((b, i) => [b.name, i]));
+    const inverses = bonesArr.map((b, i) => {
+      const ri = refIdx.get(b.name);
+      if (ri === undefined) return skel.boneInverses[i] ? skel.boneInverses[i].clone() : b.matrixWorld.clone().invert();
+      const prod = refSkel.bones[ri].matrixWorld.clone().multiply(refSkel.boneInverses[ri]);
+      return b.matrixWorld.clone().invert().multiply(T).multiply(prod).multiply(Tinv);
+    });
+    const newSkel = new THREE.Skeleton(bonesArr, inverses);
+    mesh.bind(newSkel, mesh.bindMatrix);
+    skel.dispose();
+    if (Object.keys(helpers).length) mesh.userData.shoulderHelpers = helpers;
+    const refUD = refMesh.userData || {};
+    const shiftArr = (a) => (Array.isArray(a) && a.length === 3 ? [a[0] + lift.x, a[1] + lift.y, a[2] + lift.z] : a);
+    if (refUD.headRig) mesh.userData.headRig = { ...refUD.headRig, pivot: shiftArr(refUD.headRig.pivot) };
+    if (refUD.ankleRig) {
+      mesh.userData.ankleRig = {};
+      for (const [s, m] of Object.entries(refUD.ankleRig)) {
+        mesh.userData.ankleRig[s] = { ...m, pivot: shiftArr(m.pivot), oldPivot: shiftArr(m.oldPivot) };
+      }
+    }
+    if (refUD.elbowRigMeta) mesh.userData.elbowRigMeta = JSON.parse(JSON.stringify(refUD.elbowRigMeta));
+
+    // 3. Weights + morphs (cached per clothed model: they only depend on the two GLBs)
+    if (!this._transplantCache) this._transplantCache = new Map();
+    const g = mesh.geometry;
+    const n = g.attributes.position.count;
+    let data = this._transplantCache.get(cacheKey);
+    if (!data || data.n !== n) {
+      data = this._computeTransplant(mesh, refMesh, lift, bonesArr);
+      this._transplantCache.set(cacheKey, data);
+    }
+    const ji = g.attributes.skinIndex;
+    const wi = g.attributes.skinWeight;
+    for (let i = 0; i < n; i++) {
+      if (!data.keep[i]) {
+        for (let k = 0; k < 4; k++) {
+          ji.setComponent(i, k, data.ji[i * 4 + k]);
+          wi.setComponent(i, k, data.wi[i * 4 + k]);
+        }
+      }
+    }
+    ji.needsUpdate = true;
+    wi.needsUpdate = true;
+    if (data.morphs.length) {
+      g.morphTargetsRelative = true;
+      g.morphAttributes.position = [];
+      g.morphAttributes.normal = [];
+      for (const mt of data.morphs) {
+        const pA = new THREE.Float32BufferAttribute(mt.pos.slice(), 3);
+        pA.name = mt.name;
+        g.morphAttributes.position.push(pA);
+        const nA = new THREE.Float32BufferAttribute(mt.nrm.slice(), 3);
+        nA.name = mt.name;
+        g.morphAttributes.normal.push(nA);
+      }
+      mesh.updateMorphTargets();
+    }
+    return { lift, helpers };
+  }
+
+  /**
+   * Naked-skin neighbourhood of every clothed vertex -> transferred skin weights and morph deltas (v9.2).
+   * Cloth sits off the skin, so its single nearest skin vertex can jump between body parts across a few mm (a
+   * sleeve near the armpit: arm <-> chest wall) and the cloth tore there. Instead each vertex blends every skin
+   * vertex within rho = 1 cm + 1.2 x (its distance to the skin), with the compact kernel (1 - d^2/rho^2)^2 times
+   * how squarely that skin faces the point: skin enters / leaves the ball at weight 0 and nothing depends on the
+   * cloth's own (fold-flipping) normals, so the transfer is continuous in position,
+   * cloth that bridges a hollow blends both sides, and cuffs / waistbands close to the skin stay sharp.
+   * Exposed skin coincides with the donor and copies it exactly.
+   */
+  _computeTransplant(mesh, refMesh, lift, bonesArr) {
+    const t0 = performance.now();
+    const g = mesh.geometry;
+    const rg = refMesh.geometry;
+    const n = g.attributes.position.count;
+    const rn = rg.attributes.position.count;
+    const P = new THREE.Vector3();
+    const Nv = new THREE.Vector3();
+    const nmat = new THREE.Matrix3();
+    // world-space rest positions of both meshes, donor normals (donor carried by the sole lift)
+    const toWorld = (geom, bind, out, outN, shift) => {
+      const pos = geom.attributes.position;
+      const nrm = geom.attributes.normal;
+      nmat.getNormalMatrix(bind);
+      for (let i = 0; i < pos.count; i++) {
+        P.fromBufferAttribute(pos, i).applyMatrix4(bind);
+        if (shift) P.add(shift);
+        out[i * 3] = P.x; out[i * 3 + 1] = P.y; out[i * 3 + 2] = P.z;
+        if (nrm && outN) {
+          Nv.fromBufferAttribute(nrm, i).applyMatrix3(nmat).normalize();
+          outN[i * 3] = Nv.x; outN[i * 3 + 1] = Nv.y; outN[i * 3 + 2] = Nv.z;
+        }
+      }
+    };
+    const RP = new Float32Array(rn * 3), RN = new Float32Array(rn * 3);
+    const CP = new Float32Array(n * 3);
+    toWorld(rg, refMesh.bindMatrix, RP, RN, lift);
+    toWorld(g, mesh.bindMatrix, CP, null, null);
+
+    // uniform grid over the donor vertices (counting sort into flat arrays)
+    const cell = 0.012;
+    let gx0 = Infinity, gy0 = Infinity, gz0 = Infinity, gx1 = -Infinity, gy1 = -Infinity, gz1 = -Infinity;
+    for (let i = 0; i < rn; i++) {
+      gx0 = Math.min(gx0, RP[i * 3]); gx1 = Math.max(gx1, RP[i * 3]);
+      gy0 = Math.min(gy0, RP[i * 3 + 1]); gy1 = Math.max(gy1, RP[i * 3 + 1]);
+      gz0 = Math.min(gz0, RP[i * 3 + 2]); gz1 = Math.max(gz1, RP[i * 3 + 2]);
+    }
+    const GX = Math.floor((gx1 - gx0) / cell) + 1, GY = Math.floor((gy1 - gy0) / cell) + 1, GZ = Math.floor((gz1 - gz0) / cell) + 1;
+    const cellOf = new Int32Array(rn);
+    const cellStart = new Int32Array(GX * GY * GZ + 1);
+    for (let i = 0; i < rn; i++) {
+      const c = (Math.floor((RP[i * 3] - gx0) / cell) * GY + Math.floor((RP[i * 3 + 1] - gy0) / cell)) * GZ + Math.floor((RP[i * 3 + 2] - gz0) / cell);
+      cellOf[i] = c;
+      cellStart[c + 1]++;
+    }
+    for (let c = 0; c < GX * GY * GZ; c++) cellStart[c + 1] += cellStart[c];
+    const cellItems = new Int32Array(rn);
+    {
+      const fillC = cellStart.slice(0, GX * GY * GZ);
+      for (let i = 0; i < rn; i++) cellItems[fillC[cellOf[i]]++] = i;
+    }
+
+    // Read donor skin weights early so garment-layer isolation can exclude cross-part donor vertices
+    // (e.g., sleeveless vests never grab arm weights, tops/jackets never grab thigh weights, pants never grab hands/opposite thigh).
+    const rji = new Int32Array(rn * 4);
+    const rwi = new Float32Array(rn * 4);
+    for (let j = 0; j < rn; j++) {
+      for (let c = 0; c < 4; c++) {
+        rji[j * 4 + c] = rg.attributes.skinIndex.getComponent(j, c);
+        rwi[j * 4 + c] = rg.attributes.skinWeight.getComponent(j, c);
+      }
+    }
+    const refBoneNames = refMesh.skeleton.bones.map((rb) => rb.name || '');
+    const isArmBone = refBoneNames.map((nm) => /^(upperarm|lowerarm|hand|thumb|index|middle|ring|pinky|shoulder_helper)_/.test(nm) ? 1 : 0);
+    const isLegBone = refBoneNames.map((nm) => /^(thigh|calf|foot|ball)_/.test(nm) ? 1 : 0);
+    const isLeftLegBone = refBoneNames.map((nm) => /^(thigh|calf|foot|ball)_.*l$/.test(nm) ? 1 : 0);
+    const isRightLegBone = refBoneNames.map((nm) => /^(thigh|calf|foot|ball)_.*r$/.test(nm) ? 1 : 0);
+    const refIsArm = new Uint8Array(rn);
+    const refIsLeg = new Uint8Array(rn);
+    const refIsLeftLeg = new Uint8Array(rn);
+    const refIsRightLeg = new Uint8Array(rn);
+    for (let j = 0; j < rn; j++) {
+      let wa = 0, wl = 0, wll = 0, wrl = 0;
+      for (let c = 0; c < 4; c++) {
+        const w = rwi[j * 4 + c];
+        if (w <= 0) continue;
+        const b = rji[j * 4 + c];
+        if (isArmBone[b]) wa += w;
+        if (isLegBone[b]) wl += w;
+        if (isLeftLegBone[b]) wll += w;
+        if (isRightLegBone[b]) wrl += w;
+      }
+      if (wa > 0.25) refIsArm[j] = 1;
+      if (wl > 0.25) refIsLeg[j] = 1;
+      if (wll > 0.25) refIsLeftLeg[j] = 1;
+      if (wrl > 0.25) refIsRightLeg[j] = 1;
+    }
+    // Mid-hip height & shoulder half-width in clothed world space for torso-hem vs elbow/arm isolation
+    const thighIdxL = bonesArr.findIndex((b) => b.name === 'thigh_l');
+    const thighIdxR = bonesArr.findIndex((b) => b.name === 'thigh_r');
+    const shIdxL = bonesArr.findIndex((b) => b.name === 'upperarm_l');
+    const hipBindY = (thighIdxL >= 0 && thighIdxR >= 0 && mesh.skeleton.boneInverses[thighIdxL] && mesh.skeleton.boneInverses[thighIdxR])
+      ? 0.5 * (
+        new THREE.Vector3().setFromMatrixPosition(mesh.skeleton.boneInverses[thighIdxL].clone().invert()).applyMatrix4(mesh.bindMatrix).y
+        + new THREE.Vector3().setFromMatrixPosition(mesh.skeleton.boneInverses[thighIdxR].clone().invert()).applyMatrix4(mesh.bindMatrix).y
+      )
+      : 0.90;
+    const shHalfX = (shIdxL >= 0 && mesh.skeleton.boneInverses[shIdxL])
+      ? Math.abs(new THREE.Vector3().setFromMatrixPosition(mesh.skeleton.boneInverses[shIdxL].clone().invert()).applyMatrix4(mesh.bindMatrix).x)
+      : 0.18;
+    const torsoHemHalfX = shHalfX * 1.18 + 0.030;
+
+    // pleated skirt (UV.x ~ 0.85) & sculpted shoes (UV.x ~ 0.50): keep their dedicated rigs
+    const uv = g.attributes.uv;
+    const keep = new Uint8Array(n);
+    const layerMode = new Uint8Array(n); // 0=all, 1=torsoOnly(no arm/leg), 2=upperSleeved(no leg), 3=lowerBody(no arm, leg-side split)
+    if (uv) {
+      for (let i = 0; i < n; i++) {
+        const ck = uv.getX(i);
+        if (Math.abs(ck - 0.85) < 0.04 || (ck >= 0.36 && ck <= 0.53) || Math.abs(ck - 0.78) < 0.02) {
+          keep[i] = 1;
+        } else if (ck >= 0.58 && ck <= 0.76) {
+          layerMode[i] = 1;
+        } else if (ck >= 0.91 && ck <= 0.97) {
+          layerMode[i] = 2;
+        } else if (ck > 0.97) {
+          layerMode[i] = 3;
+        }
+      }
+    }
+
+    // visit every donor in the cells within `rad` of (x, y, z)
+    const visit = (x, y, z, rad, fn) => {
+      const ix0 = Math.max(0, Math.floor((x - rad - gx0) / cell)), ix1 = Math.min(GX - 1, Math.floor((x + rad - gx0) / cell));
+      const iy0 = Math.max(0, Math.floor((y - rad - gy0) / cell)), iy1 = Math.min(GY - 1, Math.floor((y + rad - gy0) / cell));
+      const iz0 = Math.max(0, Math.floor((z - rad - gz0) / cell)), iz1 = Math.min(GZ - 1, Math.floor((z + rad - gz0) / cell));
+      for (let ix = ix0; ix <= ix1; ix++) {
+        for (let iy = iy0; iy <= iy1; iy++) {
+          const c0 = (ix * GY + iy) * GZ;
+          for (let q = cellStart[c0 + iz0], qe = cellStart[c0 + iz1 + 1]; q < qe; q++) fn(cellItems[q]);
+        }
+      }
+    };
+    let curMode = 0;
+    const allowDonor = (j) => {
+      if (curMode === 1) return !refIsArm[j] && !refIsLeg[j];
+      if (curMode === 2) {
+        if (refIsLeg[j]) return false;
+        // Torso waist/hip hem of sleeved tops sits strictly below the elbows (hipBindY + 0.13) and inside torso width:
+        // exclude arm donors there so hanging wrists/hands never yank the hem into a fin, while elbows stay 100% intact!
+        if (Math.abs(bx) < torsoHemHalfX && by < hipBindY + 0.13 && refIsArm[j]) return false;
+        return true;
+      }
+      if (curMode === 3) {
+        if (refIsArm[j]) return false;
+        if (by < hipBindY - 0.03) {
+          if (bx > 0.010 && refIsRightLeg[j]) return false;
+          if (bx < -0.010 && refIsLeftLeg[j]) return false;
+        }
+      }
+      return true;
+    };
+    // 1. distance to the nearest allowed donor (growing search box)
+    const nnD0 = new Float32Array(n).fill(Infinity);
+    const free = new Uint8Array(n);
+    let best = Infinity, bx = 0, by = 0, bz = 0;
+    const nearestFn = (j) => {
+      if (!allowDonor(j)) return;
+      const ex = RP[j * 3] - bx, ey = RP[j * 3 + 1] - by, ez = RP[j * 3 + 2] - bz;
+      const d2 = ex * ex + ey * ey + ez * ez;
+      if (d2 < best) best = d2;
+    };
+    for (let i = 0; i < n; i++) {
+      if (keep[i]) continue;
+      bx = CP[i * 3]; by = CP[i * 3 + 1]; bz = CP[i * 3 + 2];
+      curMode = layerMode[i];
+      best = Infinity;
+      for (let rad = cell; rad < 0.5; rad *= 2) {
+        visit(bx, by, bz, rad, nearestFn);
+        if (best <= rad * rad) break;
+      }
+      if (!Number.isFinite(best)) {
+        curMode = 0;
+        for (let rad = cell; rad < 0.5; rad *= 2) {
+          visit(bx, by, bz, rad, nearestFn);
+          if (best <= rad * rad) break;
+        }
+      }
+      nnD0[i] = Math.sqrt(best);
+      if (nnD0[i] > 2e-4) free[i] = 1;
+    }
+
+    // 2. kernel neighbourhoods (CSR)
+    const RHO0 = 0.010, RHOK = 1.2;
+    const nbStart = new Int32Array(n + 1);
+    let nbIdx = new Int32Array(n * 24);
+    let nbW = new Float32Array(n * 24);
+    let cnt = 0;
+    const push = (j, w) => {
+      if (cnt >= nbIdx.length) {
+        const ni = new Int32Array(nbIdx.length * 2); ni.set(nbIdx); nbIdx = ni;
+        const nw = new Float32Array(nbW.length * 2); nw.set(nbW); nbW = nw;
+      }
+      nbIdx[cnt] = j;
+      nbW[cnt] = w;
+      cnt++;
+    };
+    let rho2 = 0, exact = false;
+    const gatherFn = (j) => {
+      if (!exact && !allowDonor(j)) return;
+      const ex = RP[j * 3] - bx, ey = RP[j * 3 + 1] - by, ez = RP[j * 3 + 2] - bz;
+      const d2 = ex * ex + ey * ey + ez * ez;
+      if (exact) {
+        if (d2 < 4e-8) push(j, 1);
+        return;
+      }
+      if (d2 >= rho2) return;
+      // how squarely this skin vertex faces the cloth point (position only: continuous across cloth folds, where
+      // the cloth's own normal flips between neighbours)
+      const d = Math.sqrt(d2) || 1;
+      const facing = Math.max(0, -(RN[j * 3] * ex + RN[j * 3 + 1] * ey + RN[j * 3 + 2] * ez) / d);
+      const k = 1 - d2 / rho2;
+      push(j, (0.1 + 0.9 * facing) * k * k);
+    };
+    for (let i = 0; i < n; i++) {
+      nbStart[i] = cnt;
+      if (keep[i]) continue;
+      bx = CP[i * 3]; by = CP[i * 3 + 1]; bz = CP[i * 3 + 2];
+      exact = !free[i];
+      curMode = exact ? 0 : layerMode[i];
+      const rho = RHO0 + RHOK * nnD0[i];
+      rho2 = rho * rho;
+      visit(bx, by, bz, exact ? 3e-4 : rho, gatherFn);
+      if (cnt === nbStart[i] && curMode !== 0) {
+        curMode = 0;
+        visit(bx, by, bz, rho, gatherFn);
+      }
+      let sum = 0;
+      for (let q = nbStart[i]; q < cnt; q++) sum += nbW[q];
+      if (sum > 0) for (let q = nbStart[i]; q < cnt; q++) nbW[q] /= sum;
+    }
+    nbStart[n] = cnt;
+    const tKnn = performance.now() - t0;
+
+    // 3. skin weights: blend, merge near-rigid pairs on overflow, soft cap to 4.
+    // Blending both sides of a seam (armpit: roll, upperarm, helper, clavicle, spine_02/03) can give a vertex 6-8
+    // similar weights, and capping that straight to 4 is steep where the ranks swap. As in _addShoulderHelpers:
+    // first merge near-rigid pairs in a fixed direction, by an amount that grows with the overflow (5th-largest
+    // weight), then cap the rest softly.
+    const smooth01 = (a, b, x) => {
+      const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    };
+    const byNm = (nm) => bonesArr.findIndex((b) => b.name === nm);
+    const mergePairs = [['spine_02', 'spine_03'], ['spine_01', 'spine_02'], ['neck_01', 'spine_03']];
+    for (const s of ['l', 'r']) {
+      mergePairs.push([`upperarm_${s}`, `upperarm_roll_${s}`], [`lowerarm_${s}`, `lowerarm_twist_${s}`],
+        [`thigh_${s}`, `thigh_roll_${s}`], [`clavicle_${s}`, `shoulder_helper_${s}`], [`ball_${s}`, `foot_${s}`]);
+    }
+    const pairIdx = mergePairs.map(([a, b]) => [byNm(a), byNm(b)]).filter(([a, b]) => a >= 0 && b >= 0);
+    // Position-based merges (smooth in space, unlike the overflow merges below): around each shoulder (one upper
+    // arm length) the arm takes upperarm -> roll and the trunk spine_02 -> spine_03; around each hip (0.8 thigh
+    // length) thigh -> thigh_roll. Both pairs are near-rigid, and the armpit / groin then needs at most 4 bones.
+    const bindPosOf = (bi) => {
+      const m = mesh.skeleton.boneInverses[bi];
+      return m ? new THREE.Vector3().setFromMatrixPosition(m.clone().invert()).applyMatrix4(mesh.bindMatrix) : null;
+    };
+    const zones = [];
+    for (const s of ['l', 'r']) {
+      const ua = byNm(`upperarm_${s}`), la = byNm(`lowerarm_${s}`), th = byNm(`thigh_${s}`), ca = byNm(`calf_${s}`);
+      if (ua >= 0 && la >= 0) {
+        const J = bindPosOf(ua);
+        const Lz = J.distanceTo(bindPosOf(la));
+        zones.push({ J, r0: 0.85 * Lz, r1: 1.15 * Lz, pairs: [[ua, byNm(`upperarm_roll_${s}`)], [byNm('spine_02'), byNm('spine_03')]] });
+      }
+      if (th >= 0 && ca >= 0) {
+        const J = bindPosOf(th);
+        const Lz = J.distanceTo(bindPosOf(ca));
+        zones.push({ J, r0: 0.6 * Lz, r1: 0.9 * Lz, pairs: [[th, byNm(`thigh_roll_${s}`)]] });
+      }
+    }
+    for (const z of zones) z.pairs = z.pairs.filter(([a, b]) => a >= 0 && b >= 0);
+    const refBoneToMine = refMesh.skeleton.bones.map((rb) => bonesArr.findIndex((b) => b.name === rb.name));
+    // 3a. dense blend + position-based merges (both linear, so still smooth in space)
+    const B = bonesArr.length;
+    const W = new Float32Array(n * B);
+    for (let i = 0; i < n; i++) {
+      if (keep[i]) continue;
+      const o = i * B;
+      for (let q = nbStart[i]; q < nbStart[i + 1]; q++) {
+        const j = nbIdx[q];
+        const a = nbW[q];
+        for (let c = 0; c < 4; c++) {
+          const w = rwi[j * 4 + c];
+          if (w <= 0) continue;
+          const b = refBoneToMine[rji[j * 4 + c]];
+          if (b >= 0) W[o + b] += a * w;
+        }
+      }
+      if (!free[i]) continue; // exposed skin: exactly the donor's weights
+      for (const z of zones) {
+        const d = Math.hypot(CP[i * 3] - z.J.x, CP[i * 3 + 1] - z.J.y, CP[i * 3 + 2] - z.J.z);
+        const f = 1 - smooth01(z.r0, z.r1, d);
+        if (f <= 0) continue;
+        for (const [from, to] of z.pairs) {
+          const w = W[o + from];
+          if (!w) continue;
+          W[o + from] = w * (1 - f);
+          W[o + to] += w * f;
+        }
+      }
+    }
+
+    // 3b. Where two garment sheets meet at a fold (the sleeve / body seam under the arm), mesh neighbours sit on
+    // different sheets and face different skin, so the blend still jumps across one edge. Spread those jumps along
+    // the cloth surface: welded-topology smoothing, only around edges whose weights change by > 0.05 per mm (L1),
+    // dilated by 8 rings; everything else (and all exposed skin) is a fixed boundary.
+    const rep = new Int32Array(n);
+    {
+      const weldMap = new Map();
+      for (let i = 0; i < n; i++) {
+        const kk = `${Math.round(CP[i * 3] * 1e4)},${Math.round(CP[i * 3 + 1] * 1e4)},${Math.round(CP[i * 3 + 2] * 1e4)}`;
+        let r = weldMap.get(kk);
+        if (r === undefined) weldMap.set(kk, (r = i));
+        rep[i] = r;
+      }
+    }
+    const idxArr = g.index ? g.index.array : [];
+    const deg = new Int32Array(n);
+    const edges = [];
+    {
+      const seen = new Set();
+      for (let t = 0; t < idxArr.length; t += 3) {
+        const tri = [rep[idxArr[t]], rep[idxArr[t + 1]], rep[idxArr[t + 2]]];
+        for (let e = 0; e < 3; e++) {
+          const a = tri[e], b = tri[(e + 1) % 3];
+          if (a === b) continue;
+          const k = a < b ? a * n + b : b * n + a;
+          if (seen.has(k)) continue;
+          seen.add(k);
+          edges.push(a, b);
+          deg[a]++;
+          deg[b]++;
+        }
+      }
+    }
+    const off = new Int32Array(n + 1);
+    for (let i = 0; i < n; i++) off[i + 1] = off[i] + deg[i];
+    const adj = new Int32Array(off[n]);
+    {
+      const fillA = off.slice(0, n);
+      for (let e = 0; e < edges.length; e += 2) {
+        adj[fillA[edges[e]]++] = edges[e + 1];
+        adj[fillA[edges[e + 1]]++] = edges[e];
+      }
+    }
+    const region = new Uint8Array(n);
+    let front = [];
+    for (let e = 0; e < edges.length; e += 2) {
+      const a = edges[e], b = edges[e + 1];
+      if (!free[a] || !free[b]) continue;
+      // L1 change per mm (a joint's own transition is ~0.02/mm; catch any seam > 0.032/mm so folds stay silky smooth)
+      const lim = 0.032 * Math.max(1, 1000 * Math.hypot(CP[a * 3] - CP[b * 3], CP[a * 3 + 1] - CP[b * 3 + 1], CP[a * 3 + 2] - CP[b * 3 + 2]));
+      let d = 0;
+      for (let c = 0; c < B && d <= lim; c++) d += Math.abs(W[a * B + c] - W[b * B + c]);
+      if (d > lim) {
+        if (!region[a]) { region[a] = 1; front.push(a); }
+        if (!region[b]) { region[b] = 1; front.push(b); }
+      }
+    }
+    const nSeeds = front.length;
+    for (let r = 0; r < 10 && front.length; r++) {
+      const next = [];
+      for (const i of front) {
+        for (let k = off[i]; k < off[i + 1]; k++) {
+          const j = adj[k];
+          if (!region[j] && free[j]) {
+            region[j] = 1;
+            next.push(j);
+          }
+        }
+      }
+      front = next;
+    }
+    const reps = [];
+    for (let i = 0; i < n; i++) if (region[i] && rep[i] === i && off[i + 1] > off[i]) reps.push(i);
+    const SMOOTH_ITERS = 30;
+    // Jacobi smoothing of a C-channel field on the representatives R (neighbours outside R stay fixed);
+    // duplicates of a smoothed representative copy it afterwards
+    const smoothField = (F, C, R) => {
+      const tmpF = new Float32Array(R.length * C);
+      for (let it = 0; it < SMOOTH_ITERS; it++) {
+        for (let q = 0; q < R.length; q++) {
+          const i = R[q];
+          const o = q * C;
+          for (let c = 0; c < C; c++) tmpF[o + c] = 0;
+          const k0 = off[i], k1 = off[i + 1];
+          for (let k = k0; k < k1; k++) {
+            const jo = adj[k] * C;
+            for (let c = 0; c < C; c++) tmpF[o + c] += F[jo + c];
+          }
+          const inv = 0.5 / (k1 - k0);
+          const io = i * C;
+          for (let c = 0; c < C; c++) tmpF[o + c] = 0.5 * F[io + c] + inv * tmpF[o + c];
+        }
+        for (let q = 0; q < R.length; q++) {
+          const io = R[q] * C;
+          const o = q * C;
+          for (let c = 0; c < C; c++) F[io + c] = tmpF[o + c];
+        }
+      }
+      for (let i = 0; i < n; i++) {
+        const r = rep[i];
+        if (r !== i && region[r]) for (let c = 0; c < C; c++) F[i * C + c] = F[r * C + c];
+      }
+    };
+    if (reps.length) {
+      // only the bones present around the region take part
+      const mark = new Uint8Array(B);
+      for (const i of reps) {
+        for (let k = off[i] - 1; k < off[i + 1]; k++) {
+          const v = k < off[i] ? i : adj[k];
+          for (let c = 0; c < B; c++) if (W[v * B + c] > 0) mark[c] = 1;
+        }
+      }
+      const used = [];
+      for (let c = 0; c < B; c++) if (mark[c]) used.push(c);
+      const U = used.length;
+      const Wu = new Float32Array(n * U);
+      for (let i = 0; i < n; i++) for (let u = 0; u < U; u++) Wu[i * U + u] = W[i * B + used[u]];
+      smoothField(Wu, U, reps);
+      for (let i = 0; i < n; i++) {
+        if (!region[rep[i]]) continue;
+        for (let u = 0; u < U; u++) W[i * B + used[u]] = Wu[i * U + u];
+      }
+    }
+
+    // 3c. overflow merges + soft cap to 4
+    const outJ = new Uint16Array(n * 4);
+    const outW = new Float32Array(n * 4);
+    const map = new Map();
+    for (let i = 0; i < n; i++) {
+      if (keep[i]) continue;
+      map.clear();
+      for (let b = 0; b < B; b++) if (W[i * B + b] > 1e-7) map.set(b, W[i * B + b]);
+      for (let pass = 0; pass < pairIdx.length && map.size > 4; pass++) {
+        const press = smooth01(0, 0.04, kthLargest(map, 5));
+        if (press <= 0) break;
+        const [from, to] = pairIdx[pass];
+        if (!map.has(from)) continue;
+        const mv = map.get(from) * press;
+        map.set(from, map.get(from) - mv);
+        map.set(to, (map.get(to) || 0) + mv);
+        if (map.get(from) < 1e-7) map.delete(from);
+      }
+      const list = softCapInfluences(map, 4);
+      for (let c = 0; c < 4; c++) {
+        outJ[i * 4 + c] = list[c] ? list[c][0] : 0;
+        outW[i * 4 + c] = list[c] ? list[c][1] : 0;
+      }
+    }
+    const tW = performance.now() - t0;
+
+    // 4. morph targets (donor deltas, rest space), blended with the same kernel
+    const morphs = [];
+    const rpm = rg.morphAttributes.position || [];
+    const rnm = rg.morphAttributes.normal || [];
+    const relative = rg.morphTargetsRelative !== false;
+    const rpos = rg.attributes.position.array;
+    const rnrm = rg.attributes.normal ? rg.attributes.normal.array : null;
+    const bindLin = new THREE.Matrix3().setFromMatrix4(refMesh.bindMatrix);
+    const myInvLin = new THREE.Matrix3().setFromMatrix4(mesh.bindMatrix).invert();
+    const L = myInvLin.clone().multiply(bindLin); // donor rest frame -> clothed rest frame (identity in practice)
+    const Le = L.elements;
+    const dict = refMesh.morphTargetDictionary || {};
+    const names = [];
+    for (const [nm, idx] of Object.entries(dict)) names[idx] = nm;
+    const nz8 = new Uint8Array(rn);
+    for (let m = 0; m < rpm.length; m++) {
+      const src = rpm[m].array;
+      const srcN = rnm[m] ? rnm[m].array : null;
+      // donor deltas (relative) and their support
+      const dP = new Float32Array(rn * 3);
+      const dN = new Float32Array(rn * 3);
+      for (let j = 0; j < rn * 3; j++) {
+        dP[j] = relative ? src[j] : src[j] - rpos[j];
+        if (srcN) dN[j] = relative || !rnrm ? srcN[j] : srcN[j] - rnrm[j];
+      }
+      for (let j = 0; j < rn; j++) {
+        nz8[j] = Math.abs(dP[j * 3]) + Math.abs(dP[j * 3 + 1]) + Math.abs(dP[j * 3 + 2]) + Math.abs(dN[j * 3]) + Math.abs(dN[j * 3 + 1]) + Math.abs(dN[j * 3 + 2]) > 0 ? 1 : 0;
+      }
+      const pos = new Float32Array(n * 3);
+      const nrm = new Float32Array(n * 3);
+      let maxD = 0;
+      for (let i = 0; i < n; i++) {
+        const q0 = nbStart[i], q1 = nbStart[i + 1];
+        let any = false;
+        for (let q = q0; q < q1; q++) if (nz8[nbIdx[q]]) { any = true; break; }
+        if (!any) continue;
+        let ax = 0, ay = 0, az = 0, bx2 = 0, by2 = 0, bz2 = 0;
+        for (let q = q0; q < q1; q++) {
+          const j = nbIdx[q];
+          if (!nz8[j]) continue;
+          const a = nbW[q];
+          ax += a * dP[j * 3]; ay += a * dP[j * 3 + 1]; az += a * dP[j * 3 + 2];
+          bx2 += a * dN[j * 3]; by2 += a * dN[j * 3 + 1]; bz2 += a * dN[j * 3 + 2];
+        }
+        const px = Le[0] * ax + Le[3] * ay + Le[6] * az, py = Le[1] * ax + Le[4] * ay + Le[7] * az, pz = Le[2] * ax + Le[5] * ay + Le[8] * az;
+        pos[i * 3] = px; pos[i * 3 + 1] = py; pos[i * 3 + 2] = pz;
+        maxD = Math.max(maxD, Math.abs(px), Math.abs(py), Math.abs(pz));
+        nrm[i * 3] = Le[0] * bx2 + Le[3] * by2 + Le[6] * bz2;
+        nrm[i * 3 + 1] = Le[1] * bx2 + Le[4] * by2 + Le[7] * bz2;
+        nrm[i * 3 + 2] = Le[2] * bx2 + Le[5] * by2 + Le[8] * bz2;
+      }
+      // same seam smoothing, on the part of the region this (local) morph reaches
+      if (maxD > 0 && reps.length) {
+        const R = reps.filter((i) => {
+          for (let k = off[i] - 1; k < off[i + 1]; k++) {
+            const v = k < off[i] ? i : adj[k];
+            if (pos[v * 3] || pos[v * 3 + 1] || pos[v * 3 + 2]) return true;
+          }
+          return false;
+        });
+        if (R.length) {
+          const PN = new Float32Array(n * 6);
+          for (let i = 0; i < n; i++) {
+            PN[i * 6] = pos[i * 3]; PN[i * 6 + 1] = pos[i * 3 + 1]; PN[i * 6 + 2] = pos[i * 3 + 2];
+            PN[i * 6 + 3] = nrm[i * 3]; PN[i * 6 + 4] = nrm[i * 3 + 1]; PN[i * 6 + 5] = nrm[i * 3 + 2];
+          }
+          smoothField(PN, 6, R);
+          for (let i = 0; i < n; i++) {
+            if (!region[rep[i]]) continue;
+            pos[i * 3] = PN[i * 6]; pos[i * 3 + 1] = PN[i * 6 + 1]; pos[i * 3 + 2] = PN[i * 6 + 2];
+            nrm[i * 3] = PN[i * 6 + 3]; nrm[i * 3 + 1] = PN[i * 6 + 4]; nrm[i * 3 + 2] = PN[i * 6 + 5];
+          }
+        }
+      }
+      morphs.push({ name: names[m] || rpm[m].name || `morph_${m}`, pos, nrm, maxD });
+    }
+    const ms = performance.now() - t0;
+    let nFree = 0;
+    for (let i = 0; i < n; i++) nFree += free[i];
+    console.info(`[rig transplant] ${n} verts, ${nFree} cloth, ${nSeeds} seam seeds -> ${reps.length} smoothed, ${morphs.length} morphs: ${ms.toFixed(0)} ms (neighbourhoods ${tKnn.toFixed(0)}, weights ${(tW - tKnn).toFixed(0)})`);
+    return { n, keep, ji: outJ, wi: outW, morphs, d0: nnD0, free, ms, nSeeds, nSmoothed: reps.length };
+  }
+
   async _fetchBuffer(modelKey) {
     const entry = MODEL_CATALOG[modelKey] || MODEL_CATALOG[DEFAULT_MODEL];
     if (this.bufferCache.has(entry.key)) {
@@ -2438,20 +3143,33 @@ export class MannequinManager {
       throw new Error(`No SkinnedMesh found in ${entry.file}`);
     }
 
-    const shoulderFixed = entry.fixShoulderPivot ? this._fixShoulderPivot(skinnedMesh, bones) : false;
-    const ankleFixed = entry.fixAnklePivot ? this._fixAnklePivot(skinnedMesh, bones) : false;
+    const isClothed = !!entry.clothed;
+    // v9.2: clothed GLBs take over the processed naked model's rig (bones, weights, helpers, correctives).
+    // ?transplant=0 keeps the GLB's own offline rig (A/B comparison).
+    let rigDonor = null;
+    const noTransplant = typeof location !== 'undefined' && new URLSearchParams(location.search).get('transplant') === '0';
+    if (isClothed && !noTransplant) {
+      rigDonor = await this._getRigReference(gender === 'female' ? 'studio_female' : 'studio_male');
+      this._transplantRig(rootGroup, skinnedMesh, bones, restQuats, restPos, rigDonor, entry.key);
+    }
+    const shoulderFixed = rigDonor ? !!rigDonor.shoulderFixed : !isClothed && entry.fixShoulderPivot ? this._fixShoulderPivot(skinnedMesh, bones) : false;
+    const ankleFixed = !isClothed && entry.fixAnklePivot ? this._fixAnklePivot(skinnedMesh, bones) : false;
     if (shoulderFixed || ankleFixed) {
       for (const n of Object.keys(bones)) {
         restQuats[n] = bones[n].quaternion.clone();
         restPos[n] = bones[n].position.clone();
       }
     }
-    this._refineBodyWeights(skinnedMesh, bones, entry.key, shoulderFixed);
-    if (shoulderFixed) this._addDeltoidTargets(skinnedMesh, bones);
-    if (shoulderFixed) this._addTrapeziusTargets(skinnedMesh, bones);
-    const headHandleFix = this._refineHeadRig(skinnedMesh, bones, !!entry.fixHeadPivot);
+    if (!isClothed) {
+      this._refineBodyWeights(skinnedMesh, bones, entry.key, shoulderFixed);
+      if (shoulderFixed) this._addDeltoidTargets(skinnedMesh, bones);
+      if (shoulderFixed) this._addTrapeziusTargets(skinnedMesh, bones);
+    }
+    const headHandleFix = rigDonor
+      ? (rigDonor.handleOffsetFix && rigDonor.handleOffsetFix.head) || null
+      : this._refineHeadRig(skinnedMesh, bones, !!entry.fixHeadPivot);
     if (bones.head) restPos.head = bones.head.position.clone();
-    if (shoulderFixed) this._addShoulderHelpers(skinnedMesh, bones, restQuats);
+    if (!rigDonor && (shoulderFixed || isClothed)) this._addShoulderHelpers(skinnedMesh, bones, restQuats);
 
     // Rest height from the base positions only. (geometry.computeBoundingBox() also adds every morph
     // target's extents, which inflated the height of morph-carrying models and shifted the shorts.)
@@ -2548,9 +3266,15 @@ export class MannequinManager {
       }
     }
 
+    // 1 where the skin lies inside a worn cloth garment (js/garments.js fills it per outfit): not drawn, so creases
+    // that fold the skin outward (groin, hip flexors when seated) cannot show through the cloth
+    skinnedMesh.geometry.setAttribute('garmentCover', new THREE.BufferAttribute(new Float32Array(skinnedMesh.geometry.attributes.position.count), 1));
+
     const spec = MATERIAL_MODES[this.materialMode];
+    const clothColorMix = spec.vertexColors ? 1.0 : 0.25;
     const uniforms = {
-      uShowGarment: { value: spec.vertexColors ? 1.0 : 0.0 },
+      uShowGarment: { value: !isClothed && spec.vertexColors ? 1.0 : 0.0 },
+      uClothColorMix: { value: clothColorMix },
       uIsFemale: { value: gender === 'female' ? 1.0 : 0.0 },
       uHeight: { value: restHeight },
       uWaistY: { value: waistY },
@@ -2581,14 +3305,69 @@ export class MannequinManager {
       shader.uniforms.uToneSteps = STUDY_UNIFORMS.uToneSteps;
       shader.uniforms.uToneThreshold = STUDY_UNIFORMS.uToneThreshold;
       patchShaderForDQS(shader);
+      if (isClothed) {
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            '#include <common>\nvarying float vClothKind;\nvarying float vCavityAO;\nvarying vec3 vClothRGB;'
+          )
+          .replace(
+            '#include <color_vertex>',
+            `#include <color_vertex>
+            vClothKind = 0.0;
+            vCavityAO = 1.0;
+            vClothRGB = vec3(1.0);
+            #ifdef USE_UV
+              vClothKind = uv.x;
+              vCavityAO = uv.y;
+            #else
+              vClothKind = uv.x;
+              vCavityAO = uv.y;
+            #endif
+            #ifdef USE_COLOR
+              vClothRGB = vColor.rgb;
+              vColor = vec3(1.0);
+            #endif`
+          );
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+            varying float vClothKind;
+            varying float vCavityAO;
+            varying vec3 vClothRGB;
+            uniform float uClothColorMix;
+            uniform float uToneSteps;
+            uniform float uToneThreshold;`
+          )
+          .replace('#include <opaque_fragment>', `${STUDY_FRAGMENT}\n#include <opaque_fragment>`)
+          .replace(
+            '#include <color_fragment>',
+            `#include <color_fragment>
+            diffuseColor.rgb *= mix(vec3(1.0), vec3(0.66, 0.74, 0.88), (1.0 - clamp(vCavityAO, 0.55, 1.0)) * 0.85);
+            if (vClothKind >= 0.25) {
+              float _clum = dot(vClothRGB, vec3(0.2126, 0.7152, 0.0722));
+              vec3 _monoCloth = diffuseColor.rgb * (0.45 + 0.55 * clamp(_clum, 0.0, 1.0));
+              diffuseColor.rgb = mix(_monoCloth, vClothRGB, uClothColorMix);
+            }`
+          )
+          .replace(
+            '#include <roughnessmap_fragment>',
+            `#include <roughnessmap_fragment>
+            if (vClothKind >= 0.25) {
+              roughnessFactor = vClothKind < 0.44 ? 0.28 : (vClothKind < 0.70 ? 0.50 : 0.90);
+            }`
+          );
+        return;
+      }
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
-          '#include <common>\nvarying vec3 vRestPos;\nvarying float vTorsoMask;\nvarying float vCavityAO;\nvarying float vDetailKeep;'
+          '#include <common>\nvarying vec3 vRestPos;\nvarying float vTorsoMask;\nvarying float vCavityAO;\nvarying float vDetailKeep;\nattribute float garmentCover;\nvarying float vGarmentCover;'
         )
         .replace(
           '#include <color_vertex>',
-          '#include <color_vertex>\nvRestPos = position;\nvTorsoMask = 1.0;\nvCavityAO = 1.0;\nvDetailKeep = 1.0;\n#ifdef USE_COLOR\n  vTorsoMask = vColor.r;\n  vCavityAO = vColor.g;\n  vDetailKeep = vColor.b;\n  vColor = vec3(1.0);\n#endif'
+          '#include <color_vertex>\nvGarmentCover = garmentCover;\nvRestPos = position;\nvTorsoMask = 1.0;\nvCavityAO = 1.0;\nvDetailKeep = 1.0;\n#ifdef USE_COLOR\n  vTorsoMask = vColor.r;\n  vCavityAO = vColor.g;\n  vDetailKeep = vColor.b;\n  vColor = vec3(1.0);\n#endif'
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
@@ -2598,6 +3377,7 @@ export class MannequinManager {
           varying float vTorsoMask;
           varying float vCavityAO;
           varying float vDetailKeep;
+          varying float vGarmentCover;
           uniform float uShowGarment;
           uniform float uIsFemale;
           uniform float uHeight;
@@ -2611,6 +3391,7 @@ export class MannequinManager {
           uniform float uToneSteps;
           uniform float uToneThreshold;`
         )
+        .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n  if (vGarmentCover > 0.5) discard;')
         .replace('#include <opaque_fragment>', `${STUDY_FRAGMENT}\n#include <opaque_fragment>`)
         // Detail map packs only normal X/Y (B holds the cavity mask): rebuild Z here
         .replace(
@@ -2719,6 +3500,10 @@ export class MannequinManager {
     const figure = {
       id,
       modelKey: entry.key,
+      baseModelKey: entry.hidden ? (gender === 'female' ? 'studio_female' : 'studio_male') : entry.key,
+      outfitKey: isClothed ? inferOutfitFromModelKey(entry.key) : 'none',
+      clothed: isClothed,
+      visible: true,
       gender,
       shoulderFixed,
       rootGroup,
@@ -2735,16 +3520,39 @@ export class MannequinManager {
       scale: 1.0,
       muscleTension: 1.0,
     };
-    if (shoulderFixed) {
+    if (rigDonor) {
+      // correctives came with the transplanted rig; only their driving metadata is per figure
+      if (rigDonor.overheadMeta) figure.overheadMeta = JSON.parse(JSON.stringify(rigDonor.overheadMeta));
+      this.updateTwistBones(figure);
+    } else if (shoulderFixed && !isClothed) {
       this._rebuildElbowCorrectives(figure);
       this._addOverheadCorrectives(figure);
     }
+    if (entry.hasSkirt) {
+      attachSkirtHelpers(figure);
+    }
+    this._syncPaintedGarment(figure);
     return figure;
   }
 
   async spawnPrimary(modelKey = DEFAULT_MODEL) {
     const id = `fig-${this._nextId++}`;
     const fig = await this._instantiateFigure(modelKey, id);
+    if (this.outfitKey !== 'none' && !MODEL_CATALOG[fig.modelKey]?.clothed) {
+      const target = resolveClothedModelKey(fig, this.outfitKey);
+      if (target !== fig.modelKey) {
+        const clothedFig = await this._instantiateFigure(target, id);
+        clothedFig.baseModelKey = fig.baseModelKey;
+        clothedFig.outfitKey = resolveOutfit(clothedFig, this.outfitKey);
+        disposeFigureOutfits(fig);
+        fig.material.dispose();
+        if (fig.outline && fig.outline.material) fig.outline.material.dispose();
+        this.figures.push(clothedFig);
+        this.scene.add(clothedFig.rootGroup);
+        this.activeFigureId = id;
+        return clothedFig;
+      }
+    }
     this.figures.push(fig);
     this.scene.add(fig.rootGroup);
     this.activeFigureId = id;
@@ -2757,9 +3565,10 @@ export class MannequinManager {
     }
     const primary = this.figures[0];
     if (!modelKey) {
-      const fam = primary && MODEL_CATALOG[primary.modelKey] ? MODEL_CATALOG[primary.modelKey].family : 'studio';
+      const primaryBase = primary ? (primary.baseModelKey || primary.modelKey) : DEFAULT_MODEL;
+      const fam = MODEL_CATALOG[primaryBase] ? MODEL_CATALOG[primaryBase].family : 'studio';
       const oppGender = primary && primary.gender === 'female' ? 'male' : 'female';
-      modelKey = this.figures.length % 2 === 1 ? modelKeyFor(oppGender, fam) : (primary ? primary.modelKey : DEFAULT_MODEL);
+      modelKey = this.figures.length % 2 === 1 ? modelKeyFor(oppGender, fam) : primaryBase;
     }
     if (this.figures.length === 1 && primary && Math.abs(primary.rootGroup.position.x) < 0.05) {
       primary.rootGroup.position.x = -0.45;
@@ -2772,7 +3581,19 @@ export class MannequinManager {
     ];
     const slot = slots[this.figures.length] || [0.45 * this.figures.length, 0, -0.3];
     const id = `fig-${this._nextId++}`;
-    const fig = await this._instantiateFigure(modelKey, id);
+    let fig = await this._instantiateFigure(modelKey, id);
+    if (this.outfitKey !== 'none' && !MODEL_CATALOG[fig.modelKey]?.clothed) {
+      const target = resolveClothedModelKey(fig, this.outfitKey);
+      if (target !== fig.modelKey) {
+        const clothedFig = await this._instantiateFigure(target, id);
+        clothedFig.baseModelKey = fig.baseModelKey;
+        clothedFig.outfitKey = resolveOutfit(clothedFig, this.outfitKey);
+        disposeFigureOutfits(fig);
+        fig.material.dispose();
+        if (fig.outline && fig.outline.material) fig.outline.material.dispose();
+        fig = clothedFig;
+      }
+    }
     fig.rootGroup.position.set(slot[0], slot[1], slot[2]);
     this.figures.push(fig);
     this.scene.add(fig.rootGroup);
@@ -2795,6 +3616,7 @@ export class MannequinManager {
     if (idx < 0) return false;
     const [fig] = this.figures.splice(idx, 1);
     this.scene.remove(fig.rootGroup);
+    disposeFigureOutfits(fig);
     fig.material.dispose();
     if (fig.outline && fig.outline.material) fig.outline.material.dispose();
     if (this.activeFigureId === targetId) {
@@ -2812,6 +3634,7 @@ export class MannequinManager {
     while (this.figures.length > 1) {
       const fig = this.figures.pop();
       this.scene.remove(fig.rootGroup);
+      disposeFigureOutfits(fig);
       fig.material.dispose();
       if (fig.outline && fig.outline.material) fig.outline.material.dispose();
     }
@@ -2831,14 +3654,47 @@ export class MannequinManager {
     }
   }
 
-  async switchActiveModel(newModelKey) {
-    const cur = this.getActiveFigure();
-    const targetKey = MODEL_CATALOG[newModelKey] ? newModelKey : DEFAULT_MODEL;
-    if (!cur || cur.modelKey === targetKey) return cur;
+  getFigure(id) {
+    return this.figures.find((f) => f.id === id) || null;
+  }
+
+  setFigureVisible(figOrId, visible) {
+    const fig = typeof figOrId === 'string' ? this.getFigure(figOrId) : figOrId;
+    if (!fig) return false;
+    fig.visible = !!visible;
+    fig.rootGroup.visible = fig.visible;
+    return fig.visible;
+  }
+
+  toggleFigureVisible(figOrId) {
+    const fig = typeof figOrId === 'string' ? this.getFigure(figOrId) : figOrId;
+    if (!fig) return false;
+    return this.setFigureVisible(fig, fig.visible === false);
+  }
+
+  _safeBaseModelKey(fig, fallbackKey = null) {
+    const cand = fallbackKey || fig.baseModelKey || fig.modelKey;
+    const entry = MODEL_CATALOG[cand];
+    if (entry && !entry.clothed && entry.gender === fig.gender) return cand;
+    return fig.gender === 'female' ? 'studio_female' : 'studio_male';
+  }
+
+  async _swapFigureModel(cur, targetModelKey, { baseModelKey = null, outfitKey = null } = {}) {
+    const idx = this.figures.indexOf(cur);
+    if (idx < 0) return cur;
+    if (cur.modelKey === targetModelKey) {
+      if (baseModelKey) cur.baseModelKey = baseModelKey;
+      if (outfitKey !== null) cur.outfitKey = outfitKey;
+      return cur;
+    }
 
     const savedPose = this.exportFigurePose(cur);
-    const idx = this.figures.indexOf(cur);
-    const nextFig = await this._instantiateFigure(targetKey, cur.id);
+    const wasVisible = cur.visible !== false;
+    const nextFig = await this._instantiateFigure(targetModelKey, cur.id);
+    if (baseModelKey) nextFig.baseModelKey = baseModelKey;
+    if (outfitKey !== null) nextFig.outfitKey = outfitKey;
+    nextFig.visible = wasVisible;
+    nextFig.rootGroup.visible = wasVisible;
     nextFig.rootGroup.position.copy(cur.rootGroup.position);
     nextFig.rootGroup.rotation.copy(cur.rootGroup.rotation);
 
@@ -2866,6 +3722,7 @@ export class MannequinManager {
     }
 
     this.scene.remove(cur.rootGroup);
+    disposeFigureOutfits(cur);
     cur.material.dispose();
     if (cur.outline && cur.outline.material) cur.outline.material.dispose();
 
@@ -2877,11 +3734,42 @@ export class MannequinManager {
     return nextFig;
   }
 
+  async switchActiveModel(newModelKey, { keepOutfit = false } = {}) {
+    const cur = this.getActiveFigure();
+    const baseKey = MODEL_CATALOG[newModelKey] ? newModelKey : DEFAULT_MODEL;
+    if (!cur) return cur;
+    const baseEntry = MODEL_CATALOG[baseKey];
+    const tmpFig = { gender: baseEntry.gender, baseModelKey: baseKey };
+    const wantClothed = !baseEntry.clothed && keepOutfit && this.outfitKey !== 'none';
+    const targetKey = wantClothed
+      ? resolveClothedModelKey(tmpFig, this.outfitKey)
+      : baseKey;
+    const nextBaseKey = baseEntry.clothed
+      ? this._safeBaseModelKey({ gender: baseEntry.gender, baseModelKey: cur.baseModelKey, modelKey: baseKey })
+      : baseKey;
+    const nextOutfitKey = baseEntry.clothed
+      ? inferOutfitFromModelKey(baseKey)
+      : wantClothed
+        ? resolveOutfit(tmpFig, this.outfitKey)
+        : 'none';
+    const swapped = await this._swapFigureModel(cur, targetKey, {
+      baseModelKey: nextBaseKey,
+      outfitKey: nextOutfitKey,
+    });
+    if (!keepOutfit && !baseEntry.clothed) {
+      if (this.figures.every((f) => !f.clothed)) {
+        this.outfitKey = 'none';
+      }
+    }
+    return swapped;
+  }
+
   async switchActiveGender(newGender) {
     const cur = this.getActiveFigure();
-    const family = cur && MODEL_CATALOG[cur.modelKey] ? MODEL_CATALOG[cur.modelKey].family : 'studio';
+    const curBase = cur ? this._safeBaseModelKey(cur) : DEFAULT_MODEL;
+    const family = MODEL_CATALOG[curBase] ? MODEL_CATALOG[curBase].family : 'studio';
     const targetKey = modelKeyFor(newGender, family);
-    return this.switchActiveModel(targetKey);
+    return this.switchActiveModel(targetKey, { keepOutfit: true });
   }
 
   setMaterialMode(modeKey) {
@@ -2892,11 +3780,43 @@ export class MannequinManager {
       fig.material.color.setHex(spec.color);
       fig.material.roughness = spec.roughness;
       fig.material.metalness = spec.metalness;
-      if (fig.material.userData.studioUniforms) {
-        fig.material.userData.studioUniforms.uShowGarment.value = spec.vertexColors ? 1.0 : 0.0;
-      }
+      this._syncPaintedGarment(fig);
       fig.material.needsUpdate = true;
     }
+  }
+
+  /** Dress every figure in an outfit by swapping to dedicated clothed GLBs ('none' = undressed). */
+  async setOutfit(outfitKey) {
+    const reqId = (this._outfitReqId = (this._outfitReqId || 0) + 1);
+    this.outfitKey = OUTFITS[outfitKey] || ['dress', 'tank_shorts'].includes(outfitKey) ? outfitKey : 'none';
+    const canonical = resolveOutfit({ gender: 'male' }, this.outfitKey) === 'none' ? 'none' : this.outfitKey;
+    this.outfitKey = canonical === 'none' ? 'none' : (OUTFITS[outfitKey] ? outfitKey : resolveOutfit({ gender: 'female' }, outfitKey));
+    for (let i = 0; i < this.figures.length; i++) {
+      if (this._outfitReqId !== reqId) return;
+      const fig = this.figures[i];
+      const safeBase = this._safeBaseModelKey(fig);
+      fig.baseModelKey = safeBase;
+      const targetKey = resolveClothedModelKey(fig, this.outfitKey);
+      const nextKey = resolveOutfit(fig, this.outfitKey);
+      if (fig.modelKey !== targetKey) {
+        await this._swapFigureModel(fig, targetKey, {
+          baseModelKey: safeBase,
+          outfitKey: nextKey,
+        });
+      } else {
+        fig.outfitKey = nextKey;
+        this._syncPaintedGarment(fig);
+      }
+    }
+  }
+
+  /** Painted shorts/top apply to naked figures; clothed figures modulate cloth color mix per material mode. */
+  _syncPaintedGarment(fig) {
+    const u = fig.material && fig.material.userData.studioUniforms;
+    if (!u) return;
+    const painted = MATERIAL_MODES[this.materialMode].vertexColors;
+    if (u.uClothColorMix) u.uClothColorMix.value = painted ? 1.0 : 0.25;
+    u.uShowGarment.value = !fig.clothed && painted && (fig.outfitKey || 'none') === 'none' ? 1.0 : 0.0;
   }
 
   /** Sculpt detail: 0 = level-1 mesh only, 1 = full baked multires detail, up to 2 = exaggerated. */
@@ -3054,6 +3974,9 @@ export class MannequinManager {
       : [0, 0, 0];
     return {
       modelKey: fig.modelKey,
+      baseModelKey: this._safeBaseModelKey(fig),
+      outfitKey: fig.outfitKey || 'none',
+      visible: fig.visible !== false,
       gender: fig.gender,
       rootPos: fig.rootGroup.position.toArray(),
       rootRotY: Number(fig.rootGroup.rotation.y.toFixed(5)),
@@ -3067,6 +3990,12 @@ export class MannequinManager {
 
   applyFigurePose(fig, poseData, { ignoreRoot = false } = {}) {
     if (!fig || !poseData) return;
+    if (typeof poseData.visible === 'boolean') {
+      this.setFigureVisible(fig, poseData.visible);
+    }
+    if (poseData.baseModelKey && MODEL_CATALOG[poseData.baseModelKey] && !MODEL_CATALOG[poseData.baseModelKey].clothed && MODEL_CATALOG[poseData.baseModelKey].gender === fig.gender) {
+      fig.baseModelKey = poseData.baseModelKey;
+    }
     if (poseData.rootPos && !ignoreRoot) {
       fig.rootGroup.position.fromArray(poseData.rootPos);
     }
@@ -3160,8 +4089,12 @@ export class MannequinManager {
 
       const tRoll = fig.bones[`thigh_roll_${s}`];
       const tRollRest = fig.restQuats[`thigh_roll_${s}`];
-      if (tRoll && tRollRest) {
-        const phi = extractTwistY(`thigh_${s}`);
+      if (tRoll && tRollRest && fig.bones[`thigh_${s}`] && fig.restQuats[`thigh_${s}`]) {
+        // v8.6: counter-roll the femur's anatomical rotation (joint coordinates, as the hip limits use), not the
+        // swing-twist "twist": that one drifts by 30-40 deg once the thigh is flexed and abducted (Codman), so a
+        // cross-legged sit (ER ~80, ty ~120) wrung the upper thigh by an extra ~25 deg that no rotation asked for.
+        const dqT = fig.restQuats[`thigh_${s}`].clone().invert().multiply(fig.bones[`thigh_${s}`].quaternion).normalize();
+        const phi = THREE.MathUtils.degToRad(hipJCSFromST(decomposeSwingTwistY(dqT)).rot);
         tRoll.quaternion
           .copy(tRollRest)
           .multiply(new THREE.Quaternion().setFromAxisAngle(yAxis, -0.62 * phi))
@@ -3305,9 +4238,11 @@ export class MannequinManager {
     return {
       activeId: this.activeFigureId,
       materialMode: this.materialMode,
+      outfitKey: this.outfitKey || 'none',
       wireframe: this.wireframe,
       figures: this.figures.map((f) => ({
         id: f.id,
+        visible: f.visible !== false,
         pose: this.exportFigurePose(f),
       })),
     };
@@ -3315,8 +4250,14 @@ export class MannequinManager {
 
   applyAllSnapshot(snap) {
     if (!snap || !Array.isArray(snap.figures)) return;
+    if (typeof snap.outfitKey === 'string') {
+      this.outfitKey = snap.outfitKey;
+    }
     for (let i = 0; i < this.figures.length && i < snap.figures.length; i++) {
       this.applyFigurePose(this.figures[i], snap.figures[i].pose);
+      if (typeof snap.figures[i].visible === 'boolean') {
+        this.setFigureVisible(this.figures[i], snap.figures[i].visible);
+      }
     }
     if (snap.activeId) {
       this.setActiveFigure(snap.activeId);
@@ -3586,6 +4527,7 @@ export class MannequinManager {
 
     for (let fIdx = 0; fIdx < this.figures.length; fIdx++) {
       const fig = this.figures[fIdx];
+      if (fig.visible === false) continue;
       const { mesh, g, count, outPos, outNorm } = this._bakeFigureMeshCPU(fig);
 
       const wm = mesh.matrixWorld.elements;

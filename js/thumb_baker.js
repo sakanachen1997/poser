@@ -232,22 +232,26 @@ export async function bakeAllThumbnailAtlases({ studioScene, lighting, mannequin
   const propCtx = propCanvas.getContext('2d');
   propCtx.imageSmoothingQuality = 'high';
 
+  // Hand props modelled standing up (shown upright, turned slightly towards the camera)
+  const UPRIGHT_PROPS = new Set(['coffee_mug', 'teacup', 'teapot', 'wine_bottle', 'lantern', 'magnifier', 'camera', 'binoculars']);
   const boxTmp = new THREE.Box3();
   const corners = new Float32Array(8 * 3);
   for (let i = 0; i < propKeys.length; i++) {
     const spec = PROP_CATALOG[propKeys[i]];
     const prop = propMgr.addProp(spec.key, { position: [0, 0, 0] });
     if (spec.category === 'scene') {
+      // the desk is stored with its drawers facing the figure (-Z); show that side in the thumbnail
+      if (spec.key === 'wooden_table') prop.mesh.rotation.set(0, Math.PI, 0);
       propMgr.snapPropToGround(prop.id);
     } else if (spec.key === 'knight_shield') {
       prop.mesh.rotation.set(0, -0.35, 0);
     } else if (spec.key === 'recurve_bow') {
       prop.mesh.rotation.set(0, -0.50, 0);
-    } else if (spec.key === 'coffee_mug') {
+    } else if (UPRIGHT_PROPS.has(spec.key)) {
       prop.mesh.rotation.set(0.08, -0.45, 0);
-    } else if (spec.key === 'smartphone' || spec.key === 'sketchbook') {
+    } else if (spec.key === 'smartphone' || spec.key === 'sketchbook' || spec.key === 'book') {
       prop.mesh.rotation.set(0.55, -0.45, 0.25);
-    } else if (spec.key === 'pistol_handgun') {
+    } else if (spec.key === 'pistol_handgun' || spec.key === 'rifle' || spec.key === 'ukulele') {
       prop.mesh.rotation.set(0.05, -0.45, 0.12);
     } else {
       prop.mesh.rotation.set(0.15, -0.35, 0.55);

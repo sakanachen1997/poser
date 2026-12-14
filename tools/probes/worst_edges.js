@@ -4,6 +4,7 @@
 export default async function (ps, params) {
   const { mannequinMgr } = ps;
   const fig = mannequinMgr.getActiveFigure();
+  if (params.has('dqs')) mannequinMgr.setSkinningBlend(Number(params.get('dqs'))); // 0 = plain LBS
   const { g, posAttr: P, outPos: out } = mannequinMgr._bakeFigureMeshCPU(fig);
   const idx = g.index;
   const names = fig.skinnedMesh.skeleton.bones.map((b) => b.name);

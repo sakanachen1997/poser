@@ -844,6 +844,63 @@ input[type="range"] {
   cursor: pointer;
 }
 
+/* Per-object visibility controls (figures & props) */
+.item-vis-row {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  min-width: 0;
+}
+
+.item-vis-row .item-main-btn {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  padding: 7px 7px;
+}
+
+.item-vis-row.is-hidden-item .item-main-btn {
+  opacity: 0.52;
+  text-decoration: line-through;
+}
+
+.vis-eye-btn {
+  flex: 0 0 auto;
+  width: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 7px;
+  color: var(--hud-text);
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+
+.vis-eye-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.vis-eye-btn.is-hidden {
+  color: var(--hud-muted);
+  background: rgba(255, 110, 110, 0.14);
+  border-color: rgba(255, 130, 130, 0.42);
+}
+
+.vis-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
 /* Status Pill Toast */
 #toast {
   position: absolute;

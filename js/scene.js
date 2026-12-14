@@ -42,7 +42,7 @@ export class StudioScene {
     this.scene.fog = new THREE.Fog(0xdbeeff, 14, 34);
 
     const aspect = window.innerWidth / Math.max(window.innerHeight, 1);
-    this.perspCamera = new THREE.PerspectiveCamera(38, aspect, 0.05, 120);
+    this.perspCamera = new THREE.PerspectiveCamera(38, aspect, 0.025, 160);
     const initDist = aspect < 0.72 ? 4.15 : 3.35;
     this.perspCamera.position.set(0, 1.05, initDist);
 
@@ -52,8 +52,8 @@ export class StudioScene {
       this.orthoHalfHeight * aspect,
       this.orthoHalfHeight,
       -this.orthoHalfHeight,
-      0.05,
-      120
+      0.025,
+      160
     );
     this.orthoCamera.position.copy(this.perspCamera.position);
 
@@ -64,14 +64,16 @@ export class StudioScene {
     this.controls.target.set(0, 0.92, 0);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.085;
-    this.controls.minDistance = 0.65;
-    this.controls.maxDistance = 12.0;
-    this.controls.maxPolarAngle = Math.PI * 0.496;
+    this.controls.minDistance = 0.25;
+    this.controls.maxDistance = 40.0; // long lenses (85-135 mm) and wide establishing shots
+    // Allow full vertical orbit from top-down (~2 deg) to deep low-angle / worm's-eye view (~178 deg).
+    // floorMesh is FrontSide so looking upward from below y=0 sees cleanly through the studio floor.
+    this.controls.minPolarAngle = 0.03;
+    this.controls.maxPolarAngle = Math.PI - 0.03;
     // Panning: right-drag, Shift/Ctrl+left-drag, two-finger drag on touch, arrow keys (main.js ->
     // panBy) and the HUD pan-mode toggle (one-finger / left-drag pans, see setPanMode)
     this.controls.enablePan = true;
     this.controls.screenSpacePanning = true;
-    this.controls.maxDistance = 30.0; // long lenses (85-135 mm) need to back off far
     this.panMode = false;
     this._applyPointerMapping();
     this.controls.update();
@@ -90,7 +92,7 @@ export class StudioScene {
   }
 
   _buildSkyDome() {
-    const geo = new THREE.SphereGeometry(50, 32, 24);
+    const geo = new THREE.SphereGeometry(80, 32, 24);
     const mat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -155,6 +157,7 @@ export class StudioScene {
 
     const gridGeo = new THREE.PlaneGeometry(70, 70);
     const gridMat = new THREE.ShaderMaterial({
+      side: THREE.DoubleSide,
       transparent: true,
       depthWrite: false,
       uniforms: {
@@ -187,6 +190,7 @@ export class StudioScene {
           float dist = length(vPos.xz);
           float fade = 1.0 - smoothstep(10.0, 28.0, dist);
           float alpha = max(minor * 0.48, major * 0.78) * fade;
+          if (!gl_FrontFacing) alpha *= 0.35;
           vec3 col = mix(uMinorColor, uMajorColor, major);
           gl_FragColor = vec4(col, alpha);
         }

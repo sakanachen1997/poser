@@ -52,14 +52,62 @@ function _buildMerged(parts) {
   return merged;
 }
 
-export const PROP_CATALOG = {
-  // === 1. Furniture (CC0 Kenney Furniture Kit normalized .glb + procedural fallback) ===
-  wooden_chair: {
-    key: 'wooden_chair',
-    name: '靠背木椅',
+/** Procedural stand-in for a GLB prop (only used if its .glb fails to load): a box of the prop's size. */
+function _boxFallback(w, h, d, onFloor) {
+  return _buildMerged([{ geo: new THREE.BoxGeometry(w, h, d), ty: onFloor ? h / 2 : 0 }]);
+}
+
+/** Furniture backed by a Poly Haven CC0 GLB (tools/build_polyhaven_props.py): floor-centred, front = +Z. */
+function _hqScene(key, name, file, size, defaultPos, defaultColor = 'wood') {
+  return {
+    key,
+    name,
     group: 'furniture',
     category: 'scene',
-    glbFile: 'wooden_chair.glb',
+    glbFile: file,
+    defaultColor,
+    defaultPos,
+    recommendedHand: null,
+    buildGeometry: () => _boxFallback(size[0], size[1], size[2], true),
+  };
+}
+
+/** Hand-held prop backed by a Poly Haven CC0 GLB; `grip` = { hand, offset, rot: { r, l } } as for the specs below. */
+function _hqHand(key, name, group, file, size, defaultColor, grip) {
+  return {
+    key,
+    name,
+    group,
+    category: 'hand',
+    glbFile: file,
+    defaultColor,
+    defaultPos: [0.45, 1.0, 0.2],
+    recommendedHand: grip.hand,
+    handOffsetLocal: grip.offset,
+    handRotDeg: grip.rot,
+    buildGeometry: () => _boxFallback(size[0], size[1], size[2], false),
+  };
+}
+
+// Hand bone frame (measured with ?probe=hand_axes): right hand +X = thumb (radial) side, +Y = towards the fingers,
+// +Z = palm side; the left hand is mirrored (+X = little-finger side), hence the different left rotations.
+// Grip conventions: SWORD = long axis (+X) across the palm, business end on the thumb side; MUG = upright prop
+// (+Y) across the palm, top on the thumb side; GUN = barrel (+X) along the fingers, grip across the palm, top of
+// the slide on the thumb side; BOOK = flat slab held like the sketchbook.
+const GRIP_MUG = { hand: 'grip', offset: [0, 0.070, 0.042], rot: { r: [0, 0, -90], l: [0, 180, -90] } };
+const GRIP_SWORD = { hand: 'hold_sword', offset: [0, 0.072, 0.026], rot: { r: [0, 0, 0], l: [0, 180, 0] } };
+const GRIP_GUN = { hand: 'trigger_gun', offset: [0, 0.075, 0.032], rot: { r: [180, 0, -90], l: [0, 0, 90] } };
+const GRIP_BOOK = { hand: 'hold_phone', offset: [0.02, 0.075, 0.036], rot: { r: [90, 0, 0], l: [90, 180, 0] } };
+const GRIP_THICK_BOOK = { ...GRIP_BOOK, offset: [0.02, 0.075, 0.052] }; // 4 cm thick: keep the curled fingers outside
+
+export const PROP_CATALOG = {
+  // === 1. Furniture (CC0 .glb from Poly Haven / Kenney, see assets/props/LICENSE_CC0.md; procedural fallback) ===
+  wooden_chair: {
+    key: 'wooden_chair',
+    name: '软包餐椅',
+    group: 'furniture',
+    category: 'scene',
+    glbFile: 'hq_dining_chair.glb',
     defaultColor: 'wood',
     defaultPos: [0, 0, -0.05],
     recommendedHand: null,
@@ -94,10 +142,10 @@ export const PROP_CATALOG = {
   },
   lounge_sofa: {
     key: 'lounge_sofa',
-    name: '休闲沙发',
+    name: '三人沙发',
     group: 'furniture',
     category: 'scene',
-    glbFile: 'lounge_sofa.glb',
+    glbFile: 'hq_sofa.glb',
     defaultColor: 'plaster',
     defaultPos: [0, 0, -0.10],
     recommendedHand: null,
@@ -112,12 +160,12 @@ export const PROP_CATALOG = {
   },
   wooden_table: {
     key: 'wooden_table',
-    name: '书桌木台',
+    name: '办公书桌',
     group: 'furniture',
     category: 'scene',
-    glbFile: 'wooden_table.glb',
+    glbFile: 'hq_office_desk.glb',
     defaultColor: 'wood',
-    defaultPos: [0, 0, 0.48],
+    defaultPos: [0, 0, 0.72],
     recommendedHand: null,
     buildGeometry() {
       return _buildMerged([
@@ -129,10 +177,10 @@ export const PROP_CATALOG = {
   },
   single_bed: {
     key: 'single_bed',
-    name: '单人床铺',
+    name: '四柱木床',
     group: 'furniture',
     category: 'scene',
-    glbFile: 'single_bed.glb',
+    glbFile: 'hq_bed.glb',
     defaultColor: 'plaster',
     defaultPos: [0, 0, 0],
     recommendedHand: null,
@@ -146,12 +194,12 @@ export const PROP_CATALOG = {
   },
   bookshelf: {
     key: 'bookshelf',
-    name: '书架高柜',
+    name: '木质书架',
     group: 'furniture',
     category: 'scene',
-    glbFile: 'bookshelf.glb',
+    glbFile: 'hq_bookshelf.glb',
     defaultColor: 'wood',
-    defaultPos: [0, 0, -0.52],
+    defaultPos: [0, 0, -0.62],
     recommendedHand: null,
     buildGeometry() {
       return _buildMerged([
@@ -165,6 +213,21 @@ export const PROP_CATALOG = {
       ]);
     },
   },
+
+  // Poly Haven CC0 furniture (real-world scale)
+  armchair: _hqScene('armchair', '木扶手椅', 'hq_armchair.glb', [0.82, 1.02, 0.99], [0, 0, -0.10], 'plaster'),
+  rocking_chair: _hqScene('rocking_chair', '摇椅', 'hq_rocking_chair.glb', [0.71, 0.99, 0.83], [0, 0, -0.10]),
+  plastic_chair: _hqScene('plastic_chair', '塑料椅', 'hq_plastic_chair.glb', [0.64, 0.88, 0.63], [0, 0, -0.05], 'plaster'),
+  wooden_stool: _hqScene('wooden_stool', '木圆凳', 'hq_wooden_stool.glb', [0.43, 0.44, 0.44], [0, 0, -0.12]),
+  bar_stool: _hqScene('bar_stool', '吧台高凳', 'hq_bar_stool.glb', [0.48, 0.75, 0.49], [0, 0, -0.12], 'charcoal'),
+  ottoman: _hqScene('ottoman', '软墩脚凳', 'hq_ottoman.glb', [0.88, 0.62, 0.62], [0, 0, 0.45], 'plaster'),
+  bench: _hqScene('bench', '靠背长椅', 'hq_bench.glb', [1.16, 0.89, 0.50], [0, 0, -0.10]),
+  round_table: _hqScene('round_table', '圆木桌', 'hq_round_table.glb', [0.80, 0.75, 0.80], [0, 0, 0.62]),
+  coffee_table: _hqScene('coffee_table', '矮茶几', 'hq_coffee_table.glb', [1.20, 0.39, 0.60], [0, 0, 0.55]),
+  school_desk: _hqScene('school_desk', '学生课桌', 'hq_school_desk.glb', [0.71, 0.88, 0.55], [0, 0, 0.50]),
+  side_table: _hqScene('side_table', '边几', 'hq_side_table.glb', [0.55, 0.55, 0.45], [0.55, 0, 0]),
+  drawer_cabinet: _hqScene('drawer_cabinet', '抽屉柜', 'hq_drawer_cabinet.glb', [1.14, 1.88, 0.49], [0, 0, -0.60]),
+  desk_lamp: _hqScene('desk_lamp', '摇臂台灯', 'hq_desk_lamp.glb', [0.61, 0.89, 0.20], [0.6, 0, 0], 'metal'),
 
   // === 2. Geometric Forms ===
   box_stool: {
@@ -330,15 +393,15 @@ export const PROP_CATALOG = {
   },
   pistol_handgun: {
     key: 'pistol_handgun',
-    name: '战术手枪',
+    name: '制式手枪',
     group: 'weapon',
     category: 'hand',
-    glbFile: 'pistol_handgun.glb',
+    glbFile: 'hq_pistol.glb',
     defaultColor: 'charcoal',
     defaultPos: [0.45, 1.0, 0.2],
     recommendedHand: 'trigger_gun',
     handOffsetLocal: [0, 0.075, 0.032],
-    handRotDeg: { r: [0, 0, 0], l: [0, 180, 0] },
+    handRotDeg: { r: [180, 0, -90], l: [0, 0, 90] }, // same as GRIP_GUN: barrel along the hand, not across the palm
     buildGeometry() {
       return _buildMerged([
         { geo: new THREE.BoxGeometry(0.24, 0.044, 0.032), tx: 0.07, ty: 0.042 },
@@ -387,6 +450,8 @@ export const PROP_CATALOG = {
     },
   },
 
+  rifle: _hqHand('rifle', '栓动步枪', 'weapon', 'hq_rifle.glb', [1.23, 0.20, 0.07], 'wood', GRIP_GUN),
+
   // === 4. Everyday & Music Props ===
   sketch_brush: {
     key: 'sketch_brush',
@@ -433,7 +498,7 @@ export const PROP_CATALOG = {
     defaultPos: [-0.45, 0.95, 0.15],
     recommendedHand: 'grip',
     handOffsetLocal: [0, 0.070, 0.042],
-    handRotDeg: { r: [0, 0, 90], l: [0, 180, -90] },
+    handRotDeg: { r: [0, 0, -90], l: [0, 180, -90] }, // top on the thumb side in both hands (was upside down in the right)
     buildGeometry() {
       return _buildMerged([
         { geo: new THREE.CylinderGeometry(0.042, 0.038, 0.095, 20), ty: 0 },
@@ -498,6 +563,19 @@ export const PROP_CATALOG = {
       ]);
     },
   },
+  teacup: _hqHand('teacup', '瓷茶杯', 'everyday', 'hq_teacup.glb', [0.11, 0.07, 0.13], 'plaster', GRIP_MUG),
+  teapot: _hqHand('teapot', '瓷茶壶', 'everyday', 'hq_teapot.glb', [0.16, 0.16, 0.27], 'plaster', GRIP_MUG),
+  wine_bottle: _hqHand('wine_bottle', '红酒瓶', 'everyday', 'hq_wine_bottle.glb', [0.075, 0.30, 0.075], 'charcoal', GRIP_MUG),
+  book: _hqHand('book', '精装书', 'everyday', 'hq_book.glb', [0.16, 0.04, 0.24], 'wood', GRIP_THICK_BOOK),
+  ukulele: _hqHand('ukulele', '尤克里里', 'everyday', 'hq_ukulele.glb', [0.53, 0.18, 0.05], 'wood', {
+    hand: 'grip', offset: [0, 0.070, 0.035], rot: { r: [0, 0, 12], l: [0, 180, -12] },
+  }),
+  camera: _hqHand('camera', '旁轴相机', 'everyday', 'hq_camera.glb', [0.15, 0.08, 0.09], 'charcoal', GRIP_BOOK),
+  lantern: _hqHand('lantern', '煤油提灯', 'everyday', 'hq_lantern.glb', [0.12, 0.29, 0.10], 'metal', {
+    hand: 'fist', offset: [0, 0.065, 0.030], rot: { r: [0, 0, 180], l: [0, 180, 180] },
+  }),
+  magnifier: _hqHand('magnifier', '放大镜', 'everyday', 'hq_magnifier.glb', [0.13, 0.27, 0.03], 'metal', GRIP_MUG),
+  binoculars: _hqHand('binoculars', '望远镜', 'everyday', 'hq_binoculars.glb', [0.15, 0.06, 0.12], 'charcoal', GRIP_BOOK),
 };
 
 export class PropManager {
@@ -509,6 +587,7 @@ export class PropManager {
     this._nextId = 1;
     this.selectedPropId = null;
     this._geoCache = new Map();
+    this.glbLoaded = new Set(); // keys whose geometry came from their .glb (not the procedural fallback)
     this._preloadPromise = null;
     this._tmpMat = new THREE.Matrix4();
     this._tmpQuat = new THREE.Quaternion();
@@ -533,6 +612,7 @@ export class PropManager {
             geo.computeBoundingBox();
             geo.computeBoundingSphere();
             this._geoCache.set(spec.key, geo);
+            this.glbLoaded.add(spec.key);
           }
         } catch (err) {
           console.warn(`CC0 prop GLB fallback to procedural for ${spec.key}:`, err);
@@ -610,6 +690,20 @@ export class PropManager {
   selectProp(propId) {
     this.selectedPropId = propId && this.getProp(propId) ? propId : null;
     return this.getSelectedProp();
+  }
+
+  setPropVisible(propId, visible) {
+    const prop = this.getProp(propId);
+    if (!prop) return false;
+    prop.visible = !!visible;
+    prop.mesh.visible = prop.visible;
+    return prop.visible;
+  }
+
+  togglePropVisible(propId) {
+    const prop = this.getProp(propId);
+    if (!prop) return false;
+    return this.setPropVisible(propId, !prop.visible);
   }
 
   setPropColor(propId, colorKey) {

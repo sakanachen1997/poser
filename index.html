@@ -149,6 +149,8 @@
           <button id="btn-snap-ground" class="mini-btn" style="padding:7px 8px;">双脚贴地</button>
           <button id="btn-reset-pose" class="mini-btn" style="padding:7px 8px;">重置 A-Pose</button>
         </div>
+        <div class="section-label" style="margin-top:10px;">场景对象显隐（人偶 / 道具）</div>
+        <div id="scene-visibility-list" class="vis-list"></div>
         <div class="card-sub" style="margin-top:10px; line-height:1.5;">
           提示：拖拽青色圆点摆姿势；拖拽金色三箭头调光。镜头：左键空白处旋转、滚轮缩放；<b>平移</b> = 右键拖动 / Shift+左键 / 双指拖动 / 方向键 / 右上角 ✥ 平移模式；F 聚焦人偶，双击身体设旋转中心，0 复位。
         </div>
@@ -224,6 +226,7 @@
             <button id="btn-obj-rotate" class="mini-btn" style="display:none;">旋转 (E)</button>
             <button id="btn-obj-scale" class="mini-btn" style="display:none;">缩放</button>
             <button id="btn-obj-ground" class="mini-btn" style="display:none;">贴地</button>
+            <button id="btn-obj-vis" class="mini-btn" style="display:none;">隐藏</button>
             <button id="btn-obj-delete" class="mini-btn" style="display:none;">删除</button>
             <button id="btn-joint-close" class="mini-btn">完成</button>
           </div>
@@ -404,9 +407,10 @@
                 <button class="mini-btn" id="btn-prop-match-hand">匹配握姿</button>
               </div>
               <div class="grid-4" id="prop-color-grid"></div>
-              <div class="grid-2">
+              <div class="grid-3">
                 <button class="mini-btn" id="btn-prop-ground" style="padding:7px;">道具贴地</button>
-                <button class="mini-btn" id="btn-prop-delete" style="padding:7px;">删除此道具</button>
+                <button class="mini-btn" id="btn-prop-vis" style="padding:7px;">隐藏道具</button>
+                <button class="mini-btn" id="btn-prop-delete" style="padding:7px;">删除道具</button>
               </div>
             </div>
           </div>
@@ -492,6 +496,33 @@
               <span>叠加结构线框 (Wireframe)</span>
               <input type="checkbox" id="chk-wireframe" />
             </label>
+            <div class="section-label">服装 · 独立穿衣人偶模型（含鞋）</div>
+            <div class="grid-2" id="outfit-grid">
+              <button class="card-btn active" data-outfit="none">
+                <span>不穿衣服</span>
+                <span class="card-sub">裸模 · 按上方材质</span>
+              </button>
+              <button class="card-btn" data-outfit="tee_shorts">
+                <span>休闲短袖 + 短裤</span>
+                <span class="card-sub">圆领短袖 · 短裤 · 运动鞋</span>
+              </button>
+              <button class="card-btn" data-outfit="longsleeve_pants">
+                <span>休闲长袖 + 长裤</span>
+                <span class="card-sub">长袖 · 直筒裤 · 休闲鞋</span>
+              </button>
+              <button class="card-btn" data-outfit="suit">
+                <span>修身西装</span>
+                <span class="card-sub">衬衫 · 领带 · 驳领西装 · 皮鞋</span>
+              </button>
+              <button class="card-btn" data-outfit="uniform">
+                <span>学院制服 + 百褶裙</span>
+                <span class="card-sub">衬衣 · 针织背心 · 短裙 · 乐福鞋</span>
+              </button>
+              <button class="card-btn" data-outfit="formal">
+                <span>正装（按性别）</span>
+                <span class="card-sub">男穿西装 · 女穿学院制服</span>
+              </button>
+            </div>
             <div class="section-label">绘画辅助 · 明暗研究</div>
             <div class="grid-4" id="study-mode-grid">
               <button class="mini-btn active" data-study="0" title="正常光影渲染">写实</button>

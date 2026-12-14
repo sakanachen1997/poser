@@ -82,7 +82,7 @@
   },
   "props": {
     "cols": 6,
-    "rows": 4,
+    "rows": 8,
     "keys": [
       "wooden_chair",
       "office_chair",
@@ -90,6 +90,19 @@
       "wooden_table",
       "single_bed",
       "bookshelf",
+      "armchair",
+      "rocking_chair",
+      "plastic_chair",
+      "wooden_stool",
+      "bar_stool",
+      "ottoman",
+      "bench",
+      "round_table",
+      "coffee_table",
+      "school_desk",
+      "side_table",
+      "drawer_cabinet",
+      "desk_lamp",
       "box_stool",
       "step_platform",
       "pillar_pedestal",
@@ -102,12 +115,22 @@
       "pistol_handgun",
       "knight_shield",
       "recurve_bow",
+      "rifle",
       "sketch_brush",
       "sketchbook",
       "coffee_mug",
       "smartphone",
       "acoustic_guitar",
-      "baseball_bat"
+      "baseball_bat",
+      "teacup",
+      "teapot",
+      "wine_bottle",
+      "book",
+      "ukulele",
+      "camera",
+      "lantern",
+      "magnifier",
+      "binoculars"
     ]
   }
 }

@@ -715,8 +715,12 @@ def compile_mannequin_glb(
     generator_str: str = "PoseStudio-v5-Compiler",
     cavity_ao_strength: float = 24.0,
     extra_correctives: dict | None = None,
+    clothed: bool = False,
+    vert_rgb: np.ndarray | None = None,
+    vert_cloth_kind: np.ndarray | None = None,
+    bake_morphs: bool = True,
 ):
-    """Compile a canonical 59-bone, 18-morph-target GLB mannequin and return manifest info."""
+    """Compile a canonical 59-bone GLB mannequin and return manifest info."""
     V0 = np.asarray(verts, dtype=np.float64).copy()
     tris = np.asarray(tris, dtype=np.int32)
     is_eye = np.asarray(is_eye, dtype=bool)
@@ -796,19 +800,32 @@ def compile_mannequin_glb(
     src, dst, deg, _ = build_neighbor_edges(n_topo, tris)
     inv_deg = 1.0 / deg
 
-    morph_results, N_rest = bake_18_anatomy_targets(
-        V0, tris, is_eye, J, W, ordered_bones, parents_map, world_mats,
-        adj_heads, adj_tails, height, gender, rest_elbow_deg, extra_correctives
-    )
+    if bake_morphs:
+        morph_results, N_rest = bake_18_anatomy_targets(
+            V0, tris, is_eye, J, W, ordered_bones, parents_map, world_mats,
+            adj_heads, adj_tails, height, gender, rest_elbow_deg, extra_correctives
+        )
+    else:
+        morph_results = {}
+        N_rest = compute_vertex_normals(V0, tris)
     ao_vals = compute_cavity_ao(V0, N_rest, is_eye, src, dst, inv_deg, strength=cavity_ao_strength)
+
+    if clothed:
+        rgb_arr = np.asarray(vert_rgb, dtype=np.float32) if vert_rgb is not None else np.ones((n_topo, 3), dtype=np.float32)
+        ck_arr = np.asarray(vert_cloth_kind, dtype=np.float32) if vert_cloth_kind is not None else np.zeros(n_topo, dtype=np.float32)
+        topo_uv = np.column_stack([ck_arr, ao_vals.astype(np.float32)]).astype(np.float32)
+        topo_col = np.clip(rgb_arr, 0.0, 1.0).astype(np.float32)
+    else:
+        topo_uv = None
+        topo_col = np.column_stack([vert_torso_mask, ao_vals.astype(np.float32), np.ones(n_topo, dtype=np.float32)])
 
     # Expand UV seams cleanly while preserving topological index mapping
     uvs = np.asarray(uvs, dtype=np.float32)
     if uv_tris is None:
         out_pos = V0.astype(np.float32)
         out_norm = N_rest.astype(np.float32)
-        out_uv = uvs if len(uvs) == n_topo else np.zeros((n_topo, 2), dtype=np.float32)
-        out_col = np.column_stack([vert_torso_mask, ao_vals.astype(np.float32), np.ones(n_topo, dtype=np.float32)])
+        out_uv = topo_uv if clothed else (uvs if len(uvs) == n_topo else np.zeros((n_topo, 2), dtype=np.float32))
+        out_col = topo_col
         out_joints = J.astype(np.uint16)
         out_weights = W.astype(np.float32)
         out_indices = tris.reshape(-1).astype(np.uint32)
@@ -831,12 +848,11 @@ def compile_mannequin_glb(
 
         out_pos = V0[out_orig_vi].astype(np.float32)
         out_norm = N_rest[out_orig_vi].astype(np.float32)
-        out_uv = uvs[np.clip(out_ti, 0, max(0, len(uvs) - 1))].astype(np.float32) if len(uvs) > 0 else np.zeros((len(out_orig_vi), 2), dtype=np.float32)
-        out_col = np.column_stack([
-            vert_torso_mask[out_orig_vi],
-            ao_vals[out_orig_vi].astype(np.float32),
-            np.ones(len(out_orig_vi), dtype=np.float32),
-        ])
+        if clothed:
+            out_uv = topo_uv[out_orig_vi]
+        else:
+            out_uv = uvs[np.clip(out_ti, 0, max(0, len(uvs) - 1))].astype(np.float32) if len(uvs) > 0 else np.zeros((len(out_orig_vi), 2), dtype=np.float32)
+        out_col = topo_col[out_orig_vi]
         out_joints = J[out_orig_vi].astype(np.uint16)
         out_weights = W[out_orig_vi].astype(np.float32)
 
@@ -886,7 +902,8 @@ def compile_mannequin_glb(
     ]
 
     primitive_targets = []
-    for tname in TARGET_NAMES:
+    active_targets = TARGET_NAMES if bake_morphs else []
+    for tname in active_targets:
         dp_topo, dn_topo = morph_results[tname]
         dp_out = dp_topo[out_orig_vi]
         dn_out = dn_topo[out_orig_vi]
@@ -967,6 +984,40 @@ def compile_mannequin_glb(
     scene_root_idx = len(nodes)
     nodes.append({"name": f"PoseCharacter_{model_key}", "children": [root_armature_idx, mesh_node_idx]})
 
+    mesh_extras = {
+        "restElbowDeg": rest_elbow_deg,
+        "restArmDownDeg": rest_arm_down_deg,
+    }
+    if active_targets:
+        mesh_extras["targetNames"] = active_targets
+    if clothed:
+        mesh_extras["clothed"] = True
+        if vert_cloth_kind is not None and np.any((vert_cloth_kind > 0.75) & (vert_cloth_kind < 0.92)):
+            mesh_extras["hasSkirt"] = True
+
+    prim_dict = {
+        "attributes": {
+            "POSITION": 0,
+            "NORMAL": 1,
+            "TEXCOORD_0": 2,
+            "COLOR_0": 3,
+            "JOINTS_0": 4,
+            "WEIGHTS_0": 5,
+        },
+        "indices": 6,
+        "material": 0,
+    }
+    if primitive_targets:
+        prim_dict["targets"] = primitive_targets
+
+    mesh_obj = {
+        "name": f"BodyMesh_{model_key}",
+        "extras": mesh_extras,
+        "primitives": [prim_dict],
+    }
+    if active_targets:
+        mesh_obj["weights"] = [0.0] * len(active_targets)
+
     gltf = {
         "asset": {
             "version": "2.0",
@@ -994,32 +1045,7 @@ def compile_mannequin_glb(
                 },
             }
         ],
-        "meshes": [
-            {
-                "name": f"BodyMesh_{model_key}",
-                "weights": [0.0] * len(TARGET_NAMES),
-                "extras": {
-                    "targetNames": TARGET_NAMES,
-                    "restElbowDeg": rest_elbow_deg,
-                    "restArmDownDeg": rest_arm_down_deg,
-                },
-                "primitives": [
-                    {
-                        "attributes": {
-                            "POSITION": 0,
-                            "NORMAL": 1,
-                            "TEXCOORD_0": 2,
-                            "COLOR_0": 3,
-                            "JOINTS_0": 4,
-                            "WEIGHTS_0": 5,
-                        },
-                        "indices": 6,
-                        "material": 0,
-                        "targets": primitive_targets,
-                    }
-                ],
-            }
-        ],
+        "meshes": [mesh_obj],
         "buffers": [{"byteLength": len(buf)}],
         "bufferViews": buffer_views,
         "accessors": accessors,
@@ -1044,7 +1070,7 @@ def compile_mannequin_glb(
     hip_width = abs(adj_heads["thigh_l"][0] - adj_heads["thigh_r"][0])
     print(
         f"Built {out_path.name}: verts={n_out}, tris={len(out_indices)//3}, "
-        f"bones={len(ordered_bones)}, morphs={len(TARGET_NAMES)}, height={height:.3f}m, "
+        f"bones={len(ordered_bones)}, morphs={len(active_targets)}, height={height:.3f}m, "
         f"elbow_rest={rest_elbow_deg}, arm_down={rest_arm_down_deg}, size={total_len//1024}KB"
     )
     return {
@@ -1052,11 +1078,11 @@ def compile_mannequin_glb(
         "vertices": int(n_out),
         "triangles": int(len(out_indices) // 3),
         "bones": int(len(ordered_bones)),
-        "morphTargets": TARGET_NAMES,
+        "morphTargets": active_targets,
         "heightMeters": round(height, 4),
         "shoulderWidth": round(shoulder_width, 4),
         "hipWidth": round(hip_width, 4),
         "restElbowDeg": rest_elbow_deg,
         "restArmDownDeg": rest_arm_down_deg,
-        "skinning": "dqs+deltamush-correctives",
+        "skinning": "dqs-clothed" if clothed else "dqs+deltamush-correctives",
     }

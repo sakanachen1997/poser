@@ -230,12 +230,17 @@ async function bootstrap() {
       joints.deselectJoint();
       if (ui) {
         ui.syncGenderButtons();
+        ui.syncOutfitButtons?.();
         ui.syncJointBar();
+        ui.syncVisibilityList?.();
       }
     }
     if (Array.isArray(snap.props)) {
       propMgr.applySnapshot(snap.props, mannequinMgr);
-      if (ui) ui.syncPropsPanel();
+      if (ui) {
+        ui.syncPropsPanel();
+        ui.syncVisibilityList?.();
+      }
     }
   };
 
@@ -311,6 +316,11 @@ async function bootstrap() {
   } else {
     applyHandState(mannequinMgr.getActiveFigure(), 'both', [14, 16, 22, 28, 34], 15);
   }
+  // ?outfit=<key> (js/garments.js OUTFITS): swap to the dedicated clothed mannequin GLB while preserving pose
+  if (params.get('outfit')) {
+    await mannequinMgr.setOutfit(params.get('outfit'));
+    ui.syncOutfitButtons?.();
+  }
   if (params.get('prop')) {
     const pSpec = params.get('prop');
     const p = propMgr.addProp(pSpec);
@@ -340,6 +350,7 @@ async function bootstrap() {
     back_left: [0.8, 0.12, -1],
     back_right: [-0.8, 0.12, -1],
     three_quarter_r: [-0.75, 0.12, 1],
+    low_angle: [0.25, -0.58, 0.92],
   };
   if (params.get('ty')) studioScene.controls.target.y = Number(params.get('ty'));
   if (params.get('tx')) studioScene.controls.target.x = Number(params.get('tx'));
@@ -368,6 +379,8 @@ async function bootstrap() {
     if (Object.keys(lp).length) lighting.setState(lp, false);
   }
   if (params.get('detail')) mannequinMgr.setDetailStrength(Number(params.get('detail')));
+  // ?dqs=0 -> plain LBS skinning (TROUBLESHOOTING.md 1.3: rule DQS in or out of an artefact)
+  if (params.has('dqs')) mannequinMgr.setSkinningBlend(Number(params.get('dqs')));
   // ?bone=head:35,0,0;neck_01:10,0,0  -> swing-twist degrees relative to rest (debug / screenshots)
   if (params.get('bone')) {
     const fig = mannequinMgr.getActiveFigure();
@@ -410,6 +423,50 @@ async function bootstrap() {
     } catch (err) {
       runtimeErrors.push(`posefile: ${err.message}`);
     }
+  }
+  // ?scenefile=scene-amakusa-ange.json -> restore a multi-figure scene snapshot (figures, poses, props, lighting, camera)
+  if (params.get('scenefile')) {
+    try {
+      const sc = await (await fetch(params.get('scenefile'))).json();
+      await applySnapshot(sc);
+      if (sc.outfit && typeof sc.outfit === 'string') {
+        await mannequinMgr.setOutfit(sc.outfit);
+        ui.syncOutfitButtons?.();
+      }
+      if (Array.isArray(sc.props)) {
+        propMgr.updateAttachedProps(mannequinMgr);
+      }
+      if (sc.camera) {
+        if (Array.isArray(sc.camera.pos)) studioScene.camera.position.fromArray(sc.camera.pos);
+        if (Array.isArray(sc.camera.target)) studioScene.controls.target.fromArray(sc.camera.target);
+        if (typeof sc.camera.fov === 'number' && studioScene.camera.isPerspectiveCamera) {
+          studioScene.camera.fov = sc.camera.fov;
+          studioScene.camera.updateProjectionMatrix();
+        }
+        studioScene.controls.update();
+      }
+      ui.syncGenderButtons();
+      ui.syncPropsPanel();
+      ui.syncLightingControls();
+    } catch (err) {
+      runtimeErrors.push(`scenefile: ${err.message}`);
+    }
+  }
+  // Optional explicit camera override: ?cam=x,y,z&target=x,y,z&fov=38
+  if (params.get('cam')) {
+    const c = params.get('cam').split(',').map(Number);
+    if (c.length === 3 && c.every(Number.isFinite)) studioScene.camera.position.set(c[0], c[1], c[2]);
+  }
+  if (params.get('target')) {
+    const t = params.get('target').split(',').map(Number);
+    if (t.length === 3 && t.every(Number.isFinite)) studioScene.controls.target.set(t[0], t[1], t[2]);
+  }
+  if (params.get('fov') && studioScene.camera.isPerspectiveCamera) {
+    studioScene.camera.fov = Number(params.get('fov'));
+    studioScene.camera.updateProjectionMatrix();
+  }
+  if (params.get('cam') || params.get('target') || params.get('fov')) {
+    studioScene.controls.update();
   }
   // ?refobj=Untitled%20(1).obj&refx=0.9&refry=0 -> load a Magic Poser OBJ export beside the figure
   // (height-normalised to the active figure, feet on the ground) for side-by-side visual comparison.
@@ -571,7 +628,10 @@ async function bootstrap() {
     const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
     const ray = new THREE.Raycaster();
     ray.setFromCamera(ndc, studioScene.camera);
-    const hits = ray.intersectObjects(mannequinMgr.figures.map((f) => f.skinnedMesh), false);
+    const hits = ray.intersectObjects(
+      mannequinMgr.figures.filter((f) => f.visible !== false).map((f) => f.skinnedMesh),
+      false
+    );
     if (hits.length) {
       studioScene.focusOn(hits[0].point);
       ui.showToast('已将旋转中心设到该点（F 聚焦全身 / 0 复位）');
@@ -609,7 +669,7 @@ async function bootstrap() {
     if (propMgr.props.length > 0) propMgr.updateAttachedProps(mannequinMgr);
     const cam = studioScene.camera;
     let n = 32 + 14 + 1 + propMgr.props.length * 18;
-    for (const f of mannequinMgr.figures) n += 10 + Object.keys(f.bones).length * 7;
+    for (const f of mannequinMgr.figures) n += 11 + Object.keys(f.bones).length * 7;
     if (sigCur.length !== n) sigCur = new Float32Array(n);
     let i = 0;
     const me = cam.matrixWorld.elements;
@@ -636,6 +696,7 @@ async function bootstrap() {
     for (const f of mannequinMgr.figures) {
       const rp = f.rootGroup.position;
       sigCur[i++] = f.skinnedMesh.id;
+      sigCur[i++] = f.visible !== false ? 1 : 0;
       sigCur[i++] = rp.x;
       sigCur[i++] = rp.y;
       sigCur[i++] = rp.z;
@@ -946,17 +1007,18 @@ async function runSelfTest(ctx) {
 
     // Restore clean default A-Pose
     await ctx.mannequinMgr.switchActiveModel('studio_male');
-    const figClean = ctx.mannequinMgr.getActiveFigure();
+    let figClean = ctx.mannequinMgr.getActiveFigure();
+    const v86 = {};
     ctx.mannequinMgr.resetFigurePose(figClean);
     ctx.lighting.applyPreset('studio_blue');
     ctx.studioScene.update();
     ctx.studioScene.render();
     ctx.joints.updateOverlay();
 
-    // v7 Check 1: 48 pose presets, 20 hand presets, 24 props, and 50% pose blending interpolation
-    if (POSE_PRESETS.length !== 48 || HAND_PRESETS.length !== 20 || Object.keys(PROP_CATALOG).length !== 24) {
+    // v7 Check 1: 48 pose presets, 20 hand presets, 47 props, and 50% pose blending interpolation
+    if (POSE_PRESETS.length !== 48 || HAND_PRESETS.length !== 20 || Object.keys(PROP_CATALOG).length !== 47) {
       throw new Error(
-        `Expected 48 poses, 20 hands & 24 props, got ${POSE_PRESETS.length}, ${HAND_PRESETS.length}, ${Object.keys(PROP_CATALOG).length}`
+        `Expected 48 poses, 20 hands & 47 props, got ${POSE_PRESETS.length}, ${HAND_PRESETS.length}, ${Object.keys(PROP_CATALOG).length}`
       );
     }
     const baseSnap = ctx.mannequinMgr.exportFigurePose(figClean);
@@ -1404,6 +1466,79 @@ async function runSelfTest(ctx) {
       figClean._clavRhythm = undefined;
     }
 
+    // v8.6 Check 1: grabbing a wrist keeps the elbow where it points (combat guard, 1 cm nudge: the elbow
+    // snapped 15.7 cm to the default pole before), and merely holding a straight limb does not bend it
+    // (standing ankle: knee popped 4.3 cm; T-pose wrist: elbow dropped 3.9 cm).
+    {
+      const W = (n) => figClean.bones[n].getWorldPosition(new THREE.Vector3());
+      const grab = (preset, bone, mid, dx) => {
+        applyPosePreset(ctx.mannequinMgr, figClean, preset, ctx.joints);
+        figClean.rootGroup.updateMatrixWorld(true);
+        const m0 = W(mid), e0 = W(bone);
+        ctx.joints.beginHandleDrag(figClean, bone);
+        const h0 = ctx.joints.handleWorldPosition(figClean, bone);
+        for (let i = 1; i <= 4; i++) ctx.joints.dragHandleTo(figClean, bone, h0.clone().add(new THREE.Vector3((dx * i) / 4, 0, 0)));
+        ctx.joints._drag = null;
+        const r = { mid: W(mid).distanceTo(m0), end: W(bone).distanceTo(e0) };
+        ctx.mannequinMgr.resetFigurePose(figClean);
+        figClean._clavRhythm = undefined;
+        return r;
+      };
+      const guard = grab('combat_guard', 'hand_l', 'lowerarm_l', 0.01);
+      if (guard.mid > 0.03) throw new Error(`Wrist grab snapped the elbow: moved ${(guard.mid * 100).toFixed(1)} cm for a 1 cm nudge`);
+      const stand = grab('a_pose', 'foot_l', 'calf_l', 0);
+      if (stand.mid > 0.005 || stand.end > 0.002) {
+        throw new Error(`Holding a straight leg bent it: knee ${(stand.mid * 100).toFixed(1)} cm, foot ${(stand.end * 100).toFixed(1)} cm`);
+      }
+      const tpose = grab('t_pose', 'hand_r', 'lowerarm_r', 0);
+      if (tpose.mid > 0.02) throw new Error(`Holding a straight arm dropped the elbow ${(tpose.mid * 100).toFixed(1)} cm`);
+      v86.elbowGrabCm = +(guard.mid * 100).toFixed(1);
+      v86.straightHoldCm = +(Math.max(stand.mid, tpose.mid) * 100).toFixed(1);
+    }
+
+    // v8.6 Check 2: the thigh twist bone counter-rolls the femur's anatomical rotation (hip joint coordinates),
+    // not the swing-twist "twist", which reads ~40 deg too much in a cross-legged sit (Codman).
+    {
+      applyPosePreset(ctx.mannequinMgr, figClean, 'cross_legged', ctx.joints);
+      const th = figClean.bones.thigh_l, tr = figClean.bones.thigh_roll_l;
+      if (th && tr) {
+        const st = decomposeSwingTwistY(figClean.restQuats.thigh_l.clone().invert().multiply(th.quaternion));
+        const rot = hipJCSFromST(st).rot;
+        const roll = decomposeSwingTwistY(figClean.restQuats.thigh_roll_l.clone().invert().multiply(tr.quaternion)).ty;
+        if (Math.abs(st.ty - rot) < 15 || Math.abs(roll + 0.62 * rot) > 1) {
+          throw new Error(`thigh_roll not driven by hip JCS rotation: ty=${st.ty.toFixed(1)} rot=${rot.toFixed(1)} roll=${roll.toFixed(1)}`);
+        }
+        v86.thighRollDeg = +roll.toFixed(1);
+        v86.thighSwingTwistDeg = +st.ty.toFixed(1);
+      }
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean._clavRhythm = undefined;
+    }
+
+    // v8.6 Check 3: where the shoulder helper pushes a vertex past 4 influences, the merge is continuous:
+    // no flip of upperarm <-> upperarm_roll (was 0.98 within 7 mm) or spine_02 <-> spine_03 (was 0.7 / 10 mm)
+    if (figClean.skinnedMesh.userData.shoulderHelpers) {
+      const g = figClean.skinnedMesh.geometry;
+      const names = figClean.skinnedMesh.skeleton.bones.map((b) => b.name);
+      const ji = g.attributes.skinIndex, wi = g.attributes.skinWeight, idx = g.index;
+      const wOf = (i, nm) => {
+        let w = 0;
+        for (let k = 0; k < 4; k++) if (names[ji.getComponent(i, k)] === nm) w += wi.getComponent(i, k);
+        return w;
+      };
+      let worst = 0, worstPair = '';
+      for (let t = 0; t < idx.count; t++) {
+        const a = idx.getX(t), b = idx.getX(t % 3 === 2 ? t - 2 : t + 1);
+        if (wOf(a, 'shoulder_helper_l') + wOf(b, 'shoulder_helper_l') < 0.02) continue;
+        for (const nm of ['upperarm_l', 'upperarm_roll_l', 'spine_02', 'spine_03']) {
+          const d = Math.abs(wOf(a, nm) - wOf(b, nm));
+          if (d > worst) { worst = d; worstPair = nm; }
+        }
+      }
+      if (worst > 0.45) throw new Error(`Shoulder helper weights jump ${worst.toFixed(2)} on ${worstPair} across one edge`);
+      v86.helperWeightJump = +worst.toFixed(2);
+    }
+
     // v8.0 Check 2: back sculpt detail is softened (vertex colour B) over the scapulae, untouched on the chest
     {
       const g = figClean.skinnedMesh.geometry;
@@ -1468,6 +1603,189 @@ async function runSelfTest(ctx) {
     }
     ctx.propMgr.clearAll();
 
+    // v8.7 Check: every GLB-backed prop really loaded its .glb (no silent procedural fallback); furniture sits on y=0
+    const glbSpecs = Object.values(PROP_CATALOG).filter((s) => s.glbFile);
+    const glbMissing = glbSpecs.filter((s) => !ctx.propMgr.glbLoaded.has(s.key)).map((s) => s.key);
+    const glbOffFloor = glbSpecs
+      .filter((s) => s.category === 'scene' && ctx.propMgr.glbLoaded.has(s.key))
+      .filter((s) => Math.abs(ctx.propMgr._geoCache.get(s.key).boundingBox.min.y) > 0.002)
+      .map((s) => s.key);
+    if (glbMissing.length || glbOffFloor.length) {
+      throw new Error(`Prop GLB check failed: not loaded=[${glbMissing}] off floor=[${glbOffFloor}]`);
+    }
+    v86.propGlbLoaded = glbSpecs.length;
+
+    // v9.0 Check: dedicated offline-modeled clothed mannequin GLBs (js/garments.js + mannequinMgr.setOutfit).
+    // Switching outfits swaps to a dedicated 59-bone clothed GLB (with shoes grounded at y = 0), preserves
+    // the current pose, attaches 4 skirt helper bones on `studio_female_uniform`, and restores the naked base
+    // model + painted shorts on `none`.
+    {
+      // v9.2: the clothed GLB takes over the naked model's processed rig, so the same pose puts every joint in
+      // the same place (relative to the pelvis: the clothed body stands on shoe soles) and the shoulder helpers
+      // + correctives come along.
+      const rigJoints = ['clavicle_l', 'upperarm_l', 'lowerarm_l', 'hand_l', 'upperarm_r', 'lowerarm_r', 'hand_r', 'head', 'calf_l', 'foot_l', 'ball_r'];
+      const relJoints = (f) => {
+        f.rootGroup.updateMatrixWorld(true);
+        const p0 = f.bones.pelvis.getWorldPosition(new THREE.Vector3());
+        return rigJoints.map((nm) => f.bones[nm].getWorldPosition(new THREE.Vector3()).sub(p0));
+      };
+      const nudeFig = ctx.mannequinMgr.getActiveFigure();
+      applyPosePreset(ctx.mannequinMgr, nudeFig, 'reach_high', ctx.joints);
+      const nudeJ = relJoints(nudeFig);
+      const nudeMorphs = nudeFig.skinnedMesh.morphTargetInfluences.length;
+      await ctx.mannequinMgr.setOutfit('tee_shorts');
+      let curFig = ctx.mannequinMgr.getActiveFigure();
+      const teeJ = relJoints(curFig);
+      const rigJointDiffMm = Math.max(...teeJ.map((v, k) => v.distanceTo(nudeJ[k]))) * 1000;
+      const teeHelpers = Object.keys(curFig.skinnedMesh.userData.shoulderHelpers || {}).length;
+      const teeMorphs = (curFig.skinnedMesh.morphTargetInfluences || []).length;
+      const teeOverhead = curFig.skinnedMesh.morphTargetDictionary && curFig.skinnedMesh.morphTargetDictionary.overhead_r !== undefined;
+      ctx.mannequinMgr.updateDynamicMuscles(curFig);
+      // raised-arm correctives (overhead / overflex / overreach / overcross keys) must be driven on the clothed model
+      let teeOverheadW = 0;
+      for (const [nm, mi] of Object.entries(curFig.skinnedMesh.morphTargetDictionary || {})) {
+        if (/^over[a-z]*_r$/.test(nm)) teeOverheadW += curFig.skinnedMesh.morphTargetInfluences[mi];
+      }
+      const teeStretch = ctx.mannequinMgr.measureMaxEdgeStretch(curFig);
+      if (
+        !(rigJointDiffMm < 2) ||
+        !curFig.shoulderFixed ||
+        teeHelpers !== 2 ||
+        teeMorphs !== nudeMorphs ||
+        !teeOverhead ||
+        !(teeOverheadW > 0.5) ||
+        teeStretch.hasNaN ||
+        !(teeStretch.maxStretchMeters < 0.08)
+      ) {
+        throw new Error(
+          `Clothed rig transplant check failed: jointDiff=${rigJointDiffMm.toFixed(2)}mm shoulderFixed=${curFig.shoulderFixed} ` +
+            `helpers=${teeHelpers} morphs=${teeMorphs}/${nudeMorphs} overhead=${teeOverhead}/${teeOverheadW.toFixed(2)} ` +
+            `stretch=${(teeStretch.maxStretchMeters * 100).toFixed(2)}cm nan=${teeStretch.hasNaN}`
+        );
+      }
+      v86.clothedRigJointDiffMm = +rigJointDiffMm.toFixed(3);
+      v86.clothedMorphs = teeMorphs;
+      v86.clothedReachHighStretchCm = +(teeStretch.maxStretchMeters * 100).toFixed(2);
+      v86.clothedOverheadWeight = +teeOverheadW.toFixed(2);
+      const teeKey = curFig.modelKey;
+      const teeClothed = !!curFig.clothed;
+      const teeBones = Object.keys(curFig.bones).length;
+
+      applyPosePreset(ctx.mannequinMgr, curFig, 'walk_stride', ctx.joints);
+      const strideArmY = curFig.bones.hand_l.getWorldPosition(new THREE.Vector3()).y;
+
+      await ctx.mannequinMgr.setOutfit('suit');
+      curFig = ctx.mannequinMgr.getActiveFigure();
+      const suitKey = curFig.modelKey;
+      const suitArmY = curFig.bones.hand_l.getWorldPosition(new THREE.Vector3()).y;
+      const poseKept = Math.abs(suitArmY - strideArmY) < 0.04;
+
+      // Grounded shoes check on suit
+      let suitMinY = Infinity;
+      const sPos = curFig.skinnedMesh.geometry.attributes.position;
+      for (let i = 0; i < sPos.count; i += 4) suitMinY = Math.min(suitMinY, sPos.getY(i));
+
+      // Female academy uniform + pleated skirt helper bones check
+      await ctx.mannequinMgr.switchActiveGender('female');
+      await ctx.mannequinMgr.setOutfit('uniform');
+      curFig = ctx.mannequinMgr.getActiveFigure();
+      const uniKey = curFig.modelKey;
+      const uniBones = Object.keys(curFig.bones).length;
+      const skirtHelpers = (curFig.skirtRigBones || []).length;
+
+      // Formal alias resolves to suit on male, uniform on female
+      await ctx.mannequinMgr.setOutfit('formal');
+      curFig = ctx.mannequinMgr.getActiveFigure();
+      const femaleFormalModel = curFig.modelKey;
+
+      await ctx.mannequinMgr.switchActiveGender('male');
+      curFig = ctx.mannequinMgr.getActiveFigure();
+      const maleFormalModel = curFig.modelKey;
+
+      await ctx.mannequinMgr.setOutfit('none');
+      curFig = ctx.mannequinMgr.getActiveFigure();
+      ctx.mannequinMgr.resetFigurePose(curFig);
+      figClean = curFig;
+      const restoredModel = curFig.modelKey;
+      const shortsBack = curFig.material.userData.studioUniforms.uShowGarment.value === 1;
+
+      if (
+        teeKey !== 'studio_male_tee_shorts' ||
+        !teeClothed ||
+        teeBones !== 59 ||
+        suitKey !== 'studio_male_suit' ||
+        !poseKept ||
+        Math.abs(suitMinY) > 0.003 ||
+        uniKey !== 'studio_female_uniform' ||
+        uniBones !== 59 ||
+        skirtHelpers !== 4 ||
+        femaleFormalModel !== 'studio_female_uniform' ||
+        maleFormalModel !== 'studio_male_suit' ||
+        restoredModel !== 'studio_male' ||
+        !shortsBack
+      ) {
+        throw new Error(
+          `Clothed mannequin check failed: tee=${teeKey} clothed=${teeClothed} bones=${teeBones} ` +
+            `suit=${suitKey} poseKept=${poseKept} minY=${suitMinY.toFixed(4)} uni=${uniKey} ` +
+            `uniBones=${uniBones} skirtHelpers=${skirtHelpers} fFormal=${femaleFormalModel} ` +
+            `mFormal=${maleFormalModel} restored=${restoredModel} shortsBack=${shortsBack}`
+        );
+      }
+      v86.clothedModelsTested = 7;
+      v86.uniformSkirtHelpers = skirtHelpers;
+      v86.formalOutfit = maleFormalModel;
+
+      // v9.3 Check 1: Female clothed -> clicking normal model buttons (studio_female / female_pro) switches cleanly
+      await ctx.mannequinMgr.switchActiveModel('studio_female');
+      await ctx.mannequinMgr.setOutfit('uniform');
+      await ctx.mannequinMgr.switchActiveModel('studio_female');
+      const fSwitchedStudio = ctx.mannequinMgr.getActiveFigure();
+      if (fSwitchedStudio.modelKey !== 'studio_female' || fSwitchedStudio.clothed) {
+        throw new Error(`Female clothed -> studio_female failed: got ${fSwitchedStudio.modelKey}`);
+      }
+      await ctx.mannequinMgr.setOutfit('suit');
+      await ctx.mannequinMgr.switchActiveModel('female_pro');
+      const fSwitchedPro = ctx.mannequinMgr.getActiveFigure();
+      if (fSwitchedPro.modelKey !== 'female_pro' || fSwitchedPro.clothed) {
+        throw new Error(`Female clothed -> female_pro failed: got ${fSwitchedPro.modelKey}`);
+      }
+      await ctx.mannequinMgr.switchActiveModel('studio_male');
+      figClean = ctx.mannequinMgr.getActiveFigure();
+
+      // v9.3 Check 2: Individual visibility toggle for figures & props
+      ctx.mannequinMgr.setFigureVisible(figClean.id, false);
+      ctx.joints.syncVisibilityState();
+      const hiddenHandles = [...ctx.joints.handleMap.values()].filter((it) => it.el.style.display === 'block').length;
+      const objHiddenFig = ctx.mannequinMgr.exportSceneToOBJ(ctx.propMgr);
+      if (figClean.rootGroup.visible || hiddenHandles !== 0 || objHiddenFig.includes('o Figure_1_')) {
+        throw new Error(`Figure visibility hide failed: visible=${figClean.rootGroup.visible} handles=${hiddenHandles}`);
+      }
+      ctx.mannequinMgr.setFigureVisible(figClean.id, true);
+      ctx.joints.syncVisibilityState();
+
+      const visProp = ctx.propMgr.addProp('box_stool');
+      ctx.propMgr.setPropVisible(visProp.id, false);
+      if (visProp.mesh.visible) throw new Error('Prop visibility hide failed');
+      ctx.propMgr.setPropVisible(visProp.id, true);
+      if (!visProp.mesh.visible) throw new Error('Prop visibility restore failed');
+      ctx.propMgr.clearAll();
+
+      // v9.3 Check 3: Upward-looking (low-angle / worm's-eye) camera polar angle range
+      const savedCamPos = ctx.studioScene.camera.position.clone();
+      const savedTarget = ctx.studioScene.controls.target.clone();
+      ctx.studioScene.controls.target.set(0, 0.92, 0);
+      ctx.studioScene.camera.position.set(0, -0.6, 1.8);
+      ctx.studioScene.controls.update();
+      const lowAngleY = ctx.studioScene.camera.position.y;
+      ctx.studioScene.camera.position.copy(savedCamPos);
+      ctx.studioScene.controls.target.copy(savedTarget);
+      ctx.studioScene.controls.update();
+      if (!(ctx.studioScene.controls.maxPolarAngle > Math.PI * 0.9 && lowAngleY < 0)) {
+        throw new Error(`Low-angle camera clamped: maxPolar=${ctx.studioScene.controls.maxPolarAngle.toFixed(3)} y=${lowAngleY.toFixed(3)}`);
+      }
+      v86.lowAngleCamY = +lowAngleY.toFixed(2);
+    }
+
     // v7.2 Check 2: Lying preset category applies cleanly onto floor with bounded stretch
     applyPosePreset(ctx.mannequinMgr, figClean, 'supine_rest', ctx.joints);
     const lyingStretch = ctx.mannequinMgr.measureMaxEdgeStretch(figClean);
@@ -1483,7 +1801,7 @@ async function runSelfTest(ctx) {
     if (
       poseCards.length !== 48 ||
       handCards.length !== 20 ||
-      propCards.length !== 24 ||
+      propCards.length !== Object.keys(PROP_CATALOG).length ||
       badSubs !== 0 ||
       !poseCards[0].style.backgroundImage.includes('poses_atlas.webp') ||
       !handCards[0].style.backgroundImage.includes('hands_atlas.webp') ||
@@ -1604,6 +1922,7 @@ async function runSelfTest(ctx) {
       objBytes: objText.length,
       stressStretchCm: Number((stretchClamped.maxStretchMeters * 100).toFixed(2)),
       unclamped170StretchCm: Number((stretchUnclamped.maxStretchMeters * 100).toFixed(2)),
+      ...v86,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';

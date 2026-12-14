@@ -156,14 +156,10 @@ def write_single_mesh_glb(out_path: Path, pos: np.ndarray, norm: np.ndarray, ind
     out_path.write_bytes(bytes(out))
 
 
+# Kenney props still in use. wooden_chair, lounge_sofa, wooden_table, single_bed, bookshelf and pistol_handgun
+# were replaced by Poly Haven models (tools/build_polyhaven_props.py, which writes assets/props directly).
 SPECS = {
-    "wooden_chair": {"rot": (0, 0, 0), "dim_axis": 1, "target_m": 0.94, "anchor": "floor_center"},
     "office_chair": {"rot": (0, 0, 0), "dim_axis": 1, "target_m": 0.90, "anchor": "floor_center"},
-    "lounge_sofa": {"rot": (0, 0, 0), "dim_axis": 0, "target_m": 1.62, "anchor": "floor_center"},
-    "wooden_table": {"rot": (0, 0, 0), "dim_axis": 1, "target_m": 0.75, "anchor": "floor_center"},
-    "single_bed": {"rot": (0, 0, 0), "dim_axis": 2, "target_m": 2.00, "anchor": "floor_center"},
-    "bookshelf": {"rot": (0, 0, 0), "dim_axis": 1, "target_m": 1.72, "anchor": "floor_center"},
-    "pistol_handgun": {"rot": (0, -90, 0), "dim_axis": 0, "target_m": 0.25, "anchor": "grip_pistol"},
     "knight_shield": {"rot": (90, 0, 0), "dim_axis": 1, "target_m": 0.58, "anchor": "center"},
     "recurve_bow": {"rot": (0, 90, 0), "dim_axis": 1, "target_m": 1.12, "anchor": "center"},
     "coffee_mug": {"rot": (0, 0, 0), "dim_axis": 1, "target_m": 0.105, "anchor": "center"},

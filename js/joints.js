@@ -758,6 +758,7 @@ export class JointController {
       // 2. Fast bounding-box pre-filter before expensive CPU-skinned raycast
       const candidates = [];
       for (const fig of this.mannequinMgr.figures) {
+        if (fig.visible === false) continue;
         tmpBox.setFromObject(fig.skinnedMesh);
         tmpBox.expandByScalar(0.28);
         if (raycaster.ray.intersectsBox(tmpBox)) {
@@ -816,7 +817,7 @@ export class JointController {
     const grabTarget = () => {
       if (this.selectionMode === 'figure' && !this.handFocusSide) {
         const fig = this.mannequinMgr.getActiveFigure();
-        if (!fig) return null;
+        if (!fig || fig.visible === false) return null;
         tmpBox.setFromObject(fig.skinnedMesh).expandByScalar(0.05);
         if (!raycaster.ray.intersectsBox(tmpBox)) return null;
         const hit = raycaster.intersectObject(fig.skinnedMesh, false)[0];
@@ -1046,13 +1047,10 @@ export class JointController {
 
     if (IK_CHAINS[LIMB_OF_END[boneName]]) {
       const chainKey = LIMB_OF_END[boneName];
-      if (IK_CHAINS[chainKey].isArm) {
-        this._reachAssist(fig, chainKey, target);
-        this.solveTwoBoneIK(fig, chainKey, target);
-      } else {
-        if (drag.kneeOffset === undefined) drag.kneeOffset = this._kneePoleOffset(fig, chainKey);
-        this.solveTwoBoneIK(fig, chainKey, target, { poleOffset: drag.kneeOffset });
-      }
+      // Measured before anything moves (the reach assist below can shift the shoulder)
+      if (drag.poleOffset === undefined) drag.poleOffset = this._limbPoleOffset(fig, chainKey);
+      if (IK_CHAINS[chainKey].isArm) this._reachAssist(fig, chainKey, target);
+      this.solveTwoBoneIK(fig, chainKey, target, { poleOffset: drag.poleOffset });
     } else if (boneName === 'pelvis' && drag.startPose) {
       // Absolute from drag start (stable even when pinned legs pull the pelvis back)
       fig.bones.pelvis.position.copy(drag.startPose.pelvisPos);
@@ -1319,7 +1317,9 @@ export class JointController {
     fig.bones[spec.root].getWorldPosition(A);
     fig.bones[spec.mid].getWorldPosition(B);
     fig.bones[spec.end].getWorldPosition(C);
-    const reach = (A.distanceTo(B) + B.distanceTo(C)) * 0.985;
+    // An arm already straighter than the margin (T-pose) only gets help beyond its current reach, or merely
+    // grabbing the wrist would lean the chest and drop the elbow (v8.6)
+    const reach = Math.max((A.distanceTo(B) + B.distanceTo(C)) * 0.985, A.distanceTo(C));
     const dist = A.distanceTo(target);
     if (dist <= reach) return;
     const s = chainKey.endsWith('_l') ? 'l' : 'r';
@@ -1769,12 +1769,43 @@ export class JointController {
   }
 
   /**
-   * Signed angle (rad, about the hip->ankle line) from the leg's default knee direction (natural pole +
-   * manual pole angle) to where the knee points now, weighted by how bent the leg is (a straight leg has
-   * no defined knee direction). Taken once per foot drag and kept for the whole drag (v8.5).
+   * Default bend direction (unit, not yet perpendicular to A->target) of a limb for a wrist / ankle target:
+   * the anatomical elbow pole (down-back-out low, forward when reaching up / across) or the natural knee pole
+   * (v8.4), plus the manual pole angle. Shared by the solver and _limbPoleOffset so both agree exactly.
    */
-  _kneePoleOffset(fig, chainKey) {
+  _defaultPole(fig, chainKey, A, target, L1, L2) {
     const spec = IK_CHAINS[chainKey];
+    const pq = (fig.bones.pelvis || fig.rootGroup).getWorldQuaternion(new THREE.Quaternion());
+    const figFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(pq).normalize();
+    const figRight = new THREE.Vector3(1, 0, 0).applyQuaternion(pq).normalize();
+    const figUp = new THREE.Vector3(0, 1, 0).applyQuaternion(pq).normalize();
+    const rel = target.clone().sub(A);
+    const dir = rel.clone().normalize();
+    let pole;
+    if (spec.isArm) {
+      const poleLow = figUp.clone().multiplyScalar(-0.80).addScaledVector(figFwd, -0.35).addScaledVector(figRight, spec.side * 0.50);
+      // Reaching up / medially: the elbow points cleanly forward so the upper arm tucks beside the head
+      const medial = THREE.MathUtils.clamp(-rel.dot(figRight) * spec.side / 0.16, 0, 1);
+      const poleHigh = figRight.clone().multiplyScalar(spec.side * 0.42 * (1 - 0.82 * medial)).addScaledVector(figFwd, 0.90).addScaledVector(figUp, -0.06);
+      const elev = THREE.MathUtils.smoothstep(dir.dot(figUp), 0.20, 0.75);
+      pole = poleLow.lerp(poleHigh, elev).normalize();
+    } else {
+      pole = this._legNaturalPole(spec, rel, L1 + L2, figFwd, figRight, figUp);
+    }
+    const poleDeg = this.poleAngles[chainKey] || 0;
+    if (Math.abs(poleDeg) > 0.1) pole.applyAxisAngle(dir, THREE.MathUtils.degToRad(poleDeg));
+    return pole;
+  }
+
+  /**
+   * Signed angle (rad, about the root->end line) from the limb's default bend direction (_defaultPole) to
+   * where the knee / elbow points now, weighted by how bent the limb is (a straight limb has no defined bend
+   * direction). Taken once per wrist / ankle drag and kept for the whole drag, so grabbing the hand or foot
+   * never snaps a knee (v8.5) or an elbow (v8.6) the user turned out or in back to the default.
+   */
+  _limbPoleOffset(fig, chainKey) {
+    const spec = IK_CHAINS[chainKey];
+    fig.rootGroup.updateMatrixWorld(true);
     const A = fig.bones[spec.root].getWorldPosition(new THREE.Vector3());
     const B = fig.bones[spec.mid].getWorldPosition(new THREE.Vector3());
     const C = fig.bones[spec.end].getWorldPosition(new THREE.Vector3());
@@ -1782,13 +1813,7 @@ export class JointController {
     const rel = C.clone().sub(A);
     if (rel.lengthSq() < 1e-8) return 0;
     const dir = rel.clone().normalize();
-    const pq = (fig.bones.pelvis || fig.rootGroup).getWorldQuaternion(new THREE.Quaternion());
-    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(pq);
-    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(pq);
-    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(pq);
-    const nat = this._legNaturalPole(spec, rel, L1 + B.distanceTo(C), fwd, right, up);
-    const poleDeg = this.poleAngles[chainKey] || 0;
-    if (Math.abs(poleDeg) > 0.1) nat.applyAxisAngle(dir, THREE.MathUtils.degToRad(poleDeg));
+    const nat = this._defaultPole(fig, chainKey, A, C, L1, B.distanceTo(C));
     nat.addScaledVector(dir, -nat.dot(dir));
     const bend = B.clone().sub(A);
     bend.addScaledVector(dir, -bend.dot(dir));
@@ -1798,6 +1823,11 @@ export class JointController {
     bend.normalize();
     const ang = Math.atan2(dir.dot(new THREE.Vector3().crossVectors(nat, bend)), nat.dot(bend));
     return ang * amt;
+  }
+
+  /** v8.5 name, kept for probes / tests. */
+  _kneePoleOffset(fig, chainKey) {
+    return this._limbPoleOffset(fig, chainKey);
   }
 
   solveTwoBoneIK(fig, chainKey, targetWorldPos, opts = {}) {
@@ -1829,35 +1859,17 @@ export class JointController {
     if (rawDist < 1e-4) return;
 
     const minDist = Math.abs(L1 - L2) + 0.03;
-    const maxDist = L1 + L2 - 0.008;
+    // The reach margin keeps the bend plane defined, but a limb that is already straighter than that must not
+    // be bent by merely grabbing it (v8.6: holding a standing ankle popped the knee 4.3 cm forward and pulled
+    // the foot 8 mm off its spot; a T-pose wrist dropped the elbow 3.9 cm). Never shorten past the current reach.
+    const maxDist = Math.max(L1 + L2 - 0.008, Math.min(A.distanceTo(C), L1 + L2 - 1e-4));
     const d = Math.max(minDist, Math.min(maxDist, rawDist));
     const dirAT = toTarget.normalize();
 
-    const pelvisWorldQ = new THREE.Quaternion();
-    (fig.bones.pelvis || fig.rootGroup).getWorldQuaternion(pelvisWorldQ);
-    const figFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(pelvisWorldQ).normalize();
-    const figRight = new THREE.Vector3(1, 0, 0).applyQuaternion(pelvisWorldQ).normalize();
-    const figUp = new THREE.Vector3(0, 1, 0).applyQuaternion(pelvisWorldQ).normalize();
-
-    let pole;
-    if (spec.isArm) {
-      const poleLow = figUp.clone().multiplyScalar(-0.80).addScaledVector(figFwd, -0.35).addScaledVector(figRight, spec.side * 0.50);
-      // Reaching up / medially: the elbow points cleanly forward so the upper arm tucks beside the head
-      const medial = THREE.MathUtils.clamp(-targetWorldPos.clone().sub(A).dot(figRight) * spec.side / 0.16, 0, 1);
-      const poleHigh = figRight.clone().multiplyScalar(spec.side * 0.42 * (1 - 0.82 * medial)).addScaledVector(figFwd, 0.90).addScaledVector(figUp, -0.06);
-      const elev = THREE.MathUtils.smoothstep(dirAT.dot(figUp), 0.20, 0.75);
-      pole = poleLow.lerp(poleHigh, elev).normalize();
-    } else {
-      pole = this._legNaturalPole(spec, targetWorldPos.clone().sub(A), L1 + L2, figFwd, figRight, figUp);
-    }
-
-    const poleDeg = this.poleAngles[chainKey] || 0;
-    if (Math.abs(poleDeg) > 0.1) {
-      pole.applyAxisAngle(dirAT, THREE.MathUtils.degToRad(poleDeg));
-    }
-    // Foot drag: keep the knee's angle to the natural direction it had when the drag started, so grabbing
-    // the ankle never snaps a knee the user turned out (or in) back to the default (see beginHandleDrag)
-    if (!spec.isArm && opts.poleOffset) pole.applyAxisAngle(dirAT, opts.poleOffset);
+    let pole = this._defaultPole(fig, chainKey, A, targetWorldPos, L1, L2);
+    // Wrist / ankle drag: keep the elbow's / knee's angle to the default direction it had when the drag
+    // started, so grabbing the hand or foot never snaps a limb the user turned back to the default
+    if (opts.poleOffset) pole.applyAxisAngle(dirAT, opts.poleOffset);
     if (!spec.isArm && this.limitsEnabled && !opts.poleDir && !opts.poleMode) {
       pole = this._legPoleWithinLimits(fig, spec, rootBone, midBone, endBone, dirAT, d, L1, L2, pole);
     }
@@ -2035,21 +2047,27 @@ export class JointController {
     for (const item of this.handleMap.values()) item.el.classList.remove('active');
     for (const item of this.fingerHandleMap.values()) item.el.classList.remove('active');
 
-    this.transformControls.attach(fig.rootGroup);
-    this.transformControls.setSize(0.76);
-    if (this.wholeTransformMode === 'rotate') {
-      this.transformControls.setMode('rotate');
-      this.transformControls.setSpace('local');
-      this.transformControls.showX = false;
-      this.transformControls.showZ = false;
-      this.transformControls.showY = true;
+    if (fig.visible === false) {
+      this.transformControls.detach();
+      this.transformControls.visible = false;
+      this.transformControls.enabled = false;
     } else {
-      this.transformControls.setMode('translate');
-      this.transformControls.setSpace('world');
-      this._resetGizmoAxes();
+      this.transformControls.attach(fig.rootGroup);
+      this.transformControls.setSize(0.76);
+      if (this.wholeTransformMode === 'rotate') {
+        this.transformControls.setMode('rotate');
+        this.transformControls.setSpace('local');
+        this.transformControls.showX = false;
+        this.transformControls.showZ = false;
+        this.transformControls.showY = true;
+      } else {
+        this.transformControls.setMode('translate');
+        this.transformControls.setSpace('world');
+        this._resetGizmoAxes();
+      }
+      this.transformControls.visible = true;
+      this.transformControls.enabled = true;
     }
-    this.transformControls.visible = true;
-    this.transformControls.enabled = true;
     if (this.onSelect) this.onSelect('__figure__');
   }
 
@@ -2073,7 +2091,7 @@ export class JointController {
     this.selectionMode = 'prop';
     this.propTransformMode = ['translate', 'rotate', 'scale'].includes(mode) ? mode : 'translate';
     this._resetGizmoAxes();
-    if (prop.attachTo) {
+    if (prop.attachTo || !prop.visible) {
       this.transformControls.detach();
       this.transformControls.visible = false;
       this.transformControls.enabled = false;
@@ -2086,6 +2104,27 @@ export class JointController {
       this.transformControls.enabled = true;
     }
     if (this.onSelect) this.onSelect('__prop__');
+  }
+
+  /** Re-sync gizmo & handles after toggling visibility of a figure or prop. */
+  syncVisibilityState() {
+    if (this.selectionMode === 'figure') {
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (fig) this.selectWholeFigure(fig.id, this.wholeTransformMode);
+    } else if (this.selectionMode === 'prop') {
+      const prop = this.propMgr?.getSelectedProp();
+      if (prop) this.selectProp(prop.id, this.propTransformMode);
+    } else if (this.selectedBoneName) {
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (!fig || fig.visible === false) {
+        this.transformControls.visible = false;
+        this.transformControls.enabled = false;
+      } else {
+        this.transformControls.visible = this.gizmoVisible;
+        this.transformControls.enabled = this.gizmoVisible;
+      }
+    }
+    this.updateOverlay();
   }
 
   clearSelection() {
@@ -2343,7 +2382,11 @@ export class JointController {
   updateOverlay() {
     if (!this.handlesVisible) return;
     const fig = this.mannequinMgr.getActiveFigure();
-    if (!fig) return;
+    if (!fig || fig.visible === false) {
+      for (const item of this.handleMap.values()) item.el.style.display = 'none';
+      for (const item of this.fingerHandleMap.values()) item.el.style.display = 'none';
+      return;
+    }
 
     const cam = this.studioScene.camera;
     const w = window.innerWidth;

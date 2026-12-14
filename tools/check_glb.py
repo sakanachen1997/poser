@@ -60,6 +60,16 @@ def audit_glb(path: Path, expected_morphs: int = 0, min_verts: int = 40000):
 def main():
     audit_glb(MODELS_DIR / "studio_male.glb", expected_morphs=18)
     audit_glb(MODELS_DIR / "studio_female.glb", expected_morphs=18)
+    for key in (
+        "studio_male_tee_shorts",
+        "studio_male_longsleeve_pants",
+        "studio_male_suit",
+        "studio_female_tee_shorts",
+        "studio_female_longsleeve_pants",
+        "studio_female_suit",
+        "studio_female_uniform",
+    ):
+        audit_glb(MODELS_DIR / f"{key}.glb", expected_morphs=0, min_verts=12000)
     audit_glb(MODELS_DIR / "male.glb", expected_morphs=0)
     audit_glb(MODELS_DIR / "female.glb", expected_morphs=0)
     audit_glb(MODELS_DIR / "male_pro.glb", expected_morphs=16)

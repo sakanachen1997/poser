@@ -1,0 +1,205 @@
+{
+  "_doc": "Poly Haven CC0 props. source = Poly Haven asset id; pick = keep only objects whose name contains one of these, exclude = then drop names containing any of these (case-insensitive; for sets); rotY/rotX/rotZ = degrees applied in the glTF (Y-up) frame after import so the prop faces +Z (seats) or, for hand props, its long axis runs along +X; maxTris = decimation budget; anchor = floor_center | center | grip [fx, fy, fz] (fractions of the bounding box placed at the origin).",
+  "props": {
+    "hq_dining_chair": {
+      "source": "dining_chair_02",
+      "maxTris": 14000,
+      "anchor": "floor_center"
+    },
+    "hq_armchair": {
+      "source": "modern_arm_chair_01",
+      "maxTris": 30000,
+      "anchor": "floor_center"
+    },
+    "hq_rocking_chair": {
+      "source": "Rockingchair_01",
+      "maxTris": 30000,
+      "anchor": "floor_center"
+    },
+    "hq_plastic_chair": {
+      "source": "plastic_monobloc_chair_01",
+      "maxTris": 20000,
+      "anchor": "floor_center"
+    },
+    "hq_wooden_stool": {
+      "source": "wooden_stool_01",
+      "maxTris": 20000,
+      "anchor": "floor_center"
+    },
+    "hq_bar_stool": {
+      "source": "bar_chair_round_01",
+      "maxTris": 25000,
+      "anchor": "floor_center"
+    },
+    "hq_sofa": {
+      "source": "sofa_02",
+      "maxTris": 30000,
+      "anchor": "floor_center"
+    },
+    "hq_ottoman": {
+      "source": "Ottoman_01",
+      "maxTris": 20000,
+      "anchor": "floor_center"
+    },
+    "hq_bench": {
+      "source": "painted_wooden_bench",
+      "maxTris": 20000,
+      "anchor": "floor_center"
+    },
+    "hq_round_table": {
+      "source": "round_wooden_table_02",
+      "maxTris": 25000,
+      "anchor": "floor_center"
+    },
+    "hq_coffee_table": {
+      "source": "modern_coffee_table_01",
+      "maxTris": 20000,
+      "anchor": "floor_center",
+      "rotY": 90
+    },
+    "hq_school_desk": {
+      "source": "SchoolDesk_01",
+      "maxTris": 20000,
+      "anchor": "floor_center"
+    },
+    "hq_office_desk": {
+      "source": "metal_office_desk",
+      "maxTris": 25000,
+      "anchor": "floor_center",
+      "rotY": 180
+    },
+    "hq_side_table": {
+      "source": "side_table_01",
+      "maxTris": 20000,
+      "anchor": "floor_center"
+    },
+    "hq_bookshelf": {
+      "source": "wooden_bookshelf_worn",
+      "maxTris": 30000,
+      "anchor": "floor_center"
+    },
+    "hq_bed": {
+      "source": "GothicBed_01",
+      "maxTris": 16000,
+      "anchor": "floor_center"
+    },
+    "hq_drawer_cabinet": {
+      "source": "drawer_cabinet",
+      "maxTris": 14000,
+      "anchor": "floor_center"
+    },
+    "hq_desk_lamp": {
+      "source": "desk_lamp_arm_01",
+      "maxTris": 14000,
+      "anchor": "floor_center",
+      "rotY": 90
+    },
+    "hq_teacup": {
+      "source": "tea_set_01",
+      "pick": [
+        "cup_small_01"
+      ],
+      "maxTris": 8000,
+      "anchor": "center"
+    },
+    "hq_teapot": {
+      "source": "tea_set_01",
+      "pick": [
+        "teapot_01"
+      ],
+      "maxTris": 12000,
+      "anchor": "center"
+    },
+    "hq_book": {
+      "source": "book_encyclopedia_set_01",
+      "pick": [
+        "book01"
+      ],
+      "maxTris": 6000,
+      "anchor": "center",
+      "rotX": 90,
+      "rotZ": 90
+    },
+    "hq_wine_bottle": {
+      "source": "wine_bottles_01",
+      "pick": [
+        "bordeaux"
+      ],
+      "maxTris": 8000,
+      "anchor": [
+        0.5,
+        0.4,
+        0.5
+      ]
+    },
+    "hq_ukulele": {
+      "source": "Ukulele_01",
+      "maxTris": 15000,
+      "anchor": [
+        0.6,
+        0.5,
+        0.5
+      ],
+      "rotZ": -90
+    },
+    "hq_camera": {
+      "source": "Camera_01",
+      "maxTris": 14000,
+      "anchor": "center",
+      "exclude": [
+        "strap"
+      ]
+    },
+    "hq_lantern": {
+      "source": "Lantern_01",
+      "maxTris": 14000,
+      "anchor": [
+        0.5,
+        0.96,
+        0.5
+      ]
+    },
+    "hq_pistol": {
+      "source": "service_pistol",
+      "maxTris": 14000,
+      "anchor": [
+        0.28,
+        0.34,
+        0.5
+      ],
+      "pick": [
+        "_a"
+      ]
+    },
+    "hq_rifle": {
+      "source": "bolt_action_rifle_7_62",
+      "maxTris": 16000,
+      "anchor": [
+        0.3,
+        0.35,
+        0.5
+      ],
+      "exclude": [
+        "bolt_b",
+        "bullet"
+      ]
+    },
+    "hq_magnifier": {
+      "source": "magnifying_glass_01",
+      "maxTris": 10000,
+      "anchor": [
+        0.5,
+        0.2,
+        0.5
+      ]
+    },
+    "hq_binoculars": {
+      "source": "binoculars",
+      "maxTris": 12000,
+      "anchor": "center",
+      "exclude": [
+        "strap"
+      ]
+    }
+  }
+}
