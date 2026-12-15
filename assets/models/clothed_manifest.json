@@ -1,0 +1,135 @@
+{
+  "studio_male_tee_shorts": {
+    "file": "studio_male_tee_shorts.glb",
+    "vertices": 69828,
+    "triangles": 137212,
+    "bones": 59,
+    "morphTargets": [],
+    "heightMeters": 1.798,
+    "shoulderWidth": 0.4484,
+    "hipWidth": 0.1861,
+    "restElbowDeg": {
+      "l": 16.15,
+      "r": 16.15
+    },
+    "restArmDownDeg": {
+      "l": 68.41,
+      "r": 68.41
+    },
+    "skinning": "dqs-clothed"
+  },
+  "studio_male_longsleeve_pants": {
+    "file": "studio_male_longsleeve_pants.glb",
+    "vertices": 77963,
+    "triangles": 153482,
+    "bones": 59,
+    "morphTargets": [],
+    "heightMeters": 1.798,
+    "shoulderWidth": 0.4484,
+    "hipWidth": 0.1861,
+    "restElbowDeg": {
+      "l": 16.15,
+      "r": 16.15
+    },
+    "restArmDownDeg": {
+      "l": 68.41,
+      "r": 68.41
+    },
+    "skinning": "dqs-clothed"
+  },
+  "studio_male_suit": {
+    "file": "studio_male_suit.glb",
+    "vertices": 88500,
+    "triangles": 169651,
+    "bones": 59,
+    "morphTargets": [],
+    "heightMeters": 1.802,
+    "shoulderWidth": 0.4484,
+    "hipWidth": 0.1861,
+    "restElbowDeg": {
+      "l": 16.15,
+      "r": 16.15
+    },
+    "restArmDownDeg": {
+      "l": 68.41,
+      "r": 68.41
+    },
+    "skinning": "dqs-clothed"
+  },
+  "studio_female_tee_shorts": {
+    "file": "studio_female_tee_shorts.glb",
+    "vertices": 68936,
+    "triangles": 135430,
+    "bones": 59,
+    "morphTargets": [],
+    "heightMeters": 1.677,
+    "shoulderWidth": 0.3575,
+    "hipWidth": 0.1349,
+    "restElbowDeg": {
+      "l": 24.31,
+      "r": 24.31
+    },
+    "restArmDownDeg": {
+      "l": 73.03,
+      "r": 73.03
+    },
+    "skinning": "dqs-clothed"
+  },
+  "studio_female_longsleeve_pants": {
+    "file": "studio_female_longsleeve_pants.glb",
+    "vertices": 77742,
+    "triangles": 153042,
+    "bones": 59,
+    "morphTargets": [],
+    "heightMeters": 1.677,
+    "shoulderWidth": 0.3575,
+    "hipWidth": 0.1349,
+    "restElbowDeg": {
+      "l": 24.31,
+      "r": 24.31
+    },
+    "restArmDownDeg": {
+      "l": 73.03,
+      "r": 73.03
+    },
+    "skinning": "dqs-clothed"
+  },
+  "studio_female_suit": {
+    "file": "studio_female_suit.glb",
+    "vertices": 88513,
+    "triangles": 169698,
+    "bones": 59,
+    "morphTargets": [],
+    "heightMeters": 1.681,
+    "shoulderWidth": 0.3575,
+    "hipWidth": 0.1349,
+    "restElbowDeg": {
+      "l": 24.31,
+      "r": 24.31
+    },
+    "restArmDownDeg": {
+      "l": 73.03,
+      "r": 73.03
+    },
+    "skinning": "dqs-clothed"
+  },
+  "studio_female_uniform": {
+    "file": "studio_female_uniform.glb",
+    "vertices": 87639,
+    "triangles": 166045,
+    "bones": 59,
+    "morphTargets": [],
+    "heightMeters": 1.68,
+    "shoulderWidth": 0.3575,
+    "hipWidth": 0.1349,
+    "restElbowDeg": {
+      "l": 24.31,
+      "r": 24.31
+    },
+    "restArmDownDeg": {
+      "l": 73.03,
+      "r": 73.03
+    },
+    "skinning": "dqs-clothed"
+  }
+}

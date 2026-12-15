@@ -1,0 +1,250 @@
+{
+  "license": "CC0 1.0 Universal (Blender Studio Human Base Meshes & MakeHuman/MPFB2)",
+  "models": {
+    "studio_male": {
+      "file": "studio_male.glb",
+      "vertices": 46897,
+      "triangles": 86856,
+      "bones": 59,
+      "morphTargets": [
+        "elbow_flex_l",
+        "elbow_flex_r",
+        "shoulder_abd_l",
+        "shoulder_abd_r",
+        "shoulder_flex_l",
+        "shoulder_flex_r",
+        "hip_flex_l",
+        "hip_flex_r",
+        "hip_abd_l",
+        "hip_abd_r",
+        "knee_flex_l",
+        "knee_flex_r",
+        "spine_flex",
+        "spine_ext",
+        "tricep_l",
+        "tricep_r",
+        "calf_l",
+        "calf_r"
+      ],
+      "heightMeters": 1.78,
+      "shoulderWidth": 0.4169,
+      "hipWidth": 0.1861,
+      "restElbowDeg": {
+        "l": 17.95,
+        "r": 17.95
+      },
+      "restArmDownDeg": {
+        "l": 61.77,
+        "r": 61.77
+      },
+      "skinning": "dqs+deltamush-correctives"
+    },
+    "studio_female": {
+      "file": "studio_female.glb",
+      "vertices": 47002,
+      "triangles": 86856,
+      "bones": 59,
+      "morphTargets": [
+        "elbow_flex_l",
+        "elbow_flex_r",
+        "shoulder_abd_l",
+        "shoulder_abd_r",
+        "shoulder_flex_l",
+        "shoulder_flex_r",
+        "hip_flex_l",
+        "hip_flex_r",
+        "hip_abd_l",
+        "hip_abd_r",
+        "knee_flex_l",
+        "knee_flex_r",
+        "spine_flex",
+        "spine_ext",
+        "tricep_l",
+        "tricep_r",
+        "calf_l",
+        "calf_r"
+      ],
+      "heightMeters": 1.66,
+      "shoulderWidth": 0.3285,
+      "hipWidth": 0.1349,
+      "restElbowDeg": {
+        "l": 22.24,
+        "r": 22.24
+      },
+      "restArmDownDeg": {
+        "l": 67.23,
+        "r": 67.23
+      },
+      "skinning": "dqs+deltamush-correctives"
+    },
+    "male": {
+      "file": "male.glb",
+      "vertices": 56380,
+      "triangles": 108144,
+      "bones": 59,
+      "heightMeters": 1.7783,
+      "shoulderWidth": 0.3966,
+      "hipWidth": 0.2188,
+      "restElbowDeg": {
+        "l": 46.46,
+        "r": 46.46
+      }
+    },
+    "female": {
+      "file": "female.glb",
+      "vertices": 56380,
+      "triangles": 108144,
+      "bones": 59,
+      "heightMeters": 1.6589,
+      "shoulderWidth": 0.3158,
+      "hipWidth": 0.1938,
+      "restElbowDeg": {
+        "l": 38.77,
+        "r": 38.77
+      }
+    },
+    "male_pro": {
+      "file": "male_pro.glb",
+      "vertices": 56380,
+      "triangles": 108144,
+      "bones": 59,
+      "morphTargets": [
+        "bicep_l",
+        "bicep_r",
+        "tricep_l",
+        "tricep_r",
+        "deltoid_l",
+        "deltoid_r",
+        "pec_l",
+        "pec_r",
+        "quad_knee_l",
+        "quad_knee_r",
+        "glute_hip_l",
+        "glute_hip_r",
+        "calf_l",
+        "calf_r",
+        "abs_crunch",
+        "back_arch"
+      ],
+      "heightMeters": 1.7783,
+      "shoulderWidth": 0.3966,
+      "hipWidth": 0.2188,
+      "restElbowDeg": {
+        "l": 46.46,
+        "r": 46.46
+      }
+    },
+    "female_pro": {
+      "file": "female_pro.glb",
+      "vertices": 56380,
+      "triangles": 108144,
+      "bones": 59,
+      "morphTargets": [
+        "bicep_l",
+        "bicep_r",
+        "tricep_l",
+        "tricep_r",
+        "deltoid_l",
+        "deltoid_r",
+        "pec_l",
+        "pec_r",
+        "quad_knee_l",
+        "quad_knee_r",
+        "glute_hip_l",
+        "glute_hip_r",
+        "calf_l",
+        "calf_r",
+        "abs_crunch",
+        "back_arch"
+      ],
+      "heightMeters": 1.6589,
+      "shoulderWidth": 0.3158,
+      "hipWidth": 0.1938,
+      "restElbowDeg": {
+        "l": 38.77,
+        "r": 38.77
+      }
+    },
+    "male_anat": {
+      "file": "male_anat.glb",
+      "vertices": 56380,
+      "triangles": 108144,
+      "bones": 59,
+      "morphTargets": [
+        "elbow_flex_l",
+        "elbow_flex_r",
+        "shoulder_abd_l",
+        "shoulder_abd_r",
+        "shoulder_flex_l",
+        "shoulder_flex_r",
+        "hip_flex_l",
+        "hip_flex_r",
+        "hip_abd_l",
+        "hip_abd_r",
+        "knee_flex_l",
+        "knee_flex_r",
+        "spine_flex",
+        "spine_ext",
+        "tricep_l",
+        "tricep_r",
+        "calf_l",
+        "calf_r"
+      ],
+      "heightMeters": 1.7783,
+      "shoulderWidth": 0.3966,
+      "hipWidth": 0.2188,
+      "restElbowDeg": {
+        "l": 46.46,
+        "r": 46.46
+      },
+      "skinning": "dqs+deltamush-correctives"
+    },
+    "female_anat": {
+      "file": "female_anat.glb",
+      "vertices": 56380,
+      "triangles": 108144,
+      "bones": 59,
+      "morphTargets": [
+        "elbow_flex_l",
+        "elbow_flex_r",
+        "shoulder_abd_l",
+        "shoulder_abd_r",
+        "shoulder_flex_l",
+        "shoulder_flex_r",
+        "hip_flex_l",
+        "hip_flex_r",
+        "hip_abd_l",
+        "hip_abd_r",
+        "knee_flex_l",
+        "knee_flex_r",
+        "spine_flex",
+        "spine_ext",
+        "tricep_l",
+        "tricep_r",
+        "calf_l",
+        "calf_r"
+      ],
+      "heightMeters": 1.6589,
+      "shoulderWidth": 0.3158,
+      "hipWidth": 0.1938,
+      "restElbowDeg": {
+        "l": 38.77,
+        "r": 38.77
+      },
+      "skinning": "dqs+deltamush-correctives"
+    }
+  },
+  "cameraDefault": {
+    "fov": 38,
+    "position": [
+      0.0,
+      1.04,
+      3.35
+    ],
+    "target": [
+      0.0,
+      0.92,
+      0.0
+    ]
+  }
+}
