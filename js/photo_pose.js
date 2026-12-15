@@ -73,7 +73,8 @@ function angleBetween(a, b) {
 }
 
 export class PhotoPoseDetector {
-  constructor() {
+  constructor({ model = 'full' } = {}) {
+    this.model = model;
     this._landmarker = null;
     this._loading = null;
   }
@@ -90,7 +91,7 @@ export class PhotoPoseDetector {
         const mp = await import(`../vendor/mediapipe/vision_bundle.mjs`);
         const fileset = await mp.FilesetResolver.forVisionTasks(`${BASE}/wasm`);
         this._landmarker = await mp.PoseLandmarker.createFromOptions(fileset, {
-          baseOptions: { modelAssetPath: `${BASE}/pose_landmarker_full.task`, delegate: 'CPU' },
+          baseOptions: { modelAssetPath: `${BASE}/pose_landmarker_${this.model}.task`, delegate: 'CPU' },
           runningMode: 'IMAGE',
           numPoses: 1,
           minPoseDetectionConfidence: 0.4,
@@ -103,6 +104,43 @@ export class PhotoPoseDetector {
       });
     }
     return this._loading;
+  }
+
+  /**
+   * 原图 + 水平翻转图各检测一次，翻转结果左右换回后与原图平均（可见度取较大者），
+   * 能抵消一部分模型的随机误差。耗时约 2 倍（一张 0.1–0.4 s）。
+   */
+  async detectRefined(source) {
+    const a = await this.detect(source);
+    if (!a) return null;
+    const w = a.width;
+    const h = a.height;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.translate(w, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(source, 0, 0, w, h);
+    const bRaw = await this.detect(c);
+    if (!bRaw) return a;
+    const b = mirrorDetection(bRaw);
+    return {
+      ...a,
+      ms: a.ms + b.ms,
+      image: a.image.map((p, i) => {
+        const wa = a.vis[i] + 1e-3;
+        const wb = b.vis[i] + 1e-3;
+        return { x: (p.x * wa + b.image[i].x * wb) / (wa + wb), y: (p.y * wa + b.image[i].y * wb) / (wa + wb) };
+      }),
+      world: a.world.map((p, i) => {
+        const wa = a.vis[i] + 1e-3;
+        const wb = b.vis[i] + 1e-3;
+        return p.clone().multiplyScalar(wa).addScaledVector(b.world[i], wb).divideScalar(wa + wb);
+      }),
+      vis: a.vis.map((v, i) => Math.max(v, b.vis[i])),
+      refined: true,
+    };
   }
 
   /**
@@ -149,7 +187,7 @@ const LIFT_EDGES = [
   [-2, 0, null], [-2, 7, null], [-2, 8, null], [-2, 2, null], [-2, 5, null], [-2, 9, null], [-2, 10, null],
 ];
 
-export function liftDetection(det) {
+export function liftDetection(det, { lengths = null, hybrid = true } = {}) {
   if (!det.width || !det.height) return det;
   const W = det.width;
   const H = det.height;
@@ -171,6 +209,12 @@ export function liftDetection(det) {
     cnt[g] = (cnt[g] || 0) + 1;
   }
   for (const g of Object.keys(lens)) lens[g] /= cnt[g];
+  // 用人偶自己的比例（解剖学先验）替代 MediaPipe 3D 的长度：后者各段之间不一致（上臂偏短约 20%）。
+  // 只取比例，整体按躯干长度对齐到 MediaPipe 的米制，方便和 3D 深度差混用
+  if (lengths) {
+    const k = lens.torso / lengths.torso;
+    for (const g of Object.keys(lengths)) lens[g] = lengths[g] * k;
+  }
   // 比例：2D 点与 MediaPipe 3D 的平面坐标（都相对髋中点）做最小二乘，比"取最大比值"稳——
   // 透视会让离镜头远的段在照片里变短，最大比值会把其它段都算成朝镜头倾斜
   let num = 0;
@@ -202,6 +246,13 @@ export function liftDetection(det) {
       const d2 = pb.distanceTo(pa);
       const L = lens[g];
       dz = Math.sign(mpDz || 1) * Math.sqrt(Math.max(0, L * L - d2 * d2));
+      if (hybrid) {
+        // MediaPipe 对"朝前 / 朝后"不确定（深度差小）时，重建会把不可靠的符号放大成完整深度：
+        // 只在它明确倾斜时用重建值，否则按比例退回它自己的深度差
+        const Lmp = get(b, mpW).distanceTo(get(a, mpW)) || L;
+        const t = THREE.MathUtils.smoothstep(Math.abs(mpDz) / Lmp, 0.2, 0.5);
+        dz = dz * t + mpDz * (L / Lmp) * (1 - t);
+      }
     } else {
       dz = mpDz;
     }
@@ -241,12 +292,40 @@ function mirrorIndex(i) {
  * opts.mirror：左右互换；opts.faceCamera：true = 按当前视口镜头对齐朝向（摆完看起来和照片一样），
  * false = 保持人偶现在的朝向。返回 { applied: string[], skipped: string[] }。
  */
-export function applyDetectionToFigure(fig, det, { mannequinMgr, joints, camera, controlsTarget, mirror = false, faceCamera = true, lift = true }) {
+export function figureSegmentLengths(fig) {
+  const B = fig.bones;
+  fig.rootGroup.updateMatrixWorld(true);
+  const w = (n) => (B[n] ? B[n].getWorldPosition(new THREE.Vector3()) : null);
+  const d = (a, b) => {
+    const pa = w(a);
+    const pb = w(b);
+    return pa && pb ? pa.distanceTo(pb) : null;
+  };
+  const avg = (x, y) => (x != null && y != null ? (x + y) / 2 : x ?? y);
+  return {
+    hipHalf: d('thigh_l', 'thigh_r') / 2,
+    torso: avg(d('thigh_l', 'upperarm_l'), d('thigh_r', 'upperarm_r')),
+    uarm: avg(d('upperarm_l', 'lowerarm_l'), d('upperarm_r', 'lowerarm_r')),
+    farm: avg(d('lowerarm_l', 'hand_l'), d('lowerarm_r', 'hand_r')),
+    thigh: avg(d('thigh_l', 'calf_l'), d('thigh_r', 'calf_r')),
+    calf: avg(d('calf_l', 'foot_l'), d('calf_r', 'foot_r')),
+    foot: avg(d('foot_l', 'ball_l'), d('foot_r', 'ball_r')) * 1.4,
+  };
+}
+
+export function applyDetectionToFigure(fig, det, { mannequinMgr, joints, camera, controlsTarget, mirror = false, faceCamera = true, lift = true, liftLengths = 'mp', hybrid = true, cameraPitchDeg = 0 }) {
   if (mirror) det = mirrorDetection(det);
-  if (lift && !det.lifted) det = liftDetection(det);
+  if (lift && !det.lifted) {
+    // 骨段长度只和骨架有关，与当前姿势无关（骨骼平移不变）
+    const lengths = liftLengths === 'figure' ? figureSegmentLengths(fig) : null;
+    det = liftDetection(det, { lengths, hybrid });
+  }
   const vis = det.vis;
   const seen = (...ids) => ids.every((i) => vis[i] >= VIS_MIN);
-  const P0 = det.world;
+  // 拍摄俯仰角：照片是俯拍（镜头向下 α）时，水平的大腿在画面里看起来往下斜、直立的躯干看起来朝镜头倾。
+  // 单张照片推算不出 α，由用户在微调条里给；照片坐标绕镜头 X 轴转 −α 变回水平世界
+  const pitchQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -THREE.MathUtils.degToRad(cameraPitchDeg));
+  const P0 = cameraPitchDeg ? det.world.map((p) => p.clone().applyQuaternion(pitchQ)) : det.world;
 
   // ---- 1. 朝向：被拍者骨盆在照片里的偏航角 ----
   const hipX0 = P0[L.hipL].clone().sub(P0[L.hipR]);
@@ -274,9 +353,21 @@ export function applyDetectionToFigure(fig, det, { mannequinMgr, joints, camera,
 
   // ---- 2. 复位（保留手指和根节点位置），记录静止姿势的世界坐标 ----
   const keepLocal = {};
+  const prevLocal = {};
   for (const [name, bone] of Object.entries(fig.bones)) {
+    prevLocal[name] = bone.quaternion.clone();
     if (/^(thumb|index|middle|ring|pinky)_/.test(name)) keepLocal[name] = bone.quaternion.clone();
   }
+  /** 照片里看不清的部位：保留人偶原来的局部姿势（而不是退回 A-Pose） */
+  const keepPrev = (...names) => {
+    for (const n of names) {
+      if (!n) continue;
+      if (fig.bones[n] && prevLocal[n]) {
+        fig.bones[n].quaternion.copy(prevLocal[n]);
+        fig.bones[n].updateMatrixWorld(true);
+      }
+    }
+  };
   const rootPos = fig.rootGroup.position.clone();
   mannequinMgr.resetFigurePose(fig);
   fig.rootGroup.position.x = rootPos.x;
@@ -359,9 +450,8 @@ export function applyDetectionToFigure(fig, det, { mannequinMgr, joints, camera,
     setWorld('head', Dh.clone().multiply(restQ.head));
     applied.push('头');
   } else {
-    // 看不到脸：头颈跟着胸廓走，保持中立
-    if (has('neck_01')) setWorld('neck_01', Dc.clone().multiply(restQ.neck_01));
-    if (has('head')) setWorld('head', Dc.clone().multiply(restQ.head));
+    // 看不到脸：头颈保持原来的局部姿势
+    keepPrev('neck_01', 'head');
     skipped.push('头');
   }
 
@@ -443,13 +533,17 @@ export function applyDetectionToFigure(fig, det, { mannequinMgr, joints, camera,
         setWorld(hd, D.multiply(restQ[hd]), 'full');
         applied.push(`${side}臂`, `${side}手`);
       } else if (dirB) {
-        // 只对齐前臂，手腕保持伸直
-        setWorld(hd, wq(la).multiply(restQ[la].clone().invert().multiply(restQ[hd])), 'full');
+        // 手看不清：手腕保持原来的弯曲
+        keepPrev(hd);
         applied.push(`${side}臂`);
       } else {
+        // 手腕看不清：前臂和手保持原来的局部姿势
+        keepPrev(la, `lowerarm_twist_${s}`, hd);
         applied.push(`${side}上臂`);
+        skipped.push(`${side}前臂`);
       }
     } else {
+      keepPrev(`clavicle_${s}`, ua, la, `lowerarm_twist_${s}`, hd);
       skipped.push(`${side}臂`);
     }
   }
@@ -478,8 +572,15 @@ export function applyDetectionToFigure(fig, det, { mannequinMgr, joints, camera,
           }
         : null;
       solveLimb(th, cf, ft, dirA, dirB, footFn);
+      if (!dirB) {
+        keepPrev(cf, ft, toeBone);
+        skipped.push(`${side}小腿`);
+      } else if (!footDir) {
+        keepPrev(ft, toeBone);
+      }
       applied.push(`${side}腿`);
     } else {
+      keepPrev(th, cf, ft, toeBone);
       skipped.push(`${side}腿`);
     }
   }

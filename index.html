@@ -478,6 +478,7 @@
               <button id="btn-snap-ground" class="mini-btn btn-pad" title="当前人偶双脚落到地面">双脚贴地</button>
               <button id="btn-pose-flip" class="mini-btn btn-pad" title="当前人偶整个姿势左右翻转">全身镜像</button>
             </div>
+            <button id="btn-photo-pose" class="mini-btn btn-pad photo-pose-btn" title="从一张照片识别人物姿势并套用到当前人偶（离线识别）">从照片识别姿势…</button>
             <div class="pane-sticky">
               <div id="pose-category-tabs" class="pill-filter-row"></div>
               <div class="slider-row" id="pose-blend-row" title="在原姿势与所选预设之间 0%–120% 实时混合" style="display:none;">
@@ -792,6 +793,56 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <div id="photo-pose-dialog" role="dialog" aria-label="从照片识别姿势">
+      <div class="pp-panel">
+        <div class="pp-head">
+          <span class="pp-title">从照片识别姿势</span>
+          <button id="pp-close" class="pp-x" title="关闭（Esc）">×</button>
+        </div>
+        <div class="pp-body">
+          <div id="pp-stage" class="pp-stage">
+            <canvas id="pp-canvas"></canvas>
+            <div class="pp-drop">
+              <div class="pp-drop-big">点击选择照片</div>
+              <div>或把照片拖到这里 / Ctrl+V 粘贴</div>
+            </div>
+          </div>
+          <div class="pp-side">
+            <button id="pp-pick" class="mini-btn btn-pad">选择照片…</button>
+            <input type="file" id="file-photo-pose" accept="image/*" hidden />
+            <div id="pp-status" class="pp-status">全身照效果最好。识别在本机完成，照片不会上传。</div>
+            <div class="pp-help">
+              <div><b>修正：</b>识别错的点直接拖到正确位置（变绿）；双击一个点忽略它（打叉），再双击恢复。</div>
+              <div>虚线 / 空心点 = 看不清，不会使用，那部分保留人偶原来的姿势。</div>
+              <div><span class="pp-key pp-l"></span>被拍者左侧　<span class="pp-key pp-r"></span>右侧</div>
+            </div>
+            <button id="pp-reset-edits" class="mini-btn btn-pad" disabled>撤销全部修正</button>
+            <div class="section-label">朝向</div>
+            <div class="grid-2 seg">
+              <button class="mini-btn active" data-pp-face="camera" title="套用后从当前视口镜头看过去和照片一致">面向当前镜头</button>
+              <button class="mini-btn" data-pp-face="keep" title="人偶保持现在的朝向">保持人偶朝向</button>
+            </div>
+            <label class="toggle-row compact" title="自拍 / 镜子里的照片：左右互换"><span>左右镜像（自拍、镜子照）</span><input type="checkbox" id="pp-mirror" /></label>
+            <div class="pp-note">单张照片无法精确判断前后深度，四肢朝镜头伸出时误差较大，套用后可以再拖动微调。</div>
+            <button id="pp-apply" class="pp-apply" disabled>套用到当前人偶</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="pp-adjust" class="pp-adjust" role="toolbar" aria-label="照片姿势微调">
+      <div class="pp-adjust-title">照片姿势微调</div>
+      <div class="pp-adjust-row" title="照片是从上往下拍（俯拍）时往右调，从下往上拍（仰拍）时往左调。坐姿被还原成站姿、大腿太往下斜时，通常是俯拍">
+        <span class="pp-adjust-label">仰拍</span>
+        <input type="range" id="rng-pp-pitch" min="-30" max="45" step="1" value="0" />
+        <span class="pp-adjust-label">俯拍</span>
+        <span id="val-pp-pitch" class="pp-adjust-val">0°</span>
+      </div>
+      <label class="pp-adjust-check"><input type="checkbox" id="chk-pp-mirror" /> 左右镜像</label>
+      <button id="btn-pp-reedit" class="mini-btn btn-pad">回到照片修正</button>
+      <button id="btn-pp-done" class="mini-btn btn-pad active">完成</button>
     </div>
 
     <div id="toast"></div>

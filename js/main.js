@@ -12,6 +12,7 @@ import { bakeAllThumbnailAtlases } from './thumb_baker.js';
 import { PerspectiveGuides } from './perspective_guides.js';
 import { createProjectStore, migrateBrowserProjectsToFiles, ProjectSession, HomeScreen } from './projects.js';
 import { ContactTools } from './contact.js';
+import { PhotoPoseDialog } from './photo_pose_ui.js';
 
 function applyStressTestPose(mannequinMgr, fig, joints) {
   mannequinMgr.resetFigurePose(fig);
@@ -693,7 +694,34 @@ async function bootstrap() {
   window.addEventListener('pagehide', () => projectSession.flush());
 
   // Debug/automation handle (used by tools/verify_app.py and manual console inspection)
-  window.__poseStudio = { THREE, studioScene, mannequinMgr, propMgr, joints, history, ui, lighting, guides, projectSession, homeScreen, contact };
+  // 从照片识别姿势（v10.7）：识别模块第一次打开对话框时才加载
+  const photoPose = new PhotoPoseDialog({
+    mannequinMgr,
+    joints,
+    studioScene,
+    propMgr,
+    showToast: (msg, ms) => ui.showToast(msg, ms),
+    onApplied: () => {
+      joints.deselectJoint?.();
+      propMgr.updateAttachedProps(mannequinMgr);
+      ui.syncJointBar?.();
+      history.push(captureSnapshot());
+      markInput();
+    },
+    onPreview: () => {
+      propMgr.updateAttachedProps(mannequinMgr);
+      markInput();
+    },
+  });
+  document.getElementById('btn-photo-pose')?.addEventListener('click', () => {
+    if (!mannequinMgr.getActiveFigure()) {
+      ui.showToast('请先添加或选择一个人偶');
+      return;
+    }
+    photoPose.open();
+  });
+
+  window.__poseStudio = { THREE, studioScene, mannequinMgr, propMgr, joints, history, ui, lighting, guides, projectSession, homeScreen, contact, photoPose };
   // ?probe=area_heatmap|weights|worst_edges -> dev diagnostics from tools/probes/ (see TROUBLESHOOTING.md);
   // the module's return value is written to <pre id="debug-out"> for headless --dump-dom runs.
   if (params.get('probe') && /^[a-z0-9_]+$/.test(params.get('probe'))) {
@@ -715,6 +743,7 @@ async function bootstrap() {
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT') return;
     if (document.body.classList.contains('home-open')) return; // 主页打开时不响应编辑快捷键
+    if (document.body.classList.contains('modal-open')) return; // 照片识别对话框打开时同理
     const key = e.key.toLowerCase();
     if ((e.ctrlKey || e.metaKey) && key === 'z' && !e.shiftKey) {
       e.preventDefault();
@@ -2215,6 +2244,69 @@ async function runSelfTest(ctx) {
       v105.projectStore = ctx.projectSession.store.kind;
     }
 
+    // ---- v10.7 照片识别姿势：渲染已知姿势 → MediaPipe 识别 → 套回人偶，比较骨段方向 ----
+    const v107 = {};
+    {
+      const pp = await import('./photo_pose.js');
+      const THREEp = THREE;
+      const fig = figClean;
+      const SEG = [['upperarm_l', 'lowerarm_l'], ['lowerarm_l', 'hand_l'], ['upperarm_r', 'lowerarm_r'], ['lowerarm_r', 'hand_r'],
+        ['thigh_l', 'calf_l'], ['calf_l', 'foot_l'], ['thigh_r', 'calf_r'], ['calf_r', 'foot_r'], ['pelvis', 'spine_03'], ['spine_03', 'head']];
+      const wpos = (n) => fig.bones[n].getWorldPosition(new THREEp.Vector3());
+      const dirs = () => SEG.map(([a, c]) => wpos(c).sub(wpos(a)).normalize());
+      const cam = ctx.studioScene.camera;
+      const ctl = ctx.studioScene.controls;
+      const camPos = cam.position.clone();
+      const camTgt = ctl.target.clone();
+      cam.position.set(0, 1.05, 3.35);
+      ctl.target.set(0, 0.92, 0);
+      ctl.update();
+      ctx.mannequinMgr.resetFigurePose(fig);
+      const yaw0 = fig.rootGroup.rotation.y;
+      fig.rootGroup.rotation.y = THREEp.MathUtils.degToRad(35);
+      applyPosePreset(ctx.mannequinMgr, fig, 'walk_stride', ctx.joints);
+      ctx.mannequinMgr.snapFeetToGround(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+      const before = dirs();
+      ctx.joints.clearSelection();
+      ctx.studioScene.render();
+      const src = ctx.studioScene.renderer.domElement;
+      const shot = document.createElement('canvas');
+      shot.width = src.width;
+      shot.height = src.height;
+      shot.getContext('2d').drawImage(src, 0, 0);
+      const detector = new pp.PhotoPoseDetector();
+      const det = await detector.detectRefined(shot);
+      if (!det) throw new Error('Photo pose: no person detected in a rendered figure');
+      ctx.mannequinMgr.resetFigurePose(fig);
+      fig.rootGroup.rotation.y = 1.2;
+      const rep = pp.applyDetectionToFigure(fig, det, {
+        mannequinMgr: ctx.mannequinMgr, joints: ctx.joints, camera: cam, controlsTarget: ctl.target, faceCamera: true,
+      });
+      const after = dirs();
+      const errs = before.map((v, i) => THREEp.MathUtils.radToDeg(v.angleTo(after[i])));
+      const meanErr = errs.reduce((a, v) => a + v, 0) / errs.length;
+      if (rep.skipped.length || meanErr > 30) {
+        throw new Error(`Photo pose round-trip too far off: mean ${meanErr.toFixed(1)} deg, skipped ${rep.skipped.join(',')}`);
+      }
+      // 俯仰角 0 → 25°：骨盆应整体后仰约 25°（坐标系换算方向正确）
+      const pelvisUp = () => wpos('spine_03').sub(wpos('pelvis')).normalize();
+      const up0 = pelvisUp();
+      pp.applyDetectionToFigure(fig, det, {
+        mannequinMgr: ctx.mannequinMgr, joints: ctx.joints, camera: cam, controlsTarget: ctl.target, faceCamera: false, cameraPitchDeg: 25,
+      });
+      const tiltDeg = THREEp.MathUtils.radToDeg(pelvisUp().angleTo(up0));
+      if (tiltDeg < 15 || tiltDeg > 35) throw new Error(`Photo pose camera pitch: torso tilt ${tiltDeg.toFixed(1)} deg (expected ~25)`);
+      v107.photoPoseMeanDeg = +meanErr.toFixed(1);
+      v107.photoPoseMs = Math.round(det.ms);
+      v107.photoPosePitchTiltDeg = +tiltDeg.toFixed(1);
+      ctx.mannequinMgr.resetFigurePose(fig);
+      fig.rootGroup.rotation.y = yaw0;
+      cam.position.copy(camPos);
+      ctl.target.copy(camTgt);
+      ctl.update();
+    }
+
     ctx.mannequinMgr.resetFigurePose(figClean);
     ctx.joints.clearSelection();
     ctx.studioScene.update();
@@ -2251,6 +2343,7 @@ async function runSelfTest(ctx) {
       unclamped170StretchCm: Number((stretchUnclamped.maxStretchMeters * 100).toFixed(2)),
       ...v86,
       ...v105,
+      ...v107,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';
