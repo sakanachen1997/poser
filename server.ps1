@@ -31,6 +31,8 @@ $MimeTypes = @{
     ".webp" = "image/webp"
     ".svg"  = "image/svg+xml"
     ".ico"  = "image/x-icon"
+    ".wasm" = "application/wasm"
+    ".task" = "application/octet-stream"
 }
 $JsonType = "application/json; charset=utf-8"
 $Utf8 = New-Object System.Text.UTF8Encoding($false)
