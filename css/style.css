@@ -1923,8 +1923,9 @@ input[type="range"] {
 #studio-drawer {
   --drawer-alpha: 0.65;
   background: rgba(24, 28, 36, var(--drawer-alpha));
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  /* v10.11 不再模糊背后的画面：半透明是为了看见人偶；而且画布每帧都在变，模糊要每帧重算 */
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 #studio-drawer .drawer-header {
   cursor: move;
@@ -1944,9 +1945,8 @@ input[type="range"] {
   font-weight: 600;
   cursor: pointer;
 }
-.drawer-resize {
+.frame-resize {
   position: absolute;
-  left: 0;
   bottom: 0;
   width: 18px;
   height: 18px;
@@ -1955,7 +1955,40 @@ input[type="range"] {
   z-index: 2;
   background:
     linear-gradient(45deg, transparent 0 40%, rgba(255, 255, 255, 0.35) 40% 47%, transparent 47% 60%, rgba(255, 255, 255, 0.35) 60% 67%, transparent 67%);
+}
+.frame-resize-bl {
+  left: 0;
   border-bottom-left-radius: 16px;
+}
+.frame-resize-br {
+  right: 0;
+  cursor: nwse-resize;
+  border-bottom-right-radius: 16px;
+  background:
+    linear-gradient(-45deg, transparent 0 40%, rgba(255, 255, 255, 0.35) 40% 47%, transparent 47% 60%, rgba(255, 255, 255, 0.35) 60% 67%, transparent 67%);
+}
+
+/* v10.11 底部关节菜单：可移动、可缩放、半透明 */
+#joint-bar {
+  --bar-alpha: 0.65;
+  background: rgba(24, 28, 36, var(--bar-alpha));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+#joint-bar.custom-rect {
+  overflow-y: auto;
+}
+#joint-bar .joint-bar-header {
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+#joint-bar .joint-bar-header .drawer-header-tools {
+  margin-left: auto;
+}
+#joint-bar.frame-dragging .joint-bar-actions,
+#joint-bar.frame-dragging .joint-sliders {
+  pointer-events: none;
 }
 #studio-drawer.frame-dragging .drawer-body {
   pointer-events: none;

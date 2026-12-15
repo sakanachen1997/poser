@@ -515,6 +515,11 @@ export class StudioScene {
 
   /** Full quality frame (ambient occlusion through the composer). Used when the view settles and for export. */
   render() {
+    // v10.11 拖动中阴影限频（main.js）：高质量帧（停下来、导出）一定用最新的阴影
+    if (this.shadowDirty) {
+      this.renderer.shadowMap.needsUpdate = true;
+      this.shadowDirty = false;
+    }
     if (!this.aoEnabled) {
       this.renderFast();
       return;

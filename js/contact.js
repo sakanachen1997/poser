@@ -1245,12 +1245,16 @@ export class ContactTools {
           if (r.score < best.score) best = r;
         };
         const pole = (d) => bend.clone().applyAxisAngle(axis, d);
-        for (const d of [-50, -25, -10, 10, 25, 50]) consider(attempt(best.phi, pole(deg(d)), deg(d), 2));
+        // v10.11 拖动时目标每帧只挪一点，上一帧已经搜到的肘向就是现在的弯曲平面（d = 0 附近）：
+        // 目标离上次全范围搜索不到 2 cm 时只在附近搜；挪远了（或强制重解）才重新全范围搜索
+        const wide = !c._wide || c._wide.distanceTo(goal) > 0.02 * scale;
+        if (wide) c._wide = goal.clone();
+        for (const d of wide ? [-50, -25, -10, 10, 25, 50] : [-10, 10]) consider(attempt(best.phi, pole(deg(d)), deg(d), 2));
         const d0 = best.d;
         for (const d of [-5, 5]) consider(attempt(best.phi, pole(d0 + deg(d)), d0 + deg(d), 2));
         if (best.ang > 0.06) {
           const p0 = best.phi;
-          for (const dp of [-60, -40, -20, 20, 40, 60]) consider(attempt(p0 + deg(dp), pole(best.d), best.d, 2));
+          for (const dp of wide ? [-60, -40, -20, 20, 40, 60] : [-20, 20]) consider(attempt(p0 + deg(dp), pole(best.d), best.d, 2));
         }
       }
     }
@@ -1297,8 +1301,7 @@ export class ContactTools {
     const opts = poleDir ? { poleDir, endWorldQ: Qd, skipTwistBones: true } : { poleMode: 'current', endWorldQ: Qd, skipTwistBones: true };
     let P2 = null;
     for (let it = 0; it < iters; it++) {
-      this.joints.solveTwoBoneIK(fig, limb, W, opts);
-      fig.rootGroup.updateMatrixWorld(true);
+      this.joints.solveTwoBoneIK(fig, limb, W, opts); // 结束时已刷新整个人偶的矩阵
       P2 = bone.localToWorld(limbLocal.clone());
       const res = goal.clone().sub(P2);
       if (res.length() < POS_OK) break;
@@ -1329,7 +1332,7 @@ export class ContactTools {
       this._updateLockMarkers();
       return false;
     }
-    if (force) for (const f of figs) for (const c of f.contacts || []) c._last = null;
+    if (force) for (const f of figs) for (const c of f.contacts || []) c._last = c._wide = null;
     let changed = false;
     for (let pass = 0; pass < maxPasses; pass++) {
       let moved = false;

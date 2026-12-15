@@ -1331,3 +1331,43 @@ v10.5 的「触碰表面」是一次性的：IK 把手掌 / 脚底贴上去就�
 - 实测：`touchModeMaxErrMm: 0.23`、`touchHeelFingersUp: 0.33`、`touchPalmFingersN: 0.02`、`touchTipsFingersDown: 0.5`、`clavRhythmDriftDeg: 0.05`、`drawerBgAlpha: 0.45`。
 - 原有指标：蒙皮相关（`stressStretchCm 4.17`、`helperWeightJump 0.31`、`clothedReachHighStretchCm 3.29`、`seatContactVerts 45` 等）全部不变。`palmTouchErrMm` 11 → 3.6（贴合多了补解）。接触锁定：`lockMaxTiltDeg` 6.2 → 3.8、`lockCycleErrMm` 1.79 → 1.28，`lockMaxErrMm` 1.54 → **1.86**（变大了 0.3 mm，上限 5 mm）：锁定时的起始姿势变了（贴合更准），连续转动 B 时求解在位置和掌心倾斜之间的取舍不同。试过把触发肘向搜索的门槛从 2 mm 降到 1 mm（结果不变，耗时 3 倍）和把位置权重加倍（转 B 时跳到别的肘向，撤销后倾斜 10°，更差），都已撤回。
 - `tools/verify_app.py`：无头 Edge 自检 PASS（连续 4 次，用时 75–88 s）。把这一步的超时从 70 s 放宽到 150 s：同一台机器上未改动的 HEAD 先后测得 45 s、76 s、77 s，负载高时 HEAD 本身也会超时。本次提交时机器负载偏高，完整脚本后面的「道具面板截图」一步在整套流程里超过 150 s（HEAD 当时也在这一步或自检一步超时）；单独运行这一步 HEAD 20.9 s、新代码 14.5 s。
+
+## 51. v10.11 拖动性能优化 + 底部关节菜单可移动 / 缩放 / 半透明 + 金色灯光箭头可挪开
+
+### 51.1 卡顿出在哪里（实测，同一台机器、同一个双人场景、同一段脚本化拖动）
+
+把 v10.9 之前（6058757）、v10.10 之前（8eb18cf）、当前三个版本放在同一场景里跑同一段拖动（直接调 `dragHandleTo` + `enforceLocks`，不经渲染循环，所以不受浏览器后台降频影响）：
+
+| 每步 CPU 耗时 | v10.9 前 | v10.10 前 | v10.10 |
+|---|---|---|---|
+| 拖手腕（无接触） | – | 1.5 ms | 1.6 ms |
+| 拖上身（无接触） | – | 3.3 ms | 3.5 ms |
+| 拖被另一个人偶搭着的上身 | 无此功能 | 14.1 ms | 18.6 ms |
+
+（v10.9 前的版本没有 `enforceLocks`，脚本只跑了一半，不计。）另外显卡：一帧快速渲染 19.7 ms，每帧重画 2048² 阴影贴图再加 14.6 ms（`renderFast` + `readPixels` 同步计时）。渲染管线 v10.10 没有改动，卡顿的大头是：
+
+1. **接触求解每帧整个人偶重算矩阵 526 次。** 一次 `enforceLocks` 里两骨 IK 调了 37 次，每次内部改一根骨就 `fig.rootGroup.updateMatrixWorld(true)`（66 个节点，约 18 µs），CCD 前探（`_reachAssist` → `_solveCCD`）14 轮 × 4 根骨各两次。合计约 10 ms，占 17 ms 的六成。
+2. **接触求解每帧都全范围搜肘向**（6 个粗档 + 2 个细档，朝向不够时再加 6 个手指转角），即使目标只挪了几毫米。
+3. **阴影贴图每帧重画。**
+
+### 51.2 做法
+
+- **只刷新改动的那一段骨骼**（`joints._refreshFrom`）：IK / CCD 里改一根骨后只重算它和它下面的骨骼（祖先沿链 `updateWorldMatrix(true, false)` 先刷新）。上臂的限位会顺带改锁骨（肩胛节律），手的限位会改前臂扭转骨，所以这两种从父骨开始刷新。两骨 IK 开头和结尾的整体刷新保留；CCD 循环前整体刷新一次；`_applyWorldDeltaToBone` 新增 `fresh` 选项，CCD 循环里跳过它开头的整体刷新；接触求解 `_ikAttempt` 里紧跟 IK 的重复整体刷新删掉。
+  - 结果逐位不变：同一段拖动后 6 根骨的四元数（5 位小数）和改动前完全一样；selftest 用「每步整体刷新」重跑同一段脚本对比，最大差 < 1e-6。
+- **接触求解就近搜索**：上一帧搜到的肘向就是现在的弯曲平面，所以目标离上次全范围搜索不到 2 cm（`c._wide`）时只搜 ±10° / ±5° 和手指 ±20°；挪远了、强制重解（`enforceLocks({force:true})`、换触碰方式等）才全范围搜。`_wide` 以下划线开头，不进快照 / 工程。
+- **阴影限频**：渲染循环里画面在变时，阴影贴图最多每 100 ms 重画一次（`SHADOW_LIVE_MS`）；没来得及重画的记在 `studioScene.shadowDirty`，`studioScene.render()`（停下来的高质量帧、导出图片）一定先重画，所以静止画面和导出图的阴影和以前完全一样，只是拖动中阴影跟得慢一点（10 次 / 秒）。
+- 面板不再用 `backdrop-filter: blur`（右侧面板、底部关节菜单）：半透明是为了看见后面的人偶，模糊反而看不清；画布每帧都在变，模糊也要每帧重算。
+
+### 51.3 底部关节菜单 / 金色箭头
+
+- 右侧面板的拖动 / 缩放代码抽成 `_bindFloatingFrame(el, opts)`，关节菜单也用：拖标题行移动，拖右下角把手调大小（左边缘不动），双击标题行复位，标题行右侧透明度按钮 85% / 65% / 45%。只移动、没调过高度时高度随内容（选中不同对象按钮数不同），`ResizeObserver` 在内容变高时把菜单夹回窗口内；调过大小后内容放不下就出滚动条。位置 / 透明度存在本机（`posestudio.jointBarRect` / `posestudio.jointBarAlpha`）。
+- 金色箭头尾部加了一个白色小球：拖它把箭头挪到别处（在正对镜头的平面里移动，不低于地面 5 cm），光的方向不变；按住 Shift 拖箭头任意部位也一样。拖箭头本身仍然是改方向，箭头留在挪到的位置原地转。灯光面板「主光」下加了「箭头复位」。箭头位置是视图偏好（`posestudio.lightGizmoPos`，像面板位置一样存在本机），不进工程、不进撤销历史。
+- 灯光的 `setPointerCapture` 包了 try / catch（合成指针事件没有可捕获的指针，以前会抛错）。
+
+### 51.4 实测
+
+- 同一页面里交替测（每项取两次中较小的；这台机器负载波动大，绝对值仅供参考）：拖手腕 1.32 → 1.05 ms，拖上身 3.13 → 2.47 ms，拖被搭着的上身 10.7 → 7.3 ms（只做了「只刷新改动段」时）。就近搜索在同一页面与强制全范围交替各跑 3 次（小幅拖动，接触始终够得到）：每步 IK 尝试 10 次 vs 16.5 次，6.7 ms vs 8.8 ms，最大位置误差 4.1–5.4 mm vs 4.9–5.5 mm、平均 1.6–2.0 vs 1.9–2.2 mm，倾斜相当。
+- 显卡：阴影贴图每帧 14.6 ms（19.7 → 34.3 ms），拖动中约十帧里只重画一次。
+- `?selftest=1` 新增 v10.11 检查：只刷新改动段与整体刷新逐位一致；目标挪 5 mm 时就近搜索的尝试次数少于全范围、误差不超过全范围 +1 mm / +2°；关节菜单移动 / 缩放 / 复位 / 半透明 / 不模糊；拖箭头尾部小球只挪箭头、光的方向和方位角不变、位置存到本机；拖箭头杆仍改方向且箭头不动；复位后回到默认位置；有待重画的阴影时高质量帧一定先重画。实测 `ikScopedVsFullMs: 119/136`、`contactAttemptsLocalWide: 9/17`、`contactLocalExtraErrMm: 0.83`、`jointBarBgAlpha: 0.45`、`lightArrowMovedCm: 16.6`。
+- 原有指标全部不变：`lockMaxErrMm 1.86`、`lockMaxTiltDeg 3.8`、`lockCycleErrMm 1.28`、`lockSlideErrMm 0`、`palmTouchErrMm 3.6`、`touchModeMaxErrMm 0.23`、`clavRhythmDriftDeg 0.05`、`stressStretchCm 4.17`、`unclamped170StretchCm 3.92`、`helperWeightJump 0.31`、`clothedReachHighStretchCm 3.29`、`seatContactVerts 45`、`proportionStressStretchCm 2.8`（`photoPoseMeanDeg` 同一份代码连续两次 21.3、20.9，属已知浮动：识别的是渲染出来的图）。
+- `tools/verify_app.py`：无头 Edge 自检三次完整运行都 PASS（指标同上）；脚本后面的截图步骤在整套流程里仍会卡住超过 150 s（三次里分别卡在道具面板截图、姿势面板截图、道具面板截图），这是无头 Edge 虚拟时间下的偶发卡死，HEAD 一样有：单独运行道具面板截图，新代码 3/3 通过（13–16 s），HEAD 2/3（一次超过 75 s）。另外 `stress_pose` 截图单独运行新代码 12–20 s、HEAD 9 s，差别跟着阴影限频走（把 `SHADOW_LIVE_MS` 设成 0 是 9–12 s），原因没有查清（虚拟时间下的帧节奏）；截图内容正常、大小与 HEAD 相同（278522 B）。

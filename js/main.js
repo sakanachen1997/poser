@@ -874,6 +874,10 @@ async function bootstrap() {
   let lastInputAt = performance.now();
   let lastActiveAt = performance.now();
   let qualityPending = true;
+  // v10.11 阴影贴图（2048² PCF）重画一次的显卡开销和整帧画面差不多：拖动时最多每 SHADOW_LIVE_MS 重画一次，
+  // 停下来后的高质量帧一定重画，所以静止画面的阴影和以前完全一样
+  const SHADOW_LIVE_MS = 100;
+  let lastShadowAt = 0;
   const markInput = () => {
     lastInputAt = performance.now();
   };
@@ -1022,10 +1026,15 @@ async function bootstrap() {
     if (contact.enforceLocks()) ui.syncContactList?.();
     const { camChanged, sceneChanged } = sceneSignature();
     if (sceneChanged) {
-      studioScene.renderer.shadowMap.needsUpdate = true;
+      studioScene.shadowDirty = true;
       if (contact.comVisible) contact.updateCom();
     }
     const active = camChanged || sceneChanged || now - lastInputAt < 150;
+    if (studioScene.shadowDirty && (!active || now - lastShadowAt >= SHADOW_LIVE_MS)) {
+      studioScene.renderer.shadowMap.needsUpdate = true;
+      studioScene.shadowDirty = false;
+      lastShadowAt = now;
+    }
     if (active) {
       watchFrameRate(now);
       studioScene.renderFast();
@@ -2669,7 +2678,7 @@ async function runSelfTest(ctx) {
       ui.openPanel('lighting');
       d.getAnimations().forEach((a) => a.finish()); // pop-in scales the panel for 0.14 s
       const header = d.querySelector('.drawer-header');
-      const grip = d.querySelector('.drawer-resize');
+      const grip = d.querySelector('.frame-resize');
       const ptr = (el, type, x, y) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 77, clientX: x, clientY: y }));
       // shrink first with the corner grip (room to move in any window size), then drag the header
       const b0 = d.getBoundingClientRect();
@@ -2702,6 +2711,189 @@ async function runSelfTest(ctx) {
         throw new Error(`Side panel frame: ${JSON.stringify({ moved, resized, stored, reset, alpha, bgAlpha, noLightPresets })}`);
       }
       v1010.drawerBgAlpha = +bgAlpha.toFixed(2);
+    }
+
+    // ---- v10.11：拖动性能（IK 只刷新改动的骨骼段、接触求解就近搜索、阴影限频）+ 关节菜单可移动 + 灯光箭头可移动
+    const v1011 = {};
+    {
+      const J = ctx.joints;
+      const M = ctx.mannequinMgr;
+      const C = ctx.contact;
+      const f = figClean;
+      M.setActiveFigure(f.id);
+      // 1. 只刷新改动段的 IK / CCD 与每步整个人偶刷新的结果逐位一致
+      const script = () => {
+        M.resetFigurePose(f);
+        f.rootGroup.updateMatrixWorld(true);
+        for (const [bone, off] of [['spine_03', [0.12, -0.06, 0.08]], ['hand_r', [-0.25, 0.3, 0.3]], ['hand_l', [0.2, 0.45, 0.1]]]) {
+          J.beginHandleDrag(f, bone);
+          const h0 = J.effectorWorldPosition(f, bone).clone();
+          for (let k = 1; k <= 8; k++) J.dragHandleTo(f, bone, h0.clone().add(new THREE.Vector3(...off).multiplyScalar(k / 8)));
+          J._drag = null;
+        }
+        return Object.values(f.bones).map((b) => b.quaternion.clone());
+      };
+      let t0 = performance.now();
+      const qScoped = script();
+      const scopedMs = performance.now() - t0;
+      const refresh = J._refreshFrom;
+      J._refreshFrom = (fig) => fig.rootGroup.updateMatrixWorld(true);
+      t0 = performance.now();
+      const qFull = script();
+      const fullMs = performance.now() - t0;
+      J._refreshFrom = refresh;
+      const ikDiff = Math.max(...qScoped.map((q, i) => q.angleTo(qFull[i])));
+      if (!(ikDiff < 1e-6)) throw new Error(`Scoped matrix refresh changed the IK result: ${ikDiff}`);
+      v1011.ikScopedVsFullMs = `${scopedMs.toFixed(0)}/${fullMs.toFixed(0)}`;
+
+      // 2. 接触求解：目标只挪了 5 mm 时就近搜索（尝试次数少），结果和全范围搜索一样好
+      M.resetFigurePose(f);
+      J.beginHandleDrag(f, 'hand_r');
+      const hs = J.handleWorldPosition(f, 'hand_r');
+      const P0 = f.bones.spine_03.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(-0.2, 0, 0.35));
+      for (let k = 1; k <= 10; k++) J.dragHandleTo(f, 'hand_r', hs.clone().lerp(P0, k / 10));
+      J._drag = null;
+      f.rootGroup.updateMatrixWorld(true);
+      const hand = f.bones.hand_r;
+      const Pc = hand.localToWorld(new THREE.Vector3(0, 0.08, 0));
+      // 手腕屈到超过限位（腕自己转不到）：只能靠肘向 / 手指朝向搜索去凑
+      const Qh = hand.getWorldQuaternion(new THREE.Quaternion());
+      const axis = new THREE.Vector3(1, 0, 0).applyQuaternion(Qh);
+      const Qd = new THREE.Quaternion().setFromAxisAngle(axis, 1.7).multiply(Qh);
+      const cc = { bone: 'hand_r', limbPt: [0, 0.08, 0], relQ: Qd.toArray(), gap: 0, target: { kind: 'fixed', p: Pc.toArray(), n: [0, 1, 0] } };
+      let attempts = 0;
+      const ik = C._ikAttempt;
+      C._ikAttempt = function (...a) {
+        attempts++;
+        return ik.apply(this, a);
+      };
+      try {
+        C._solveContact(f, cc);
+        const firstAttempts = attempts;
+        cc.target.p = Pc.clone().add(new THREE.Vector3(0.005, 0, 0)).toArray();
+        const start = Object.values(f.bones).map((b) => b.quaternion.clone());
+        const rhythm = C._saveRhythm(f);
+        const restore = () => {
+          Object.values(f.bones).forEach((b, i) => b.quaternion.copy(start[i]));
+          f._clavRhythm = C._saveRhythm({ _clavRhythm: rhythm });
+          f.rootGroup.updateMatrixWorld(true);
+        };
+        attempts = 0;
+        cc._last = null;
+        C._solveContact(f, cc);
+        const localAttempts = attempts;
+        const local = C.contactError(f, cc);
+        restore();
+        attempts = 0;
+        cc._last = cc._wide = null;
+        C._solveContact(f, cc);
+        const wideAttempts = attempts;
+        const wide = C.contactError(f, cc);
+        if (!(firstAttempts >= 9) || !(localAttempts < wideAttempts) || local.posMm > wide.posMm + 1 || local.tiltDeg > wide.tiltDeg + 2) {
+          throw new Error(`Contact local search: ${JSON.stringify({ firstAttempts, localAttempts, wideAttempts, local, wide })}`);
+        }
+        v1011.contactAttemptsLocalWide = `${localAttempts}/${wideAttempts}`;
+        v1011.contactLocalExtraErrMm = +(local.posMm - wide.posMm).toFixed(2);
+      } finally {
+        C._ikAttempt = ik;
+      }
+      M.resetFigurePose(f);
+
+      // 3. 底部关节菜单：拖标题行移动、拖右下角调大小、双击复位、底色半透明（不模糊背后）
+      const ui = ctx.ui;
+      const bar = document.getElementById('joint-bar');
+      const keyR = 'posestudio.jointBarRect';
+      const keyA = 'posestudio.jointBarAlpha';
+      const savedR = localStorage.getItem(keyR);
+      const savedA = localStorage.getItem(keyA);
+      J.selectJoint('hand_r');
+      ui.syncJointBar?.();
+      const ptr = (el, type, x, y, extra = {}) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 78, clientX: x, clientY: y, ...extra }));
+      const head = bar.querySelector('.joint-bar-header');
+      const grip = bar.querySelector('.frame-resize');
+      const b0 = bar.getBoundingClientRect();
+      const tx = b0.left + 20;
+      const ty = b0.top + 10;
+      ptr(head, 'pointerdown', tx, ty);
+      ptr(head, 'pointermove', tx + 40, ty - 60);
+      ptr(head, 'pointerup', tx + 40, ty - 60);
+      const b1 = bar.getBoundingClientRect();
+      const barMoved = Math.abs(b1.left - b0.left - 40) < 2 && Math.abs(b1.top - b0.top + 60) < 2;
+      ptr(grip, 'pointerdown', b1.right - 4, b1.bottom - 4);
+      ptr(grip, 'pointermove', b1.right - 84, b1.bottom - 34);
+      ptr(grip, 'pointerup', b1.right - 84, b1.bottom - 34);
+      const b2 = bar.getBoundingClientRect();
+      const barResized = Math.abs(b2.width - b1.width + 80) < 2 && Math.abs(b2.left - b1.left) < 2 && Math.abs(b2.height - (b1.height - 30)) < 2;
+      const barStored = !!localStorage.getItem(keyR);
+      head.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      const b3 = bar.getBoundingClientRect();
+      const barReset = !bar.classList.contains('custom-rect') && Math.abs(b3.left - b0.left) < 2 && Math.abs(b3.width - b0.width) < 2;
+      document.getElementById('btn-bar-opacity').click();
+      const cs = getComputedStyle(bar);
+      const barBgAlpha = parseFloat((cs.backgroundColor.match(/[\d.]+(?=\))/) || ['1'])[0]);
+      const noBlur = !cs.backdropFilter || cs.backdropFilter === 'none';
+      if (savedR === null) localStorage.removeItem(keyR);
+      else localStorage.setItem(keyR, savedR);
+      if (savedA === null) localStorage.removeItem(keyA);
+      else localStorage.setItem(keyA, savedA);
+      J.clearSelection();
+      if (!barMoved || !barResized || !barStored || !barReset || !(barBgAlpha < 0.9) || !noBlur) {
+        throw new Error(`Joint bar frame: ${JSON.stringify({ barMoved, barResized, barStored, barReset, barBgAlpha, noBlur })}`);
+      }
+      v1011.jointBarBgAlpha = +barBgAlpha.toFixed(2);
+
+      // 4. 金色箭头：拖尾部小球只挪箭头、光的方向不变；拖箭头本身仍然改方向；复位回到默认位置
+      const L = ctx.lighting;
+      const S = ctx.studioScene;
+      const keyG = 'posestudio.lightGizmoPos';
+      const savedG = localStorage.getItem(keyG);
+      const lightBefore = { azimuth: L.state.azimuth, elevation: L.state.elevation };
+      L.setGizmoPosition(null, false);
+      S.update();
+      S.camera.updateMatrixWorld(true);
+      L.gizmoGroup.updateMatrixWorld(true);
+      const canvas = S.canvas;
+      const rect = canvas.getBoundingClientRect();
+      const toScreen = (p) => {
+        const v = p.clone().project(S.camera);
+        return { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((1 - v.y) / 2) * rect.height };
+      };
+      const gz0 = L.gizmoGroup.position.clone();
+      const knob = toScreen(L.moveKnob.getWorldPosition(new THREE.Vector3()));
+      const keyPos0 = L.keyLight.position.clone();
+      ptr(canvas, 'pointerdown', knob.x, knob.y);
+      ptr(canvas, 'pointermove', knob.x + 50, knob.y + 30);
+      ptr(canvas, 'pointerup', knob.x + 50, knob.y + 30);
+      const gz1 = L.gizmoGroup.position.clone();
+      const arrowMoved = gz1.distanceTo(gz0) > 0.05;
+      const lightKept = L.keyLight.position.distanceTo(keyPos0) < 1e-6 && L.state.azimuth === lightBefore.azimuth;
+      const gzStored = !!localStorage.getItem(keyG);
+      // 箭头杆中部（不是尾部小球）：拖动 = 改方向，箭头留在挪到的位置
+      L.gizmoGroup.updateMatrixWorld(true);
+      const mid = toScreen(L.gizmoGroup.localToWorld(new THREE.Vector3(0, 0, -0.08)));
+      ptr(canvas, 'pointerdown', mid.x, mid.y);
+      ptr(canvas, 'pointermove', mid.x + 40, mid.y);
+      ptr(canvas, 'pointerup', mid.x + 40, mid.y);
+      const rotated = L.state.azimuth !== lightBefore.azimuth;
+      const stayed = L.gizmoGroup.position.distanceTo(gz1) < 1e-6;
+      L.setGizmoPosition(null);
+      const resetOK = !L.gizmoPos && !localStorage.getItem(keyG);
+      L.setState(lightBefore, false);
+      const backHome = L.gizmoGroup.position.distanceTo(gz0) < 1e-6;
+      if (savedG === null) localStorage.removeItem(keyG);
+      else localStorage.setItem(keyG, savedG);
+      L.gizmoPos = undefined;
+      L.setState({}, false);
+      if (!arrowMoved || !lightKept || !gzStored || !rotated || !stayed || !resetOK || !backHome) {
+        throw new Error(`Light arrow move: ${JSON.stringify({ arrowMoved, lightKept, gzStored, rotated, stayed, resetOK, backHome })}`);
+      }
+      v1011.lightArrowMovedCm = +(gz1.distanceTo(gz0) * 100).toFixed(1);
+
+      // 5. 拖动中被限频跳过的阴影：高质量帧（停下来 / 导出）一定先重画
+      S.shadowDirty = true;
+      S.renderer.shadowMap.needsUpdate = false;
+      S.render();
+      if (S.shadowDirty || S.renderer.shadowMap.needsUpdate) throw new Error('Quality render skipped a pending shadow-map update');
     }
 
     ctx.mannequinMgr.resetFigurePose(figClean);
@@ -2744,6 +2936,7 @@ async function runSelfTest(ctx) {
       ...v108,
       ...v109,
       ...v1010,
+      ...v1011,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';

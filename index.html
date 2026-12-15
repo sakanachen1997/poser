@@ -292,10 +292,13 @@
       <!-- Bottom-Center Floating Context Bar (Joint / Whole Figure / Prop / Hand Focus) -->
       <div id="joint-bar" class="hud-fadeable">
         <div class="joint-bar-header">
-          <div class="joint-bar-title" id="joint-bar-name">未选择关节</div>
-          <button id="btn-joint-close" class="icon-close" title="完成 (Esc)" aria-label="完成">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
-          </button>
+          <div class="joint-bar-title" id="joint-bar-name" title="拖这一行移动菜单，双击复位">未选择关节</div>
+          <span class="drawer-header-tools">
+            <button id="btn-bar-opacity" class="icon-close drawer-opacity-btn" title="菜单底色透明度（点击切换）" aria-label="菜单透明度">65%</button>
+            <button id="btn-joint-close" class="icon-close" title="完成 (Esc)" aria-label="完成">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+            </button>
+          </span>
         </div>
         <div class="joint-bar-actions">
           <div class="tool-group">
@@ -593,7 +596,8 @@
                 <span>主光（平行光）</span>
                 <input type="checkbox" id="chk-key-light" checked />
               </label>
-              <div class="card-sub hint">也可以直接拖动视口里的金色箭头改方向。</div>
+              <div class="card-sub hint">也可以直接拖动视口里的金色箭头改方向；拖箭头尾部的白色小球（或按住 Shift 拖箭头）可以把箭头挪开，不改变光的方向。
+                <button id="btn-light-gizmo-reset" class="mini-btn" type="button" title="把金色箭头放回人偶胸前的默认位置">箭头复位</button></div>
               <div class="slider-row">
                 <div class="slider-head"><span>水平方位角</span><span id="val-light-az">52°</span></div>
                 <input type="range" id="rng-light-az" min="-180" max="180" step="1" value="52" />

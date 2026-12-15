@@ -750,6 +750,10 @@ export class StudioUI {
     document.getElementById('chk-light-gizmo').addEventListener('change', (e) => {
       this.lighting.setGizmoVisible(e.target.checked);
     });
+    document.getElementById('btn-light-gizmo-reset')?.addEventListener('click', () => {
+      this.lighting.setGizmoPosition(null);
+      this.showToast('金色箭头已放回默认位置');
+    });
     document.getElementById('chk-grid').addEventListener('change', (e) => {
       this.studioScene.setGridVisible(e.target.checked);
     });
@@ -1464,8 +1468,42 @@ export class StudioUI {
     const d = this.studioDrawer;
     const header = d?.querySelector('.drawer-header');
     if (!d || !header) return;
-    const RECT_KEY = 'posestudio.drawerRect';
-    const ALPHA_KEY = 'posestudio.drawerAlpha';
+    this._bindFloatingFrame(d, {
+      handle: header,
+      rectKey: 'posestudio.drawerRect',
+      alphaKey: 'posestudio.drawerAlpha',
+      alphaVar: '--drawer-alpha',
+      alphaBtn: document.getElementById('btn-drawer-opacity'),
+      corner: 'bl',
+      minW: 260,
+      minH: 180,
+      name: '面板',
+    });
+    // v10.11 底部关节菜单：同样可以拖标题行移动、拖右下角调大小、双击复位、底色半透明
+    const bar = this.jointBar || document.getElementById('joint-bar');
+    const barHeader = bar?.querySelector('.joint-bar-header');
+    if (bar && barHeader) {
+      this._bindFloatingFrame(bar, {
+        handle: barHeader,
+        rectKey: 'posestudio.jointBarRect',
+        alphaKey: 'posestudio.jointBarAlpha',
+        alphaVar: '--bar-alpha',
+        alphaBtn: document.getElementById('btn-bar-opacity'),
+        corner: 'br',
+        minW: 300,
+        minH: 90,
+        autoHeight: true,
+        name: '关节菜单',
+      });
+    }
+  }
+
+  /**
+   * 浮动面板（v10.10 右侧面板，v10.11 起底部关节菜单也用）：拖 handle 移动，拖角上的把手调大小，
+   * 双击 handle 复位，透明度按钮三档循环。位置 / 大小 / 透明度存在 localStorage，窗口变化时夹回可见范围。
+   * autoHeight：只移动、没调过高度时高度随内容（关节菜单的按钮随选中对象变化）。
+   */
+  _bindFloatingFrame(el, { handle, rectKey, alphaKey, alphaVar, alphaBtn, corner = 'bl', minW = 260, minH = 120, autoHeight = false, name = '面板' }) {
     const load = (k) => {
       try {
         return JSON.parse(localStorage.getItem(k) || 'null');
@@ -1480,42 +1518,51 @@ export class StudioUI {
       } catch (_) {}
     };
     const grip = document.createElement('div');
-    grip.className = 'drawer-resize';
-    grip.title = '拖动调整面板大小（双击标题栏复位）';
-    d.appendChild(grip);
+    grip.className = `frame-resize frame-resize-${corner}`;
+    grip.title = `拖动调整${name}大小（双击标题栏复位）`;
+    el.appendChild(grip);
 
     const host = () => {
-      const p = d.offsetParent || d.parentElement;
+      const p = el.offsetParent || el.parentElement;
       const r = p ? p.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
       return { left: r.left, top: r.top, width: r.width || window.innerWidth, height: r.height || window.innerHeight };
     };
     let rect = null;
     const apply = (r) => {
       if (!r) {
-        for (const k of ['left', 'top', 'width', 'height', 'right', 'bottom']) d.style[k] = '';
-        d.classList.remove('custom-rect');
+        for (const k of ['left', 'top', 'width', 'height', 'right', 'bottom', 'transform']) el.style[k] = '';
+        el.classList.remove('custom-rect');
         rect = null;
         return null;
       }
       const H = host();
-      const w = Math.max(260, Math.min(r.width, H.width - 16));
-      const h = Math.max(180, Math.min(r.height, H.height - 16));
+      const w = Math.max(minW, Math.min(r.width, H.width - 16));
+      const h = r.height == null ? null : Math.max(minH, Math.min(r.height, H.height - 16));
+      Object.assign(el.style, { width: `${w}px`, height: h == null ? '' : `${h}px`, right: 'auto', bottom: 'auto', transform: 'none' });
+      const effH = h == null ? el.offsetHeight : h; // 隐藏时为 0：显示后 ResizeObserver 再夹一次
       const l = Math.max(8, Math.min(r.left, H.width - w - 8));
-      const t = Math.max(8, Math.min(r.top, H.height - h - 8));
-      Object.assign(d.style, { left: `${l}px`, top: `${t}px`, width: `${w}px`, height: `${h}px`, right: 'auto', bottom: 'auto' });
-      d.classList.add('custom-rect');
+      const t = Math.max(8, Math.min(r.top, H.height - effH - 8));
+      Object.assign(el.style, { left: `${l}px`, top: `${t}px` });
+      el.classList.add('custom-rect');
       rect = { left: l, top: t, width: w, height: h };
       return rect;
     };
     const current = () => {
       const H = host();
-      const b = d.getBoundingClientRect();
-      return { left: b.left - H.left, top: b.top - H.top, width: b.width, height: b.height };
+      const b = el.getBoundingClientRect();
+      const keepAuto = autoHeight && !(rect && rect.height != null);
+      return { left: b.left - H.left, top: b.top - H.top, width: b.width, height: keepAuto ? null : b.height };
     };
-    apply(load(RECT_KEY));
+    apply(load(rectKey));
     window.addEventListener('resize', () => {
       if (rect) apply(rect);
     });
+    // 内容变高（关节菜单换了选中对象）时保持在窗口内
+    if (autoHeight && typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => {
+        if (rect && !el.classList.contains('frame-dragging')) apply(rect);
+      }).observe(el);
+    }
 
     const startDrag = (e, onMove) => {
       if (e.button !== 0) return;
@@ -1524,53 +1571,56 @@ export class StudioUI {
       const r0 = current();
       const x0 = e.clientX;
       const y0 = e.clientY;
-      const el = e.currentTarget;
+      const target = e.currentTarget;
       try {
-        el.setPointerCapture(e.pointerId);
+        target.setPointerCapture(e.pointerId);
       } catch (_) {}
-      d.classList.add('frame-dragging');
+      el.classList.add('frame-dragging');
       const move = (ev) => apply(onMove(r0, ev.clientX - x0, ev.clientY - y0));
       const up = () => {
-        el.removeEventListener('pointermove', move);
-        el.removeEventListener('pointerup', up);
-        el.removeEventListener('pointercancel', up);
-        d.classList.remove('frame-dragging');
-        if (rect) save(RECT_KEY, rect);
+        target.removeEventListener('pointermove', move);
+        target.removeEventListener('pointerup', up);
+        target.removeEventListener('pointercancel', up);
+        el.classList.remove('frame-dragging');
+        if (rect) save(rectKey, rect);
       };
-      el.addEventListener('pointermove', move);
-      el.addEventListener('pointerup', up);
-      el.addEventListener('pointercancel', up);
+      target.addEventListener('pointermove', move);
+      target.addEventListener('pointerup', up);
+      target.addEventListener('pointercancel', up);
     };
-    header.addEventListener('pointerdown', (e) => {
+    handle.addEventListener('pointerdown', (e) => {
       if (e.target.closest('button')) return;
       startDrag(e, (r0, dx, dy) => ({ ...r0, left: r0.left + dx, top: r0.top + dy }));
     });
-    header.addEventListener('dblclick', (e) => {
+    handle.addEventListener('dblclick', (e) => {
       if (e.target.closest('button')) return;
       apply(null);
-      save(RECT_KEY, null);
-      this.showToast('面板已复位');
+      save(rectKey, null);
+      this.showToast(`${name}已复位`);
     });
-    // 左下角：往左拖变宽（右边缘不动），往下拖变高
+    // 左下角：往左拖变宽（右边缘不动）；右下角：往右拖变宽（左边缘不动）。往下拖都是变高
     grip.addEventListener('pointerdown', (e) =>
       startDrag(e, (r0, dx, dy) => {
-        const w = Math.max(260, r0.width - dx);
-        return { left: r0.left + r0.width - w, top: r0.top, width: w, height: Math.max(180, r0.height + dy) };
+        const h0 = r0.height == null ? el.getBoundingClientRect().height : r0.height;
+        const height = Math.max(minH, h0 + dy);
+        if (corner === 'br') return { left: r0.left, top: r0.top, width: Math.max(minW, r0.width + dx), height };
+        const w = Math.max(minW, r0.width - dx);
+        return { left: r0.left + r0.width - w, top: r0.top, width: w, height };
       })
     );
 
     const LEVELS = [0.85, 0.65, 0.45];
-    let alpha = LEVELS.includes(load(ALPHA_KEY)) ? load(ALPHA_KEY) : 0.65;
-    const btnAlpha = document.getElementById('btn-drawer-opacity');
+    let alpha = LEVELS.includes(load(alphaKey)) ? load(alphaKey) : 0.65;
     const setAlpha = (a) => {
       alpha = a;
-      d.style.setProperty('--drawer-alpha', String(a));
-      if (btnAlpha) btnAlpha.textContent = `${Math.round(a * 100)}%`;
+      el.style.setProperty(alphaVar, String(a));
+      if (alphaBtn) alphaBtn.textContent = `${Math.round(a * 100)}%`;
     };
     setAlpha(alpha);
-    btnAlpha?.addEventListener('click', () => {
+    alphaBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
       setAlpha(LEVELS[(LEVELS.indexOf(alpha) + 1) % LEVELS.length]);
-      save(ALPHA_KEY, alpha);
+      save(alphaKey, alpha);
     });
   }
 

@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 
+const GIZMO_POS_KEY = 'posestudio.lightGizmoPos';
+
 export const LIGHTING_PRESETS = [
   {
     id: 'studio_blue',
@@ -215,6 +217,16 @@ export class StudioLighting {
       this.arrowMeshes.push(shaft, cone);
     }
 
+    // v10.11 箭头尾部的白色小球 = 移动把手：拖它把箭头挪开（不改光的方向），免得挡住人偶的关节
+    const knobMat = new THREE.MeshStandardMaterial({ color: 0xf6f1df, emissive: 0x3a3320, roughness: 0.4, metalness: 0.1 });
+    this.moveKnob = new THREE.Mesh(new THREE.SphereGeometry(0.032, 16, 12), knobMat);
+    this.moveKnob.position.set(0, 0, -0.29);
+    this.gizmoGroup.add(this.moveKnob);
+    this.arrowMeshes.push(this.moveKnob);
+    this.moveHit = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), new THREE.MeshBasicMaterial({ visible: false }));
+    this.moveHit.position.copy(this.moveKnob.position);
+    this.gizmoGroup.add(this.moveHit);
+
     // Invisible generous sphere for easy pointer hit testing
     const hitGeo = new THREE.SphereGeometry(0.24, 12, 10);
     const hitMat = new THREE.MeshBasicMaterial({ visible: false });
@@ -233,15 +245,22 @@ export class StudioLighting {
     this.draggingGizmo = false;
     let lastX = 0;
     let lastY = 0;
+    let moveDrag = null; // v10.11 移动箭头：{ plane, offset }
 
-    const getHit = (clientX, clientY) => {
-      if (!this.gizmoGroup.visible) return false;
+    const setRay = (clientX, clientY) => {
       const rect = canvas.getBoundingClientRect();
       ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
       ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(ndc, this.studioScene.camera);
-      const hits = raycaster.intersectObject(this.hitSphere, false);
-      return hits.length > 0;
+    };
+    const getHit = (clientX, clientY) => {
+      if (!this.gizmoGroup.visible) return false;
+      setRay(clientX, clientY);
+      return raycaster.intersectObjects([this.moveHit, this.hitSphere], false).length > 0;
+    };
+    const onMoveKnob = (clientX, clientY) => {
+      setRay(clientX, clientY);
+      return raycaster.intersectObject(this.moveHit, false).length > 0;
     };
 
     this.hitTest = (clientX, clientY) => getHit(clientX, clientY) || !!this._pickExtraHandle(clientX, clientY);
@@ -254,8 +273,21 @@ export class StudioLighting {
           this.draggingGizmo = true;
           lastX = e.clientX;
           lastY = e.clientY;
+          moveDrag = null;
+          // 尾部小球，或按住 Shift 拖箭头：在正对镜头的平面里移动箭头
+          if (e.shiftKey || onMoveKnob(e.clientX, e.clientY)) {
+            const P = this.gizmoGroup.position.clone();
+            const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(this.studioScene.camera.getWorldDirection(new THREE.Vector3()), P);
+            setRay(e.clientX, e.clientY);
+            const hit = new THREE.Vector3();
+            if (raycaster.ray.intersectPlane(plane, hit)) moveDrag = { plane, offset: P.sub(hit), moved: false };
+          }
           this.studioScene.controls.enabled = false;
-          canvas.setPointerCapture(e.pointerId);
+          try {
+            canvas.setPointerCapture(e.pointerId);
+          } catch (_) {
+            /* synthetic events have no capturable pointer */
+          }
           e.stopPropagation();
         }
       },
@@ -264,6 +296,16 @@ export class StudioLighting {
 
     canvas.addEventListener('pointermove', (e) => {
       if (!this.draggingGizmo) return;
+      if (moveDrag) {
+        setRay(e.clientX, e.clientY);
+        const hit = new THREE.Vector3();
+        if (!raycaster.ray.intersectPlane(moveDrag.plane, hit)) return;
+        const p = hit.add(moveDrag.offset);
+        p.y = Math.max(0.05, p.y);
+        moveDrag.moved = true;
+        this.setGizmoPosition(p, false);
+        return;
+      }
       const dx = e.clientX - lastX;
       const dy = e.clientY - lastY;
       lastX = e.clientX;
@@ -280,6 +322,12 @@ export class StudioLighting {
       if (!this.draggingGizmo) return;
       this.draggingGizmo = false;
       this.studioScene.controls.enabled = true;
+      if (moveDrag) {
+        const moved = moveDrag.moved;
+        moveDrag = null;
+        if (moved) this.setGizmoPosition(this.gizmoGroup.position, true);
+        return; // 只挪了箭头，灯光没变，不进撤销历史
+      }
       if (this.onChange) this.onChange(this.getState(), true);
     };
     canvas.addEventListener('pointerup', endDrag);
@@ -353,9 +401,11 @@ export class StudioLighting {
 
     // Position 3-arrow gizmo along the light vector inside both portrait and landscape viewports
     const anchor = new THREE.Vector3(0.02, 1.24, 0);
-    const gizmoPos = anchor.clone().addScaledVector(dir, 0.52);
+    if (this.gizmoPos === undefined) this.gizmoPos = this._loadGizmoPos();
+    // 用户挪过箭头：留在那里，只转方向（平行光的方向和箭头放在哪儿无关）
+    const gizmoPos = this.gizmoPos ? this.gizmoPos.clone() : anchor.clone().addScaledVector(dir, 0.52);
     this.gizmoGroup.position.copy(gizmoPos);
-    this.gizmoGroup.lookAt(anchor);
+    this.gizmoGroup.lookAt(gizmoPos.clone().sub(dir));
     this.gizmoGroup.visible = this.state.gizmoVisible;
     this._syncExtraLights();
   }
@@ -673,6 +723,30 @@ export class StudioLighting {
         target: [...(l.target || [0, 1, 0])],
       })),
     };
+  }
+
+  _loadGizmoPos() {
+    try {
+      const a = JSON.parse(localStorage.getItem(GIZMO_POS_KEY) || 'null');
+      return Array.isArray(a) && a.length === 3 && a.every(Number.isFinite) ? new THREE.Vector3().fromArray(a) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /**
+   * v10.11 把金色箭头放到 p（世界坐标；null = 回到默认的「人偶胸前、沿光线方向」位置）。
+   * 箭头位置是视图偏好（存在本机，像面板位置一样），不是灯光参数：不进工程，也不进撤销历史。
+   */
+  setGizmoPosition(p, persist = true) {
+    this.gizmoPos = p ? new THREE.Vector3().copy(p) : null;
+    this._applyState();
+    this.studioScene.requestRender?.();
+    if (!persist) return;
+    try {
+      if (this.gizmoPos) localStorage.setItem(GIZMO_POS_KEY, JSON.stringify(this.gizmoPos.toArray().map((v) => +v.toFixed(3))));
+      else localStorage.removeItem(GIZMO_POS_KEY);
+    } catch (_) {}
   }
 
   setGizmoVisible(visible) {
