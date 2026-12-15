@@ -873,7 +873,7 @@ async function bootstrap() {
     const cam = studioScene.camera;
     const extraLights = lighting.state.lights || [];
     let n = 32 + 14 + 1 + propMgr.props.length * 18 + 3 + extraLights.length * 16;
-    for (const f of mannequinMgr.figures) n += 11 + Object.keys(f.bones).length * 7;
+    for (const f of mannequinMgr.figures) n += 12 + Object.keys(f.bones).length * 7;
     if (sigCur.length !== n) sigCur = new Float32Array(n);
     let i = 0;
     const me = cam.matrixWorld.elements;
@@ -910,6 +910,7 @@ async function bootstrap() {
       sigCur[i++] = f.outline && f.outline.visible ? 1 : 0;
       sigCur[i++] = f.outline && f.outline.material ? f.outline.material.color.getHex() : 0;
       sigCur[i++] = f.muscleTension ?? 1;
+      sigCur[i++] = f._propVersion || 0;
       for (const name in f.bones) {
         const b = f.bones[name];
         sigCur[i++] = b.quaternion.x;
@@ -2307,6 +2308,53 @@ async function runSelfTest(ctx) {
       ctl.update();
     }
 
+    // v10.8 bone lengths: exact segment ratios, identity skin at rest, soles on the floor, stress pose no
+    // worse than stock, snapshot round trip, and an exact return to the loaded mesh
+    const v108 = {};
+    {
+      const M = ctx.mannequinMgr;
+      const fig = figClean;
+      const P = fig.skinnedMesh.geometry.attributes.position;
+      const pos0 = Float32Array.from(P.array);
+      const wpos = (n) => fig.bones[n].getWorldPosition(new THREE.Vector3());
+      const segLen = (a, b) => wpos(b).distanceTo(wpos(a));
+      M.resetFigurePose(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+      const before = { thigh: segLen('thigh_l', 'calf_l'), fore: segLen('lowerarm_r', 'hand_r'), neck: segLen('neck_01', 'head') };
+      const t0 = performance.now();
+      M.setFigureProportions(fig, { legs: 1.2, arms: 1.15, torso: 1.2, neck: 1.5, shoulders: 1.2 });
+      v108.proportionMs = Math.round(performance.now() - t0);
+      M.resetFigurePose(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+      const ratios = [segLen('thigh_l', 'calf_l') / before.thigh / 1.2, segLen('lowerarm_r', 'hand_r') / before.fore / 1.15, segLen('neck_01', 'head') / before.neck / 1.5];
+      if (ratios.some((r) => Math.abs(r - 1) > 0.002)) throw new Error(`Proportions: segment ratios off ${ratios.map((r) => r.toFixed(4))}`);
+      const restStretch = M.measureMaxEdgeStretch(fig);
+      if (restStretch.maxStretchMeters > 1e-4) throw new Error(`Proportions: rest skin not identity (${restStretch.maxStretchMeters} m)`);
+      let minY = Infinity;
+      const tv = new THREE.Vector3();
+      for (let i = 0; i < P.count; i += 9) {
+        fig.skinnedMesh.getVertexPosition(i, tv);
+        tv.applyMatrix4(fig.skinnedMesh.matrixWorld);
+        minY = Math.min(minY, tv.y);
+      }
+      if (Math.abs(minY) > 0.01) throw new Error(`Proportions: soles left the floor (${minY.toFixed(3)} m)`);
+      applyStressTestPose(M, fig, ctx.joints);
+      v108.proportionStressStretchCm = Number((M.measureMaxEdgeStretch(fig).maxStretchMeters * 100).toFixed(2));
+      if (v108.proportionStressStretchCm > stretchClamped.maxStretchMeters * 100 * 1.25 + 0.5) {
+        throw new Error(`Proportions: stress pose stretch ${v108.proportionStressStretchCm} cm vs ${(stretchClamped.maxStretchMeters * 100).toFixed(2)} cm stock`);
+      }
+      const snap = M.exportAllSnapshot();
+      M.setFigureProportions(fig, {});
+      M.applyAllSnapshot(snap);
+      if (Math.abs(fig.proportions.legs - 1.2) > 1e-6) throw new Error('Proportions: snapshot round trip lost the leg length');
+      M.setFigureProportions(fig, {});
+      let maxDiff = 0;
+      for (let i = 0; i < P.array.length; i++) maxDiff = Math.max(maxDiff, Math.abs(P.array[i] - pos0[i]));
+      if (maxDiff > 0) throw new Error(`Proportions: reset left the mesh ${maxDiff} m off`);
+      M.resetFigurePose(fig);
+      M.snapFeetToGround(fig);
+    }
+
     ctx.mannequinMgr.resetFigurePose(figClean);
     ctx.joints.clearSelection();
     ctx.studioScene.update();
@@ -2344,6 +2392,7 @@ async function runSelfTest(ctx) {
       ...v86,
       ...v105,
       ...v107,
+      ...v108,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';

@@ -813,6 +813,13 @@ kbd {
   gap: 4px;
 }
 
+/* v10.8 bone-length sliders: same rhythm as the other rows of the section */
+.prop-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .slider-head {
   display: flex;
   justify-content: space-between;

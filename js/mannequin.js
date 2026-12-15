@@ -91,6 +91,48 @@ export const STUDY_UNIFORMS = {
 /** Contour outline (inverted hull) width, as a fraction of the camera distance. */
 export const OUTLINE_UNIFORMS = { uOutlineWidth: { value: 0.0022 } };
 
+/**
+ * v10.8 bone-length / proportion controls. Each key scales the listed segments (base bone -> end bone)
+ * along their own rest axis; `range` is the UI slider range. Defaults (1) leave the model untouched.
+ */
+export const PROPORTION_KEYS = {
+  legs: { label: '腿长', range: [0.85, 1.2] },
+  arms: { label: '臂长', range: [0.88, 1.15] },
+  torso: { label: '躯干长（腰腹）', range: [0.85, 1.2] },
+  neck: { label: '脖子长', range: [0.7, 1.5] },
+  shoulders: { label: '肩宽', range: [0.85, 1.2] },
+};
+const PROPORTION_SEGMENTS = [
+  ['thigh_l', 'calf_l', 'legs'], ['calf_l', 'foot_l', 'legs'],
+  ['thigh_r', 'calf_r', 'legs'], ['calf_r', 'foot_r', 'legs'],
+  ['upperarm_l', 'lowerarm_l', 'arms'], ['lowerarm_l', 'hand_l', 'arms'],
+  ['upperarm_r', 'lowerarm_r', 'arms'], ['lowerarm_r', 'hand_r', 'arms'],
+  // waist and abdomen only: the rib cage + shoulder girdle (spine_03) stays rigid, so the chest keeps its shape
+  ['pelvis', 'spine_01', 'torso'], ['spine_01', 'spine_02', 'torso'], ['spine_02', 'spine_03', 'torso'],
+  ['neck_01', 'head', 'neck'],
+  ['clavicle_l', 'upperarm_l', 'shoulders'], ['clavicle_r', 'upperarm_r', 'shoulders'],
+];
+// helper / twist bones deform with the segment they sit in
+const PROPORTION_OWNER = {
+  thigh_roll_l: 'thigh_l', thigh_roll_r: 'thigh_r',
+  upperarm_roll_l: 'upperarm_l', upperarm_roll_r: 'upperarm_r',
+  lowerarm_twist_l: 'lowerarm_l', lowerarm_twist_r: 'lowerarm_r',
+  shoulder_helper_l: 'upperarm_l', shoulder_helper_r: 'upperarm_r',
+};
+export function defaultProportions() {
+  return Object.fromEntries(Object.keys(PROPORTION_KEYS).map((k) => [k, 1]));
+}
+export function normalizeProportions(p) {
+  const out = defaultProportions();
+  if (p && typeof p === 'object') {
+    for (const [k, def] of Object.entries(PROPORTION_KEYS)) {
+      const v = Number(p[k]);
+      if (Number.isFinite(v)) out[k] = Math.min(def.range[1], Math.max(def.range[0], v));
+    }
+  }
+  return out;
+}
+
 const STUDY_FRAGMENT = /* glsl */ `
   if ( uToneSteps != 0.0 ) {
     // lighting-only value: divide out the albedo so the dark shorts follow the body's light/shadow
@@ -3269,6 +3311,9 @@ export class MannequinManager {
     // 1 where the skin lies inside a worn cloth garment (js/garments.js fills it per outfit): not drawn, so creases
     // that fold the skin outward (groin, hip flexors when seated) cannot show through the cloth
     skinnedMesh.geometry.setAttribute('garmentCover', new THREE.BufferAttribute(new Float32Array(skinnedMesh.geometry.attributes.position.count), 1));
+    // v10.8: the painted shorts / top are laid out on the loaded proportions; bone-length changes rebake
+    // `position`, so the garment pattern reads this untouched copy and stays on the same skin
+    if (!isClothed) skinnedMesh.geometry.setAttribute('restPos0', skinnedMesh.geometry.attributes.position.clone());
 
     const spec = MATERIAL_MODES[this.materialMode];
     const clothColorMix = spec.vertexColors ? 1.0 : 0.25;
@@ -3363,11 +3408,11 @@ export class MannequinManager {
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
-          '#include <common>\nvarying vec3 vRestPos;\nvarying float vTorsoMask;\nvarying float vCavityAO;\nvarying float vDetailKeep;\nattribute float garmentCover;\nvarying float vGarmentCover;'
+          '#include <common>\nvarying vec3 vRestPos;\nvarying float vTorsoMask;\nvarying float vCavityAO;\nvarying float vDetailKeep;\nattribute float garmentCover;\nvarying float vGarmentCover;\nattribute vec3 restPos0;'
         )
         .replace(
           '#include <color_vertex>',
-          '#include <color_vertex>\nvGarmentCover = garmentCover;\nvRestPos = position;\nvTorsoMask = 1.0;\nvCavityAO = 1.0;\nvDetailKeep = 1.0;\n#ifdef USE_COLOR\n  vTorsoMask = vColor.r;\n  vCavityAO = vColor.g;\n  vDetailKeep = vColor.b;\n  vColor = vec3(1.0);\n#endif'
+          '#include <color_vertex>\nvGarmentCover = garmentCover;\nvRestPos = restPos0;\nvTorsoMask = 1.0;\nvCavityAO = 1.0;\nvDetailKeep = 1.0;\n#ifdef USE_COLOR\n  vTorsoMask = vColor.r;\n  vCavityAO = vColor.g;\n  vDetailKeep = vColor.b;\n  vColor = vec3(1.0);\n#endif'
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
@@ -3978,6 +4023,210 @@ export class MannequinManager {
     fig.rootGroup.updateMatrixWorld(true);
   }
 
+  /**
+   * v10.8 bone lengths. Rebakes the rest (bind) pose instead of scaling bones, so skinning stays exactly
+   * what it was: every segment is stretched along its own rest axis (vertices of that segment by their
+   * position along it, everything below it rigidly), bone rest positions move by the same field and the
+   * bone inverses are rebuilt so the skin matrices are identity at rest again. Weights, correctives,
+   * joint limits and the DQS path are untouched. Always recomputed from the pristine copy (no drift).
+   */
+  setFigureProportions(fig, props) {
+    if (!fig || !fig.skinnedMesh) return false;
+    const next = normalizeProportions(props);
+    const cur = fig.proportions || defaultProportions();
+    if (fig._prop0 && Object.keys(next).every((k) => Math.abs(next[k] - cur[k]) < 1e-6)) return false;
+    const isDefault = Object.values(next).every((v) => Math.abs(v - 1) < 1e-6);
+    if (!fig._prop0 && isDefault) {
+      fig.proportions = next;
+      return false;
+    }
+    const mesh = fig.skinnedMesh;
+    const g = mesh.geometry;
+    const skel = mesh.skeleton;
+    const P = g.attributes.position;
+    const N = g.attributes.normal;
+    const BM = mesh.bindMatrix.clone();
+    const BMinv = BM.clone().invert();
+
+    // ---- pristine snapshot (taken once, while the figure still has its loaded proportions)
+    if (!fig._prop0) {
+      const M = new Map();
+      const local = new Map();
+      for (let i = 0; i < skel.bones.length; i++) {
+        const b = skel.bones[i];
+        if (/^garment_/.test(b.name)) continue; // skirt bones rebuild their inverses from the pelvis every frame
+        M.set(b, BMinv.clone().multiply(skel.boneInverses[i].clone().invert()));
+      }
+      for (const b of M.keys()) {
+        local.set(b, (fig.restPos[b.name] || b.position).clone());
+      }
+      fig._prop0 = {
+        pos: Float32Array.from(P.array),
+        nrm: N ? Float32Array.from(N.array) : null,
+        M,
+        local,
+      };
+    }
+    const P0 = fig._prop0;
+    const M = P0.M;
+    const pos0 = (b) => new THREE.Vector3().setFromMatrixPosition(M.get(b));
+
+    // ---- segment stretch vectors (mesh space)
+    const seg = new Map(); // base bone -> { p0, axis(unit), len, delta, u = delta/len }
+    for (const [baseName, endName, key] of PROPORTION_SEGMENTS) {
+      const base = fig.bones[baseName];
+      const end = fig.bones[endName];
+      if (!base || !end || !M.has(base) || !M.has(end)) continue;
+      const k = next[key];
+      const p0 = pos0(base);
+      const v = pos0(end).sub(p0);
+      const len = v.length();
+      if (len < 1e-5) continue;
+      const delta = v.clone().multiplyScalar(k - 1);
+      seg.set(base, { p0, axis: v.clone().divideScalar(len), len, delta, u: delta.clone().divideScalar(len), k });
+    }
+    const ownerOf = (b) => {
+      if (seg.has(b)) return b;
+      const on = PROPORTION_OWNER[b.name];
+      const ob = on && fig.bones[on];
+      return ob && seg.has(ob) ? ob : null;
+    };
+    const tOf = (s, p) => THREE.MathUtils.clamp(_pv.copy(p).sub(s.p0).dot(s.axis) / s.len, 0, 1);
+    const _pv = new THREE.Vector3();
+
+    // global lift keeps the soles where they were at rest
+    let liftY = 0;
+    {
+      let n = 0;
+      for (const sd of ['l', 'r']) {
+        const a = seg.get(fig.bones[`thigh_${sd}`]);
+        const c = seg.get(fig.bones[`calf_${sd}`]);
+        if (!a && !c) continue;
+        liftY -= (a ? a.delta.y : 0) + (c ? c.delta.y : 0);
+        n++;
+      }
+      if (n) liftY /= n;
+    }
+
+    // ---- per-bone translation T (mesh space), parents before children
+    const T = new Map();
+    const pelvis = fig.bones.pelvis;
+    const transOf = (b) => {
+      if (T.has(b)) return T.get(b);
+      let t;
+      const par = b.parent && b.parent.isBone && M.has(b.parent) ? b.parent : null;
+      if (b === pelvis) {
+        t = new THREE.Vector3(0, liftY, 0);
+      } else if (!par) {
+        t = new THREE.Vector3();
+      } else {
+        const ob = ownerOf(par);
+        if (ob) {
+          const s = seg.get(ob);
+          t = transOf(ob).clone().addScaledVector(s.delta, tOf(s, pos0(b)));
+        } else {
+          t = transOf(par).clone();
+        }
+      }
+      T.set(b, t);
+      return t;
+    };
+    for (const b of M.keys()) transOf(b);
+
+    // ---- vertices (+ normals by the inverse-transpose of the stretch, Sherman-Morrison)
+    const si = g.attributes.skinIndex;
+    const sw = g.attributes.skinWeight;
+    const boneInfo = skel.bones.map((b) => {
+      if (!M.has(b)) {
+        // skirt bones: rigid with the pelvis
+        return { t: pelvis && T.get(pelvis) ? T.get(pelvis) : new THREE.Vector3(), s: null };
+      }
+      const ob = ownerOf(b);
+      return ob ? { t: T.get(ob), s: seg.get(ob) } : { t: T.get(b), s: null };
+    });
+    const pos = P.array;
+    const nrm = N ? N.array : null;
+    const v = new THREE.Vector3();
+    const n0 = new THREE.Vector3();
+    const nAcc = new THREE.Vector3();
+    for (let i = 0; i < P.count; i++) {
+      const o = i * 3;
+      v.set(P0.pos[o], P0.pos[o + 1], P0.pos[o + 2]);
+      if (nrm) n0.set(P0.nrm[o], P0.nrm[o + 1], P0.nrm[o + 2]);
+      let dx = 0, dy = 0, dz = 0;
+      nAcc.set(0, 0, 0);
+      let wSum = 0;
+      for (let c = 0; c < 4; c++) {
+        const w = sw.getComponent(i, c);
+        if (w <= 0) continue;
+        const info = boneInfo[si.getComponent(i, c)];
+        if (!info) continue;
+        wSum += w;
+        let fx = info.t.x, fy = info.t.y, fz = info.t.z;
+        const s = info.s;
+        if (s) {
+          const tr = _pv.copy(v).sub(s.p0).dot(s.axis) / s.len;
+          const t = THREE.MathUtils.clamp(tr, 0, 1);
+          fx += s.delta.x * t; fy += s.delta.y * t; fz += s.delta.z * t;
+          if (nrm && tr > 0 && tr < 1) {
+            const f = n0.dot(s.u) / (1 + s.axis.dot(s.u));
+            nAcc.x += w * (n0.x - s.axis.x * f);
+            nAcc.y += w * (n0.y - s.axis.y * f);
+            nAcc.z += w * (n0.z - s.axis.z * f);
+          } else if (nrm) nAcc.addScaledVector(n0, w);
+        } else if (nrm) nAcc.addScaledVector(n0, w);
+        dx += w * fx; dy += w * fy; dz += w * fz;
+      }
+      if (wSum > 0 && Math.abs(wSum - 1) > 1e-4) { dx /= wSum; dy /= wSum; dz /= wSum; }
+      pos[o] = v.x + dx;
+      pos[o + 1] = v.y + dy;
+      pos[o + 2] = v.z + dz;
+      if (nrm) {
+        if (nAcc.lengthSq() < 1e-12) nAcc.copy(n0);
+        nAcc.normalize();
+        nrm[o] = nAcc.x; nrm[o + 1] = nAcc.y; nrm[o + 2] = nAcc.z;
+      }
+    }
+    P.needsUpdate = true;
+    if (N) N.needsUpdate = true;
+    g.boundingBox = null;
+    g.boundingSphere = null;
+    mesh.boundingBox = null;
+    mesh.boundingSphere = null;
+
+    // ---- bones: rest positions and inverse bind matrices
+    const linInv = new THREE.Matrix3();
+    const tr = new THREE.Matrix4();
+    for (const [b, Mb] of M) {
+      const par = b.parent && b.parent.isBone ? b.parent : null;
+      const tb = T.get(b);
+      let parM = par && M.get(par);
+      if (par && !parM) {
+        const rq = fig.restQuats[b.name] || b.quaternion;
+        parM = Mb.clone().multiply(new THREE.Matrix4().compose(P0.local.get(b), rq.clone(), new THREE.Vector3(1, 1, 1)).invert());
+      }
+      const dWorld = tb.clone().sub(par && T.has(par) ? T.get(par) : new THREE.Vector3());
+      const dLocal = parM ? dWorld.applyMatrix3(linInv.setFromMatrix4(parM).invert()) : dWorld;
+      const newLocal = P0.local.get(b).clone().add(dLocal);
+      if (fig.restPos[b.name]) {
+        const offset = b.position.clone().sub(fig.restPos[b.name]);
+        fig.restPos[b.name] = newLocal.clone();
+        b.position.copy(newLocal).add(b === pelvis ? offset : _pv.set(0, 0, 0));
+      } else {
+        b.position.copy(newLocal);
+      }
+      const idx = skel.bones.indexOf(b);
+      tr.makeTranslation(tb.x, tb.y, tb.z);
+      skel.boneInverses[idx].copy(BM).multiply(tr).multiply(Mb).invert();
+    }
+
+    fig.proportions = next;
+    fig._propVersion = (fig._propVersion || 0) + 1;
+    this.updateTwistBones(fig);
+    fig.rootGroup.updateMatrixWorld(true);
+    return true;
+  }
+
   setMuscleTension(fig, tension) {
     if (!fig) return;
     fig.muscleTension = Math.max(0, Math.min(1.6, tension));
@@ -4043,6 +4292,7 @@ export class MannequinManager {
       scale: fig.scale,
       headScale: fig.headScale,
       muscleTension: fig.muscleTension,
+      proportions: { ...(fig.proportions || defaultProportions()) },
       pelvisOffset,
       deltas,
     };
@@ -4070,6 +4320,9 @@ export class MannequinManager {
     }
     if (typeof poseData.muscleTension === 'number') {
       fig.muscleTension = poseData.muscleTension;
+    }
+    if (poseData.proportions && typeof poseData.proportions === 'object') {
+      this.setFigureProportions(fig, poseData.proportions);
     }
 
     for (const [name, bone] of Object.entries(fig.bones)) {

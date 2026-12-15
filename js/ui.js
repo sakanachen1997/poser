@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { LIGHTING_PRESETS, EXTRA_LIGHT_TYPES, MAX_EXTRA_LIGHTS } from './lighting.js';
 import { StudioScene } from './scene.js';
 import { HANDLE_DEFS, FINGER_HANDLE_DEFS, decomposeSwingTwistY, composeSwingTwistY } from './joints.js';
-import { MODEL_CATALOG, modelKeyFor } from './mannequin.js';
+import { MODEL_CATALOG, modelKeyFor, PROPORTION_KEYS, defaultProportions } from './mannequin.js';
 import { PROP_CATALOG, PROP_COLORS, PROP_GROUPS } from './props.js';
 import {
   POSE_CATEGORIES,
@@ -1450,6 +1450,71 @@ export class StudioUI {
       this.mannequinMgr.setHeadScale(this.mannequinMgr.getActiveFigure(), s);
     });
     rngHead.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+    this._initProportionSliders();
+  }
+
+  /** v10.8 bone lengths: one slider per PROPORTION_KEYS entry (rest pose is rebaked, see setFigureProportions). */
+  _initProportionSliders() {
+    const host = document.getElementById('prop-sliders');
+    if (!host) return;
+    this._propInputs = {};
+    for (const [key, def] of Object.entries(PROPORTION_KEYS)) {
+      const row = document.createElement('div');
+      row.className = 'slider-row';
+      row.innerHTML = `<div class="slider-head"><span>${def.label}</span><span id="val-prop-${key}">100%</span></div>
+        <input type="range" id="rng-prop-${key}" min="${def.range[0]}" max="${def.range[1]}" step="0.01" value="1" />`;
+      host.appendChild(row);
+      const rng = row.querySelector('input');
+      const val = row.querySelector(`#val-prop-${key}`);
+      this._propInputs[key] = { rng, val };
+      rng.addEventListener('input', () => {
+        val.textContent = `${Math.round(Number(rng.value) * 100)}%`;
+        this._queueProportions();
+      });
+      rng.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+    }
+    document.getElementById('btn-prop-reset').addEventListener('click', () => {
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (!fig) return;
+      this._applyProportions(fig, defaultProportions());
+      this.syncGenderButtons();
+      this.history.push(this.captureSnapshot());
+    });
+  }
+
+  _queueProportions() {
+    if (this._propRaf) return;
+    this._propRaf = requestAnimationFrame(() => {
+      this._propRaf = 0;
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (!fig) return;
+      const p = {};
+      for (const [k, { rng }] of Object.entries(this._propInputs)) p[k] = Number(rng.value);
+      this._applyProportions(fig, p);
+    });
+  }
+
+  /** Pelvis stays put; a figure that stood on the floor keeps standing on it. */
+  _applyProportions(fig, p) {
+    const mgr = this.mannequinMgr;
+    const grounded = Math.abs(this._figureMinY(fig)) < 0.01;
+    if (!mgr.setFigureProportions(fig, p)) return;
+    if (grounded) mgr.snapFeetToGround(fig);
+  }
+
+  _figureMinY(fig) {
+    fig.rootGroup.updateMatrixWorld(true);
+    const mesh = fig.skinnedMesh;
+    const count = mesh.geometry.attributes.position.count;
+    const step = count > 30000 ? 24 : 8;
+    const t = new THREE.Vector3();
+    let minY = Infinity;
+    for (let i = 0; i < count; i += step) {
+      mesh.getVertexPosition(i, t);
+      t.applyMatrix4(mesh.matrixWorld);
+      if (t.y < minY) minY = t.y;
+    }
+    return minY;
   }
 
   _eyeIconSvg(visible) {
@@ -1543,6 +1608,13 @@ export class StudioUI {
     document.getElementById('val-scale').textContent = `${Math.round(fig.scale * 100)}%`;
     document.getElementById('rng-head-scale').value = fig.headScale;
     document.getElementById('val-head-scale').textContent = `${Math.round(fig.headScale * 100)}%`;
+    if (this._propInputs) {
+      const pr = fig.proportions || defaultProportions();
+      for (const [k, { rng, val }] of Object.entries(this._propInputs)) {
+        rng.value = pr[k] ?? 1;
+        val.textContent = `${Math.round((pr[k] ?? 1) * 100)}%`;
+      }
+    }
 
     const figList = document.getElementById('figure-list-grid');
     if (figList) {
