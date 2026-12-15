@@ -27,18 +27,19 @@ BRANCH = "gh-pages"
 
 
 def git(*args: str, env: dict | None = None, input_text: str | None = None) -> str:
+    # 按字节传输入：Windows 上文本模式会把 \n 写成 \r\n，git 会把带 \r 的路径当成非法路径跳过
     res = subprocess.run(
         ["git", *args],
         cwd=ROOT,
         env=env,
-        input=input_text,
+        input=input_text.encode("utf-8") if input_text is not None else None,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
     )
-    if res.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)} failed: {res.stderr.strip()}")
-    return res.stdout
+    out = res.stdout.decode("utf-8", "replace")
+    err = res.stderr.decode("utf-8", "replace")
+    if res.returncode != 0 or "Ignoring path" in err:
+        raise RuntimeError(f"git {' '.join(args)} failed: {err.strip()}")
+    return out
 
 
 def allowed(path: str) -> bool:
@@ -73,8 +74,12 @@ def main() -> int:
         env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))
         lines = [f"{mode} {sha}\t{path}" for mode, sha, _size, path in keep]
         lines.append(f"100644 {nojekyll}\t.nojekyll")
-        git("update-index", "--add", "--index-info", env=env, input_text="\n".join(lines) + "\n")
+        git("update-index", "--add", "-z", "--index-info", env=env, input_text="\0".join(lines) + "\0")
         tree = git("write-tree", env=env).strip()
+    # 发布前核对：树里的文件数必须和白名单一致（v10.12 第一次发布因换行问题推上去一棵空树）
+    count = len([x for x in git("ls-tree", "-r", "-z", "--name-only", tree).split("\0") if x])
+    if count != len(keep) + 1:
+        raise RuntimeError(f"built tree has {count} files, expected {len(keep) + 1}")
 
     parent = []
     remote_head = git("ls-remote", "--heads", args.remote, BRANCH).split()

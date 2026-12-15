@@ -1371,3 +1371,24 @@ v10.5 的「触碰表面」是一次性的：IK 把手掌 / 脚底贴上去就�
 - `?selftest=1` 新增 v10.11 检查：只刷新改动段与整体刷新逐位一致；目标挪 5 mm 时就近搜索的尝试次数少于全范围、误差不超过全范围 +1 mm / +2°；关节菜单移动 / 缩放 / 复位 / 半透明 / 不模糊；拖箭头尾部小球只挪箭头、光的方向和方位角不变、位置存到本机；拖箭头杆仍改方向且箭头不动；复位后回到默认位置；有待重画的阴影时高质量帧一定先重画。实测 `ikScopedVsFullMs: 119/136`、`contactAttemptsLocalWide: 9/17`、`contactLocalExtraErrMm: 0.83`、`jointBarBgAlpha: 0.45`、`lightArrowMovedCm: 16.6`。
 - 原有指标全部不变：`lockMaxErrMm 1.86`、`lockMaxTiltDeg 3.8`、`lockCycleErrMm 1.28`、`lockSlideErrMm 0`、`palmTouchErrMm 3.6`、`touchModeMaxErrMm 0.23`、`clavRhythmDriftDeg 0.05`、`stressStretchCm 4.17`、`unclamped170StretchCm 3.92`、`helperWeightJump 0.31`、`clothedReachHighStretchCm 3.29`、`seatContactVerts 45`、`proportionStressStretchCm 2.8`（`photoPoseMeanDeg` 同一份代码连续两次 21.3、20.9，属已知浮动：识别的是渲染出来的图）。
 - `tools/verify_app.py`：无头 Edge 自检三次完整运行都 PASS（指标同上）；脚本后面的截图步骤在整套流程里仍会卡住超过 150 s（三次里分别卡在道具面板截图、姿势面板截图、道具面板截图），这是无头 Edge 虚拟时间下的偶发卡死，HEAD 一样有：单独运行道具面板截图，新代码 3/3 通过（13–16 s），HEAD 2/3（一次超过 75 s）。另外 `stress_pose` 截图单独运行新代码 12–20 s、HEAD 9 s，差别跟着阴影限频走（把 `SHADOW_LIVE_MS` 设成 0 是 9–12 s），原因没有查清（虚拟时间下的帧节奏）；截图内容正常、大小与 HEAD 相同（278522 B）。
+
+## 52. v10.12 发布到 GitHub Pages（iPad 版第一步）
+
+iPad 版走 PWA 路线（同一套网页 + 描述文件 + 离线缓存，Safari「添加到主屏幕」）。离线缓存（Service Worker）只在 HTTPS 下可用，所以先把网页放到 HTTPS 地址上：**https://sakanachen1997.github.io/poser/**（仓库公开，用户同意公开发布）。
+
+### 52.1 做法
+
+- `tools/publish_pages.py`：从当前提交里只取 `index.html`、`css/`、`js/`、`vendor/`、`assets/`，加 `.nojekyll`（不让 GitHub 用 Jekyll 处理），用 git 底层命令（临时索引 + `write-tree` + `commit-tree`）生成 `gh-pages` 分支的提交并推送，不碰工作区和当前分支；父提交是远端已有的 `gh-pages`，网站历史连续。根目录的照片、OBJ（包括 Magic Poser 导出的 `Untitled (1).obj`、`handup.obj`）、姿势 json、工具脚本、`server.ps1` 都不在网站上。以后更新网站：提交后运行 `python tools/publish_pages.py`。
+- Pages 设置：Source = Deploy from a branch，`gh-pages` / `(root)`（用户在仓库设置里开启）。
+- 网站上没有 `server.ps1` 的 `/api`：`createProjectStore()` 的 `/api/ping` 返回 404 后工程存到浏览器 IndexedDB（v10.5 就有的退路）。
+- 路径检查：没有以 `/` 开头的绝对路径（网站在 `/poser/` 子路径下）；js / css / html 里写死的资源路径与仓库文件名大小写逐个一致（Pages 区分大小写，Windows 不区分）。
+
+### 52.2 踩坑
+
+- 第一次发布推上去的是**空树**：Windows 上 Python 以文本模式写子进程标准输入，会把 `\n` 写成 `\r\n`，`git update-index --index-info` 收到末尾带 `\r` 的路径，判为非法路径全部跳过（只在 stderr 打 `Ignoring path`，返回码仍是 0）。改成按字节、`-z`（NUL 分隔）传入；stderr 出现 `Ignoring path` 也算失败；推送前核对树里的文件数等于白名单文件数 + 1。
+
+### 52.3 实测
+
+- `?selftest=1` 新增：模拟没有 `/api/ping`（404）时 `createProjectStore()` 退到 IndexedDB，存 / 取 / 列出 / 删除一个工程都正确。本地 PASS，`staticHostStore: indexeddb`，原有指标不变。
+- 线上（GitHub Pages）：`gh-pages` 105 个文件（104 + `.nojekyll`，134.5 MB），部署成功。线上打开主页 → 工程存储 `indexeddb`，唯一的 404 是预期的 `/poser/api/ping`；线上 `?selftest=1` **PASS**（8 个模型、7 个服装模型、33 个道具 glb 全部加载，`stressStretchCm 4.17`、`lockMaxErrMm 1.86`、`projectStore: indexeddb`）。`Untitled (1).obj`、`handup.obj`、`server.ps1`、`PLAN.md`、`tools/`、`test.png` 在线上都是 404。
+- 还没做：manifest、Service Worker（离线）、触控适配，在下一步。
