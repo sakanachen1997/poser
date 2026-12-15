@@ -2896,6 +2896,29 @@ async function runSelfTest(ctx) {
       if (S.shadowDirty || S.renderer.shadowMap.needsUpdate) throw new Error('Quality render skipped a pending shadow-map update');
     }
 
+    // ---- v10.12：GitHub Pages 这类静态托管上没有 server.ps1 的 /api：工程退回浏览器 IndexedDB，存取删都能用
+    const v1012 = {};
+    {
+      const realFetch = window.fetch;
+      window.fetch = (u, o) => (String(u).includes('api/ping') ? Promise.resolve(new Response('not found', { status: 404 })) : realFetch(u, o));
+      let store;
+      try {
+        store = await createProjectStore();
+      } finally {
+        window.fetch = realFetch;
+      }
+      const id = 'p_selftest_static_host';
+      await store.put({ id, name: 'selftest', createdAt: 0, updatedAt: 0, thumb: null, figures: 1 }, { snapshot: { selftest: 1 }, view: null });
+      const back = await store.getData(id);
+      const listed = (await store.list()).some((m) => m.id === id);
+      await store.delete(id);
+      const gone = !(await store.list()).some((m) => m.id === id);
+      if (store.kind === 'file' || !back || back.snapshot?.selftest !== 1 || !listed || !gone) {
+        throw new Error(`Static hosting project store: ${JSON.stringify({ kind: store.kind, back: !!back, listed, gone })}`);
+      }
+      v1012.staticHostStore = store.kind;
+    }
+
     ctx.mannequinMgr.resetFigurePose(figClean);
     ctx.joints.clearSelection();
     ctx.studioScene.update();
@@ -2937,6 +2960,7 @@ async function runSelfTest(ctx) {
       ...v109,
       ...v1010,
       ...v1011,
+      ...v1012,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';
