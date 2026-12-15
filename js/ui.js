@@ -72,8 +72,13 @@ export class StudioUI {
     this.btnOrtho = document.getElementById('btn-ortho-toggle');
     this.btnCamera = document.getElementById('btn-camera');
     this.cameraPopover = document.getElementById('camera-popover');
-    this.btnLibrary = document.getElementById('btn-library');
+    this.btnFiles = document.getElementById('btn-files');
+    this.filesPopover = document.getElementById('files-popover');
+    this.btnLens = document.getElementById('btn-lens');
+    this.lensPopover = document.getElementById('lens-popover');
     this.studioDrawer = document.getElementById('studio-drawer');
+    this.drawerTitle = document.getElementById('drawer-title');
+    this.railBtns = [...document.querySelectorAll('#tool-rail .rail-btn')];
     this.btnRestoreUi = document.getElementById('btn-restore-ui');
     this.toastEl = document.getElementById('toast');
 
@@ -96,6 +101,7 @@ export class StudioUI {
     this.btnObjVis = document.getElementById('btn-obj-vis');
     this.btnObjDelete = document.getElementById('btn-obj-delete');
     this.btnObjDup = document.getElementById('btn-obj-dup');
+    this.btnFigResetPose = document.getElementById('btn-fig-reset-pose');
     this.rngJx = document.getElementById('rng-jx');
     this.rngJy = document.getElementById('rng-jy');
     this.rngJz = document.getElementById('rng-jz');
@@ -120,10 +126,51 @@ export class StudioUI {
     this._toastTimer = setTimeout(() => this.toastEl.classList.remove('show'), 2100);
   }
 
-  _closePopovers(except = null) {
-    if (except !== this.menuPopover) this.menuPopover.classList.remove('open');
-    if (except !== this.cameraPopover) this.cameraPopover.classList.remove('open');
-    if (except !== this.studioDrawer) this.studioDrawer.classList.remove('open');
+  /** Light-dismiss popovers (settings, export, save, lens) and the button that opened each. */
+  _popoverPairs() {
+    return [
+      [this.menuPopover, this.btnMenu],
+      [this.cameraPopover, this.btnCamera],
+      [this.filesPopover, this.btnFiles],
+      [this.lensPopover, this.btnLens],
+    ];
+  }
+
+  /**
+   * Close the small popovers. The side panel is a docked panel and stays open while the user works in
+   * the viewport (dragging the light arrow, posing joints); it closes only via its rail button, its ×,
+   * Esc, or when `includePanel` is passed.
+   */
+  _closePopovers(except = null, { includePanel = false } = {}) {
+    for (const [pop, btn] of this._popoverPairs()) {
+      if (!pop || pop === except) continue;
+      pop.classList.remove('open');
+      btn?.classList.remove('open');
+      btn?.setAttribute('aria-expanded', 'false');
+    }
+    if (includePanel && except !== this.studioDrawer) this.closePanel();
+  }
+
+  _togglePopover(pop, btn) {
+    const willOpen = !pop.classList.contains('open');
+    this._closePopovers(pop);
+    pop.classList.toggle('open', willOpen);
+    btn.classList.toggle('open', willOpen);
+    btn.setAttribute('aria-expanded', String(willOpen));
+  }
+
+  /** Esc: close a popover first, then the side panel; returns false when there was nothing to close. */
+  dismissTopmost() {
+    const openPop = this._popoverPairs().find(([pop]) => pop?.classList.contains('open'));
+    if (openPop) {
+      this._closePopovers();
+      return true;
+    }
+    if (this.studioDrawer.classList.contains('open')) {
+      this.closePanel();
+      return true;
+    }
+    return false;
   }
 
   _applyAtlasSprite(el, sheetUrl, idx, cols, rows) {
@@ -164,6 +211,7 @@ export class StudioUI {
         this.propMgr?.updateAttachedProps(this.mannequinMgr);
         this.joints.deselectJoint();
         this._renderPosePresets();
+        this._syncBlendRows();
         this.history.push(this.captureSnapshot());
         this.showToast(`已应用姿势：${p.name}`);
       });
@@ -222,6 +270,8 @@ export class StudioUI {
         }
         this.joints.selectProp(prop.id);
         this.syncPropsPanel();
+        // the inspector for the new prop sits above the catalogue: bring it into view
+        document.getElementById('prop-inspector')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
         this.history.push(this.captureSnapshot());
         this.showToast(`已添加道具：${spec.name}`);
       });
@@ -310,6 +360,7 @@ export class StudioUI {
         }
         this._activeHandPreset = h;
         handGrid.querySelectorAll('.thumb-card').forEach((c) => c.classList.toggle('active', c === btn));
+        this._syncBlendRows();
         document.getElementById('rng-hand-blend').value = '100';
         document.getElementById('val-hand-blend').textContent = '100%';
         this.fingerCurls = [...h.fingers];
@@ -407,6 +458,14 @@ export class StudioUI {
     }
   }
 
+  /** The blend sliders only do something after a preset was picked: show them from then on. */
+  _syncBlendRows() {
+    const poseRow = document.getElementById('pose-blend-row');
+    if (poseRow) poseRow.style.display = this._activePoseId ? '' : 'none';
+    const handRow = document.getElementById('hand-blend-row');
+    if (handRow) handRow.style.display = this._activeHandPreset ? '' : 'none';
+  }
+
   _syncFingerSliders() {
     this.fingerRangeEls.forEach(({ rng, val }, idx) => {
       rng.value = this.fingerCurls[idx];
@@ -417,9 +476,11 @@ export class StudioUI {
   _bindTopHUD() {
     this.btnMenu.addEventListener('click', (e) => {
       e.stopPropagation();
-      const willOpen = !this.menuPopover.classList.contains('open');
-      this._closePopovers(this.menuPopover);
-      this.menuPopover.classList.toggle('open', willOpen);
+      this._togglePopover(this.menuPopover, this.btnMenu);
+    });
+    this.btnLens.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._togglePopover(this.lensPopover, this.btnLens);
     });
 
     document.getElementById('chk-joints').addEventListener('change', (e) => {
@@ -462,29 +523,47 @@ export class StudioUI {
       document.getElementById('thirds-overlay').classList.toggle('show', e.target.checked);
     });
 
+    // Whole-pose actions (姿势 panel; reset is also in the whole-figure context bar)
     document.getElementById('btn-snap-ground').addEventListener('click', () => {
       const fig = this.mannequinMgr.getActiveFigure();
       if (fig) {
         this.mannequinMgr.snapFeetToGround(fig);
+        this.propMgr?.updateAttachedProps(this.mannequinMgr);
         this.history.push(this.captureSnapshot());
         this.showToast('已完成双脚贴地校准');
       }
     });
 
-    document.getElementById('btn-reset-pose').addEventListener('click', () => {
+    const resetPose = () => {
       const fig = this.mannequinMgr.getActiveFigure();
       if (fig) {
         this.mannequinMgr.resetFigurePose(fig);
         this.joints.deselectJoint();
+        this.propMgr?.updateAttachedProps(this.mannequinMgr);
+        this._activePoseId = null;
+        this._renderPosePresets();
+        this._syncBlendRows();
         this.history.push(this.captureSnapshot());
         this.showToast('已恢复初始 A-Pose');
       }
+    };
+    document.getElementById('btn-reset-pose').addEventListener('click', resetPose);
+    document.getElementById('btn-fig-reset-pose')?.addEventListener('click', resetPose);
+
+    document.getElementById('btn-pose-flip')?.addEventListener('click', () => {
+      if (!this.mannequinMgr.getActiveFigure()) return;
+      this.joints.flipEntirePose();
+      this.propMgr?.updateAttachedProps(this.mannequinMgr);
+      this.syncJointBar();
+      this.history.push(this.captureSnapshot());
+      this.showToast('已完成全身左右镜像');
     });
 
     this.btnOrtho.addEventListener('click', () => {
       const isOrtho = this.studioScene.toggleProjection();
       this.joints.updateCameraReference();
       this.btnOrtho.textContent = isOrtho ? '正交' : '透视';
+      this.btnOrtho.classList.toggle('active', isOrtho);
       this.showToast(isOrtho ? '已切换至正交投影' : '已切换至透视投影');
     });
   }
@@ -498,6 +577,7 @@ export class StudioUI {
     const fov = this.studioScene.perspCamera.fov;
     const mm = Math.round(StudioScene.fovToMm(fov));
     document.getElementById('val-fov').textContent = `${Math.round(fov)}° · ${mm}mm`;
+    if (this.btnLens) this.btnLens.textContent = `${mm}mm`;
     if (this.rngFov) this.rngFov.value = String(Math.round(fov));
     document.querySelectorAll('#lens-presets [data-lens]').forEach((b) => {
       b.classList.toggle('active', Math.abs(Number(b.dataset.lens) - mm) <= 1);
@@ -536,6 +616,7 @@ export class StudioUI {
         this.mannequinMgr.setStudyMode(steps);
         // AO would add grey gradients back into a flat value study
         this.studioScene.setAOEnabled(steps === 0 && document.getElementById('chk-ao').checked);
+        this._syncDependentRows();
       });
     });
     const rngThr = document.getElementById('rng-study-threshold');
@@ -547,6 +628,7 @@ export class StudioUI {
 
     document.getElementById('chk-outline').addEventListener('change', (e) => {
       this.mannequinMgr.setOutlineVisible(e.target.checked);
+      this._syncDependentRows();
     });
     const rngOw = document.getElementById('rng-outline-width');
     rngOw.addEventListener('input', () => {
@@ -572,6 +654,7 @@ export class StudioUI {
     document.getElementById('chk-ao').addEventListener('change', (e) => {
       const studyActive = document.querySelector('#study-mode-grid .active')?.dataset.study !== '0';
       this.studioScene.setAOEnabled(e.target.checked && !studyActive);
+      this._syncDependentRows();
     });
     const rngAo = document.getElementById('rng-ao');
     rngAo.addEventListener('input', () => {
@@ -603,6 +686,7 @@ export class StudioUI {
       refImg.src = url;
       refImg.classList.add('show');
       fileRef.value = '';
+      this._syncDependentRows();
       this.showToast('已叠加参考照片（不会被导出）');
     });
     document.getElementById('btn-ref-clear').addEventListener('click', () => {
@@ -610,6 +694,7 @@ export class StudioUI {
       if (refImg.dataset.url) URL.revokeObjectURL(refImg.dataset.url);
       refImg.removeAttribute('src');
       delete refImg.dataset.url;
+      this._syncDependentRows();
     });
     const rngRef = document.getElementById('rng-ref-opacity');
     rngRef.addEventListener('input', () => {
@@ -617,21 +702,34 @@ export class StudioUI {
       refImg.style.opacity = String(v);
       document.getElementById('val-ref-opacity').textContent = `${Math.round(v * 100)}%`;
     });
+    this._syncDependentRows();
+  }
+
+  /** Grey out controls that have no effect in the current state (they stay usable). */
+  _syncDependentRows() {
+    const dim = (id, off) => {
+      const el = document.getElementById(id);
+      if (el) el.style.opacity = off ? '0.45' : '';
+    };
+    const study = Number(document.querySelector('#study-mode-grid .active')?.dataset.study ?? 0);
+    dim('study-threshold-row', !(study === 2 || study === 3));
+    dim('outline-width-row', !document.getElementById('chk-outline')?.checked);
+    dim('ao-strength-row', !document.getElementById('chk-ao')?.checked || study !== 0);
+    const hasRef = document.getElementById('ref-overlay')?.classList.contains('show');
+    dim('ref-opacity-row', !hasRef);
+    const clr = document.getElementById('btn-ref-clear');
+    if (clr) clr.disabled = !hasRef;
   }
 
   _bindBottomHUD() {
     this.btnCamera.addEventListener('click', (e) => {
       e.stopPropagation();
-      const willOpen = !this.cameraPopover.classList.contains('open');
-      this._closePopovers(this.cameraPopover);
-      this.cameraPopover.classList.toggle('open', willOpen);
+      this._togglePopover(this.cameraPopover, this.btnCamera);
     });
-
-    this.btnLibrary.addEventListener('click', (e) => {
+    this.btnFiles.addEventListener('click', (e) => {
       e.stopPropagation();
-      const willOpen = !this.studioDrawer.classList.contains('open');
-      this._closePopovers(this.studioDrawer);
-      this.studioDrawer.classList.toggle('open', willOpen);
+      this._buildSceneSlots();
+      this._togglePopover(this.filesPopover, this.btnFiles);
     });
 
     const runExport = (transparent) => {
@@ -689,7 +787,7 @@ export class StudioUI {
     });
 
     document.getElementById('btn-toggle-clean-ui').addEventListener('click', () => {
-      this._closePopovers();
+      this._closePopovers(null, { includePanel: true });
       this.hudLayer.classList.add('ui-hidden');
       this.joints.setHandlesVisible(false);
       this.joints.setGizmoVisible(false);
@@ -703,18 +801,10 @@ export class StudioUI {
       this.lighting.setGizmoVisible(document.getElementById('chk-light-gizmo').checked);
     });
 
-    // Click outside popovers closes them
+    // Click outside a popover closes it (the docked side panel is not affected)
     document.addEventListener('pointerdown', (e) => {
-      if (
-        !this.menuPopover.contains(e.target) &&
-        !this.btnMenu.contains(e.target) &&
-        !this.cameraPopover.contains(e.target) &&
-        !this.btnCamera.contains(e.target) &&
-        !this.studioDrawer.contains(e.target) &&
-        !this.btnLibrary.contains(e.target)
-      ) {
-        this._closePopovers();
-      }
+      const insideSome = this._popoverPairs().some(([pop, btn]) => pop?.contains(e.target) || btn?.contains(e.target));
+      if (!insideSome) this._closePopovers();
     });
   }
 
@@ -771,11 +861,7 @@ export class StudioUI {
       this.showToast('已聚焦手部：可拖拽或点击 15 个指节青点');
     });
 
-    this.btnJointHandProps.addEventListener('click', () => {
-      this._closePopovers(this.studioDrawer);
-      this.studioDrawer.classList.add('open');
-      this.switchDrawerTab('props');
-    });
+    this.btnJointHandProps.addEventListener('click', () => this.openPanel('props'));
 
     this.rngToe.addEventListener('input', () => {
       const b = this.joints.selectedBoneName;
@@ -851,7 +937,7 @@ export class StudioUI {
 
     this.btnPelvisMode.addEventListener('click', () => {
       const isMove = this.joints.togglePelvisMode();
-      this.btnPelvisMode.textContent = isMove ? '当前: 平移模式' : '当前: 旋转模式';
+      this.btnPelvisMode.textContent = isMove ? '拖动：移动重心' : '拖动：旋转';
       this.btnPelvisMode.classList.toggle('active', isMove);
     });
 
@@ -920,10 +1006,12 @@ export class StudioUI {
       this.btnObjGround.style.display = 'none';
       if (this.btnObjVis) this.btnObjVis.style.display = 'none';
       if (this.btnObjDup) this.btnObjDup.style.display = 'none';
+      this.btnFigResetPose.style.display = 'none';
       this.btnObjDelete.style.display = 'none';
     };
 
     hideAllOptional();
+    const finish = () => this._syncToolGroups();
 
     if (mode === 'figure') {
       const fig = this.mannequinMgr.getActiveFigure();
@@ -944,11 +1032,12 @@ export class StudioUI {
       this.btnBodyFlip.style.display = 'inline-block';
       if (this.mannequinMgr.figures.length > 1) this.btnObjDelete.style.display = 'inline-block';
       if (this.btnObjDup) this.btnObjDup.style.display = 'inline-block';
+      this.btnFigResetPose.style.display = 'inline-block';
       this.figYRotRow.style.display = 'flex';
       const deg = fig ? Math.round(THREE.MathUtils.radToDeg(fig.rootGroup.rotation.y)) : 0;
       this.rngFigRotY.value = String(deg);
       this.valFigRotY.textContent = `${deg}°`;
-      return;
+      return finish();
     }
 
     if (mode === 'prop') {
@@ -976,7 +1065,7 @@ export class StudioUI {
       }
       this.btnObjDelete.style.display = 'inline-block';
       this.syncPropsPanel();
-      return;
+      return finish();
     }
 
     if (!boneName) {
@@ -990,7 +1079,7 @@ export class StudioUI {
       } else {
         this.jointBar.classList.remove('open');
       }
-      return;
+      return finish();
     }
 
     const def =
@@ -1027,7 +1116,7 @@ export class StudioUI {
     }
 
     this.btnPelvisMode.style.display = boneName === 'pelvis' ? 'inline-block' : 'none';
-    this.btnPelvisMode.textContent = this.joints.pelvisDragMove ? '当前: 平移模式' : '当前: 旋转模式';
+    this.btnPelvisMode.textContent = this.joints.pelvisDragMove ? '拖动：移动重心' : '拖动：旋转';
     this.btnPelvisMode.classList.toggle('active', this.joints.pelvisDragMove);
 
     const pinnable = !!(def && def.pinnable);
@@ -1050,19 +1139,63 @@ export class StudioUI {
     this.valJx.textContent = `${e.x}°`;
     this.valJy.textContent = `${e.y}°`;
     this.valJz.textContent = `${e.z}°`;
+    finish();
   }
 
+  /** Hide context-bar groups with no visible button, so the gap between groups stays even. */
+  _syncToolGroups() {
+    this.jointBar.querySelectorAll('.tool-group').forEach((g) => {
+      g.classList.toggle('empty', ![...g.children].some((b) => b.style.display !== 'none'));
+    });
+  }
+
+  /** Show one panel of the side drawer (does not open it). Kept for ?open_tab= and older callers. */
   switchDrawerTab(tabKey) {
-    const tabs = document.querySelectorAll('.drawer-tab');
     const panes = document.querySelectorAll('.drawer-pane');
-    tabs.forEach((t) => t.classList.toggle('active', t.dataset.tab === tabKey));
+    if (![...panes].some((p) => p.dataset.pane === tabKey)) return;
     panes.forEach((p) => p.classList.toggle('active', p.dataset.pane === tabKey));
+    this.activePanel = tabKey;
+    const btn = this.railBtns.find((b) => b.dataset.tab === tabKey);
+    if (this.drawerTitle && btn) this.drawerTitle.textContent = btn.querySelector('span')?.textContent || '';
+    this._syncRail();
+  }
+
+  openPanel(tabKey) {
+    this.switchDrawerTab(tabKey);
+    this.studioDrawer.classList.add('open');
+    this.hudLayer.classList.add('panel-open');
+    this.studioDrawer.querySelector('.drawer-body').scrollTop = 0;
+    if (tabKey === 'props') this.syncPropsPanel();
+    if (tabKey === 'lighting') this.syncLightingControls();
+    this._syncRail();
+  }
+
+  closePanel() {
+    this.studioDrawer.classList.remove('open');
+    this.hudLayer.classList.remove('panel-open');
+    this._syncRail();
+  }
+
+  _syncRail() {
+    const open = this.studioDrawer.classList.contains('open');
+    for (const b of this.railBtns) {
+      const on = open && b.dataset.tab === this.activePanel;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', String(on));
+    }
   }
 
   _bindDrawerTabs() {
-    document.querySelectorAll('.drawer-tab').forEach((tab) => {
-      tab.addEventListener('click', () => this.switchDrawerTab(tab.dataset.tab));
-    });
+    this.activePanel = 'models';
+    for (const btn of this.railBtns) {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isOpen = this.studioDrawer.classList.contains('open');
+        if (isOpen && this.activePanel === btn.dataset.tab) this.closePanel();
+        else this.openPanel(btn.dataset.tab);
+      });
+    }
+    document.getElementById('btn-drawer-close')?.addEventListener('click', () => this.closePanel());
   }
 
   _bindModelsTab() {
@@ -1211,65 +1344,12 @@ export class StudioUI {
     this.showToast(nowVis ? `已显示道具：${prop.label}` : `已隐藏道具：${prop.label}`);
   }
 
-  syncVisibilityList() {
-    const box = document.getElementById('scene-visibility-list');
-    if (!box) return;
-    box.innerHTML = '';
-    const activeFig = this.mannequinMgr.getActiveFigure();
-    this.mannequinMgr.figures.forEach((f, i) => {
-      const vis = f.visible !== false;
-      const row = document.createElement('div');
-      row.className = `item-vis-row${vis ? '' : ' is-hidden-item'}`;
-      const mainBtn = document.createElement('button');
-      mainBtn.className = `mini-btn item-main-btn${activeFig && f.id === activeFig.id && this.joints.selectionMode !== 'prop' ? ' active' : ''}`;
-      const mLabel = MODEL_CATALOG[f.modelKey]?.label || f.modelKey;
-      mainBtn.textContent = `人偶 ${i + 1} · ${mLabel.replace('Blender ', '')}`;
-      mainBtn.addEventListener('click', () => {
-        this.joints.selectWholeFigure(f.id, this.joints.wholeTransformMode);
-        this.syncGenderButtons();
-      });
-      const eyeBtn = document.createElement('button');
-      eyeBtn.className = `vis-eye-btn${vis ? '' : ' is-hidden'}`;
-      eyeBtn.title = vis ? '隐藏此人偶' : '显示此人偶';
-      eyeBtn.setAttribute('aria-label', eyeBtn.title);
-      eyeBtn.dataset.visFigure = f.id;
-      eyeBtn.innerHTML = this._eyeIconSvg(vis);
-      eyeBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this._toggleFigureVisibility(f.id);
-      });
-      row.append(mainBtn, eyeBtn);
-      box.appendChild(row);
-    });
-    if (this.propMgr && this.propMgr.props.length > 0) {
-      const selProp = this.propMgr.getSelectedProp();
-      for (const p of this.propMgr.props) {
-        const vis = p.visible !== false;
-        const row = document.createElement('div');
-        row.className = `item-vis-row${vis ? '' : ' is-hidden-item'}`;
-        const mainBtn = document.createElement('button');
-        mainBtn.className = `mini-btn item-main-btn${selProp && selProp.id === p.id ? ' active' : ''}`;
-        const tag = p.attachTo === 'hand_l' ? ' · 左手' : p.attachTo === 'hand_r' ? ' · 右手' : '';
-        mainBtn.textContent = `道具 · ${p.label}${tag}`;
-        mainBtn.addEventListener('click', () => {
-          this.joints.selectProp(p.id);
-          this.syncPropsPanel();
-        });
-        const eyeBtn = document.createElement('button');
-        eyeBtn.className = `vis-eye-btn${vis ? '' : ' is-hidden'}`;
-        eyeBtn.title = vis ? '隐藏此道具' : '显示此道具';
-        eyeBtn.setAttribute('aria-label', eyeBtn.title);
-        eyeBtn.dataset.visProp = p.id;
-        eyeBtn.innerHTML = this._eyeIconSvg(vis);
-        eyeBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          this._togglePropVisibility(p.id);
-        });
-        row.append(mainBtn, eyeBtn);
-        box.appendChild(row);
-      }
-    }
-  }
+  /**
+   * Per-object show / hide now lives next to each object list (人偶 panel, 道具 panel) and in the
+   * context bar; the duplicate all-objects list in the settings menu was removed. Kept as a no-op
+   * because main.js calls it after undo / redo.
+   */
+  syncVisibilityList() {}
 
   syncGenderButtons() {
     const fig = this.mannequinMgr.getActiveFigure();
@@ -1318,6 +1398,13 @@ export class StudioUI {
         figList.appendChild(row);
       });
     }
+    const n = this.mannequinMgr.figures.length;
+    const addBtn = document.getElementById('btn-add-second');
+    const dupBtn = document.getElementById('btn-dup-figure');
+    const rmBtn = document.getElementById('btn-remove-second');
+    if (addBtn) addBtn.disabled = n >= 4;
+    if (dupBtn) dupBtn.disabled = n >= 4;
+    if (rmBtn) rmBtn.disabled = n <= 1;
     this.syncVisibilityList();
   }
 

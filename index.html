@@ -22,8 +22,8 @@
     <div id="joint-overlay"></div>
 
     <div class="hud-layer" id="hud-layer">
-      <!-- Top-Left: 4-Dot Menu Button -->
-      <button id="btn-menu" class="hud-btn hud-fadeable" title="视图与操控设置" aria-label="设置菜单">
+      <!-- Top-Left: settings (viewport helpers, posing behaviour, shortcuts) -->
+      <button id="btn-menu" class="hud-btn hud-fadeable" title="设置：视口显示、摆姿势方式、快捷键" aria-label="设置" aria-haspopup="true" aria-controls="menu-popover">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
           <circle cx="12" cy="5.5" r="2.2" />
           <circle cx="5.5" cy="12" r="2.2" />
@@ -34,14 +34,14 @@
 
       <!-- Top-Center: Undo / Redo Capsule -->
       <div id="history-pill" class="hud-fadeable" role="group" aria-label="撤销重做">
-        <button id="btn-undo" class="pill-action" title="撤销 (Ctrl+Z)" disabled>
+        <button id="btn-undo" class="pill-action" title="撤销 (Ctrl+Z)" aria-label="撤销" disabled>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M9 14L4 9l5-5" />
             <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
           </svg>
         </button>
         <div class="pill-divider"></div>
-        <button id="btn-redo" class="pill-action" title="重做 (Ctrl+Y)" disabled>
+        <button id="btn-redo" class="pill-action" title="重做 (Ctrl+Y)" aria-label="重做" disabled>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M15 14l5-5-5-5" />
             <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />
@@ -49,89 +49,39 @@
         </button>
       </div>
 
-      <!-- Top-Right: Interactive 3D ViewCube -->
+      <!-- Top-Right: ViewCube + every camera control in one place -->
       <div id="viewcube-wrap" class="hud-fadeable">
         <canvas id="viewcube-canvas" width="164" height="164" title="点击切换前/后/左/右/顶/底视角，拖拽旋转"></canvas>
-        <button id="btn-ortho-toggle" title="切换透视 / 正交投影">透视</button>
-        <div id="view-tools">
-          <button id="btn-pan-mode" class="view-tool" title="平移模式 (P)：单指 / 左键拖动 = 平移镜头&#10;（任何时候：右键拖动、Shift+左键、双指拖动、方向键也可平移）" aria-label="平移模式">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2v20M2 12h20M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3" />
-            </svg>
-          </button>
-          <button id="btn-frame" class="view-tool" title="聚焦人偶 (F)：居中并铺满画面&#10;双击人偶身体 = 以该点为旋转中心" aria-label="聚焦人偶">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
-              <circle cx="12" cy="12" r="2.6" />
-            </svg>
-          </button>
-          <button id="btn-home-view" class="view-tool" title="复位镜头 (0 / Home)" aria-label="复位镜头">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 11l9-7 9 7" />
-              <path d="M5 10v10h14V10" />
-            </svg>
-          </button>
+        <div id="view-tools" role="group" aria-label="镜头">
+          <div class="view-row">
+            <button id="btn-ortho-toggle" class="view-chip" title="切换透视 / 正交投影">透视</button>
+            <button id="btn-lens" class="view-chip" title="镜头焦距 / 透视强弱" aria-haspopup="true" aria-controls="lens-popover">35mm</button>
+          </div>
+          <div class="view-row">
+            <button id="btn-pan-mode" class="view-tool" title="平移模式 (P)：单指 / 左键拖动 = 平移镜头&#10;（任何时候：右键拖动、Shift+左键、双指拖动、方向键也可平移）" aria-label="平移模式">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2v20M2 12h20M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3" />
+              </svg>
+            </button>
+            <button id="btn-frame" class="view-tool" title="聚焦人偶 (F)：居中并铺满画面&#10;双击人偶身体 = 以该点为旋转中心" aria-label="聚焦人偶">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+                <circle cx="12" cy="12" r="2.6" />
+              </svg>
+            </button>
+            <button id="btn-home-view" class="view-tool" title="复位镜头 (0 / Home)" aria-label="复位镜头">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 11l9-7 9 7" />
+                <path d="M5 10v10h14V10" />
+              </svg>
+            </button>
+          </div>
         </div>
       </div>
 
-      <!-- Bottom-Left: Camera Screenshot Button -->
-      <button id="btn-camera" class="hud-btn hud-fadeable" title="导出高清无UI绘画参考图" aria-label="导出参考图">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-          <circle cx="12" cy="13" r="4" />
-        </svg>
-      </button>
-
-      <!-- Bottom-Right: + Library / Lighting / Materials Drawer -->
-      <button id="btn-library" class="hud-btn hud-fadeable" title="人偶、姿势、手势、打光与材质" aria-label="打开资源与工具抽屉">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <line x1="12" y1="5" x2="12" y2="19" />
-          <line x1="5" y1="12" x2="19" y2="12" />
-        </svg>
-      </button>
-
-      <button id="btn-restore-ui">显示界面 (U)</button>
-
-      <!-- Top-Left Menu Popover -->
-      <div id="menu-popover" class="glass-popover hud-fadeable">
-        <div class="section-label">视图与控制</div>
-        <label class="toggle-row">
-          <span>显示身体关节点 (H)</span>
-          <input type="checkbox" id="chk-joints" checked />
-        </label>
-        <label class="toggle-row">
-          <span>显示细节关节（前脚掌）</span>
-          <input type="checkbox" id="chk-detail-joints" />
-        </label>
-        <label class="toggle-row">
-          <span>显示 3D 旋转环 (R)</span>
-          <input type="checkbox" id="chk-gizmo" />
-        </label>
-        <label class="toggle-row">
-          <span>显示金色灯光箭头 (L)</span>
-          <input type="checkbox" id="chk-light-gizmo" checked />
-        </label>
-        <label class="toggle-row">
-          <span>显示地面透视网格 (G)</span>
-          <input type="checkbox" id="chk-grid" checked />
-        </label>
-        <label class="toggle-row">
-          <span title="开启：拖动任意关节点，关节跟随鼠标、上游关节联动；关闭：拖动为单关节旋转">全关节 IK 拖拽联动 (I)</span>
-          <input type="checkbox" id="chk-ik" checked />
-        </label>
-        <label class="toggle-row">
-          <span>解剖学关节角度限位</span>
-          <input type="checkbox" id="chk-limits" checked />
-        </label>
-        <label class="toggle-row" title="转头时颈椎按比例一起弯（真实寰枕关节只能前屈约 15–20°）；关闭 = 只转头部关节。数值滑块始终只控制单个关节">
-          <span>头颈联动（转头带动颈部）</span>
-          <input type="checkbox" id="chk-head-neck" checked />
-        </label>
-        <label class="toggle-row">
-          <span>三分法构图线</span>
-          <input type="checkbox" id="chk-thirds" />
-        </label>
-        <div class="slider-row" style="margin-top:6px;" title="换焦距时自动推拉镜头保持人偶大小，只改变透视：广角 = 强透视/近大远小，长焦 = 扁平">
+      <!-- Lens popover (opened from the focal-length chip under the view cube) -->
+      <div id="lens-popover" class="glass-popover hud-fadeable">
+        <div class="slider-row" title="换焦距时自动推拉镜头保持人偶大小，只改变透视：广角 = 强透视/近大远小，长焦 = 扁平">
           <div class="slider-head">
             <span>镜头焦距 / 透视张力</span>
             <span id="val-fov">38° · 35mm</span>
@@ -145,91 +95,205 @@
           <button class="mini-btn" data-lens="50">50mm</button>
           <button class="mini-btn" data-lens="85">85mm</button>
         </div>
-        <div class="grid-2" style="margin-top:10px;">
-          <button id="btn-snap-ground" class="mini-btn" style="padding:7px 8px;">双脚贴地</button>
-          <button id="btn-reset-pose" class="mini-btn" style="padding:7px 8px;">重置 A-Pose</button>
-        </div>
-        <div class="section-label" style="margin-top:10px;">场景对象显隐（人偶 / 道具）</div>
-        <div id="scene-visibility-list" class="vis-list"></div>
-        <div class="card-sub" style="margin-top:10px; line-height:1.5;">
-          提示：拖拽青色圆点摆姿势；拖拽金色三箭头调光。镜头：左键空白处旋转、滚轮缩放；<b>平移</b> = 右键拖动 / Shift+左键 / 双指拖动 / 方向键 / 右上角 ✥ 平移模式；F 聚焦人偶，双击身体设旋转中心，0 复位。
-        </div>
+        <div class="card-sub hint">广角（小 mm）= 近大远小、动态感强；长焦（大 mm）= 扁平、接近正交。换焦距时自动推拉镜头，人偶大小不变。</div>
       </div>
 
-      <!-- Bottom-Left Camera Export Popover -->
+      <!-- Right edge: one-click tool rail (each item opens its panel directly) -->
+      <nav id="tool-rail" class="hud-fadeable" role="tablist" aria-label="工具面板">
+        <button class="rail-btn" data-tab="models" role="tab" title="人偶：模型、服装、体型、多人">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="4.6" r="2.4" /><path d="M8.5 21v-6.5L6.5 10.5 9 8h6l2.5 2.5-2 4V21M12 14.5V21" /></svg>
+          <span>人偶</span>
+        </button>
+        <button class="rail-btn" data-tab="poses" role="tab" title="姿势：预设库、重置、贴地、镜像">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="14" cy="4" r="2.2" /><path d="M5 10.5l4.5-2.5 4.5 1 2 4 3.5 1" /><path d="M13.5 9l-2 6 3 2.5-.5 4.5" /><path d="M11.5 15L8 21" /></svg>
+          <span>姿势</span>
+        </button>
+        <button class="rail-btn" data-tab="hands" role="tab" title="手势：手势库、握拳 / 张开、单指">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5V5.5a1.5 1.5 0 0 1 3 0V11M11 10V4a1.5 1.5 0 0 1 3 0v7M14 10.5V5.5a1.5 1.5 0 0 1 3 0V14c0 4-2.5 7-6.5 7-2.6 0-4.2-1.3-5.6-3.6l-2-3.4a1.5 1.5 0 0 1 2.6-1.5L8 14" /></svg>
+          <span>手势</span>
+        </button>
+        <button class="rail-btn" data-tab="props" role="tab" title="道具：家具、几何体、武器、日常用品">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l8.5 4.7v9.6L12 21.5l-8.5-4.7V7.2z" /><path d="M3.5 7.2L12 12l8.5-4.8M12 12v9.5" /></svg>
+          <span>道具</span>
+        </button>
+        <button class="rail-btn" data-tab="lighting" role="tab" title="灯光：预设、主光、辅光、附加光源">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4" /><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.5 1.1 1.3 1.1 2.2h5c0-.9.4-1.7 1.1-2.2A6 6 0 0 0 12 3z" /></svg>
+          <span>灯光</span>
+        </button>
+        <button class="rail-btn" data-tab="material" role="tab" title="画面：材质、明暗研究、构图参考、渲染质量">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.7-.8 1.7-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16a5 5 0 0 0 5-5c0-4.1-4-7.4-9-7.4z" /><circle cx="7.5" cy="11.5" r="1" /><circle cx="10" cy="7.5" r="1" /><circle cx="14.5" cy="7.5" r="1" /></svg>
+          <span>画面</span>
+        </button>
+      </nav>
+
+      <!-- Bottom-Left: export (camera) + save / load (disk) -->
+      <button id="btn-camera" class="hud-btn hud-fadeable" title="导出参考图 / 3D 模型" aria-label="导出" aria-haspopup="true" aria-controls="camera-popover">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+          <circle cx="12" cy="13" r="4" />
+        </svg>
+      </button>
+      <button id="btn-files" class="hud-btn hud-fadeable" title="存档：场景存档、姿势文件导入 / 导出" aria-label="存档" aria-haspopup="true" aria-controls="files-popover">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+          <path d="M17 21v-8H7v8M7 3v5h8" />
+        </svg>
+      </button>
+
+      <button id="btn-restore-ui">显示界面 (U)</button>
+
+      <!-- Settings popover: only viewport helpers + posing behaviour + shortcuts -->
+      <div id="menu-popover" class="glass-popover hud-fadeable">
+        <div class="section-label">视口显示</div>
+        <label class="toggle-row">
+          <span>关节控制点 <kbd>H</kbd></span>
+          <input type="checkbox" id="chk-joints" checked />
+        </label>
+        <label class="toggle-row">
+          <span>细节关节（前脚掌）</span>
+          <input type="checkbox" id="chk-detail-joints" />
+        </label>
+        <label class="toggle-row">
+          <span>3D 旋转环 <kbd>R</kbd></span>
+          <input type="checkbox" id="chk-gizmo" />
+        </label>
+        <label class="toggle-row">
+          <span>金色灯光箭头 <kbd>L</kbd></span>
+          <input type="checkbox" id="chk-light-gizmo" checked />
+        </label>
+        <label class="toggle-row">
+          <span>地面透视网格 <kbd>G</kbd></span>
+          <input type="checkbox" id="chk-grid" checked />
+        </label>
+
+        <div class="section-label section-gap">摆姿势方式</div>
+        <label class="toggle-row" title="开启：拖动任意关节点，关节跟随鼠标、上游关节联动；关闭：拖动为单关节旋转">
+          <span>全关节 IK 联动拖拽 <kbd>I</kbd></span>
+          <input type="checkbox" id="chk-ik" checked />
+        </label>
+        <label class="toggle-row" title="关节只能转到真人能做到的角度">
+          <span>解剖学关节角度限位</span>
+          <input type="checkbox" id="chk-limits" checked />
+        </label>
+        <label class="toggle-row" title="转头时颈椎按比例一起弯（真实寰枕关节只能前屈约 15–20°）；关闭 = 只转头部关节。数值滑块始终只控制单个关节">
+          <span>头颈联动（转头带动颈部）</span>
+          <input type="checkbox" id="chk-head-neck" checked />
+        </label>
+
+        <details class="fold section-gap">
+          <summary>快捷键与鼠标操作</summary>
+          <dl class="kbd-list">
+            <dt>左键拖空白</dt><dd>旋转镜头</dd>
+            <dt>滚轮</dt><dd>缩放</dd>
+            <dt>右键 / Shift+左键 / 双指 / 方向键</dt><dd>平移镜头</dd>
+            <dt>双击身体</dt><dd>设为旋转中心</dd>
+            <dt><kbd>F</kbd> / <kbd>0</kbd></dt><dd>聚焦人偶 / 复位镜头</dd>
+            <dt><kbd>P</kbd></dt><dd>平移模式</dd>
+            <dt><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd></dt><dd>撤销 / 重做</dd>
+            <dt><kbd>Ctrl</kbd>+<kbd>D</kbd></dt><dd>复制人偶</dd>
+            <dt><kbd>W</kbd> / <kbd>E</kbd></dt><dd>选中整体后：平移 / 旋转</dd>
+            <dt><kbd>H</kbd> <kbd>R</kbd> <kbd>L</kbd> <kbd>G</kbd> <kbd>I</kbd></dt><dd>关节点 / 旋转环 / 灯光箭头 / 网格 / IK</dd>
+            <dt><kbd>U</kbd></dt><dd>隐藏 / 显示全部界面</dd>
+            <dt><kbd>Esc</kbd></dt><dd>关闭面板 / 取消选择</dd>
+            <dt>双击手腕 / 脚踝</dt><dd>钉住 / 取消钉住</dd>
+          </dl>
+        </details>
+      </div>
+
+      <!-- Export popover -->
       <div id="camera-popover" class="glass-popover hud-fadeable">
-        <div class="section-label" style="margin-bottom:6px;">参考图与 3D 模型导出</div>
-        <div style="display:flex; flex-direction:column; gap:6px;">
-          <button id="btn-export-studio" class="action-btn">
-            <span>导出影棚参考图 PNG</span>
-            <span class="card-sub">可选天空与地面</span>
-          </button>
-          <button id="btn-export-transparent" class="action-btn">
-            <span>导出透明背景 PNG</span>
-            <span class="card-sub">可选保留地面投影</span>
-          </button>
+        <div class="section-label">导出分辨率</div>
+        <div class="grid-3 seg" id="export-scale">
+          <button class="mini-btn active" data-scale="1">1×</button>
+          <button class="mini-btn" data-scale="2">2×</button>
+          <button class="mini-btn" data-scale="3">3×</button>
+        </div>
+        <div class="section-label section-gap">参考图（自动隐藏关节点和辅助线）</div>
+        <div class="export-cards">
+          <div class="export-card">
+            <button id="btn-export-studio" class="action-btn primary">
+              <span>影棚背景 PNG</span>
+            </button>
+            <label class="toggle-row compact">
+              <span>含天空</span>
+              <input type="checkbox" id="chk-export-sky" checked />
+            </label>
+            <label class="toggle-row compact">
+              <span>含地面网格</span>
+              <input type="checkbox" id="chk-export-ground" checked />
+            </label>
+          </div>
+          <div class="export-card">
+            <button id="btn-export-transparent" class="action-btn primary">
+              <span>透明背景 PNG</span>
+            </button>
+            <label class="toggle-row compact">
+              <span>保留地面投影</span>
+              <input type="checkbox" id="chk-export-shadow" checked />
+            </label>
+          </div>
+        </div>
+        <div class="section-label section-gap">其他</div>
+        <div class="stack">
           <button id="btn-export-obj" class="action-btn">
             <span>导出 3D 模型 (.OBJ)</span>
             <span class="card-sub">含当前姿态与道具</span>
           </button>
           <button id="btn-toggle-clean-ui" class="action-btn">
-            <span>纯净预览模式 (U)</span>
-            <span class="card-sub">隐藏全部按钮</span>
+            <span>纯净预览（隐藏全部界面）</span>
+            <span class="card-sub"><kbd>U</kbd></span>
           </button>
         </div>
-        <div class="section-label" style="margin-top:8px;">导出图层选项</div>
-        <label class="toggle-row" style="padding:3px 0; font-size:12px;">
-          <span>影棚含天空</span>
-          <input type="checkbox" id="chk-export-sky" checked />
-        </label>
-        <label class="toggle-row" style="padding:3px 0; font-size:12px;">
-          <span>影棚含地面网格</span>
-          <input type="checkbox" id="chk-export-ground" checked />
-        </label>
-        <label class="toggle-row" style="padding:3px 0; font-size:12px;">
-          <span>透明底保留地面投影</span>
-          <input type="checkbox" id="chk-export-shadow" checked />
-        </label>
-        <div class="section-label" style="margin-top:8px;">导出分辨率</div>
-        <div class="grid-3" id="export-scale">
-          <button class="mini-btn active" data-scale="1">1×</button>
-          <button class="mini-btn" data-scale="2">2×</button>
-          <button class="mini-btn" data-scale="3">3×</button>
-        </div>
-        <div class="section-label" style="margin-top:10px;">参考照片叠加（对照摆姿势）</div>
+      </div>
+
+      <!-- Save / load popover -->
+      <div id="files-popover" class="glass-popover hud-fadeable">
+        <div class="section-label">场景存档（多人、姿势、道具、灯光）</div>
+        <div id="scene-slots-grid" class="grid-3"></div>
+        <div class="section-label section-gap">姿势文件（当前人偶）</div>
         <div class="grid-2">
-          <button class="mini-btn" id="btn-ref-load" style="padding:7px;">导入照片</button>
-          <button class="mini-btn" id="btn-ref-clear" style="padding:7px;">移除</button>
+          <button class="mini-btn btn-pad" id="btn-save-pose-json">导出姿势 JSON</button>
+          <button class="mini-btn btn-pad" id="btn-load-pose-json">导入姿势 JSON</button>
         </div>
-        <input type="file" id="file-ref-image" accept="image/*" style="display:none;" />
-        <div class="slider-row">
-          <div class="slider-head"><span>照片不透明度</span><span id="val-ref-opacity">45%</span></div>
-          <input type="range" id="rng-ref-opacity" min="0.05" max="1" step="0.05" value="0.45" />
-        </div>
+        <input type="file" id="file-pose-json" accept=".json" style="display:none;" />
+        <div class="card-sub hint">每次修改都会自动保存在本机浏览器，下次打开自动恢复。</div>
       </div>
 
       <!-- Bottom-Center Floating Context Bar (Joint / Whole Figure / Prop / Hand Focus) -->
       <div id="joint-bar" class="hud-fadeable">
         <div class="joint-bar-header">
           <div class="joint-bar-title" id="joint-bar-name">未选择关节</div>
-          <div class="joint-bar-actions">
+          <button id="btn-joint-close" class="icon-close" title="完成 (Esc)" aria-label="完成">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          </button>
+        </div>
+        <div class="joint-bar-actions">
+          <div class="tool-group">
             <button id="btn-back-from-hand" class="mini-btn active" style="display:none;">← 返回全身</button>
-            <button id="btn-joint-gizmo" class="mini-btn" style="display:none;" title="在视口显示/隐藏三色旋转环 (R)">旋转环 (R)</button>
-            <button id="btn-joint-hand-focus" class="mini-btn" style="display:none;" title="聚焦手部并显示 15 个指节控制点">指节操控</button>
-            <button id="btn-joint-hand-props" class="mini-btn" style="display:none;" title="打开道具栏绑定武器/画笔">手持道具</button>
-            <button id="btn-pelvis-mode" class="mini-btn" style="display:none;">平移/旋转</button>
-            <button id="btn-joint-pin" class="mini-btn" style="display:none;" title="钉住后，拖动其他关节时这只手/脚保持不动（也可双击关节点切换）">钉住</button>
-            <button id="btn-joint-reset" class="mini-btn">重置此关节</button>
-            <button id="btn-joint-mirror" class="mini-btn">镜像到对侧</button>
-            <button id="btn-body-flip" class="mini-btn">全身左右镜像</button>
-            <button id="btn-obj-move" class="mini-btn" style="display:none;">平移 (W)</button>
-            <button id="btn-obj-rotate" class="mini-btn" style="display:none;">旋转 (E)</button>
+          </div>
+          <div class="tool-group seg-inline" title="拖动人偶 / 道具时的操作">
+            <button id="btn-obj-move" class="mini-btn" style="display:none;">平移 <kbd>W</kbd></button>
+            <button id="btn-obj-rotate" class="mini-btn" style="display:none;">旋转 <kbd>E</kbd></button>
             <button id="btn-obj-scale" class="mini-btn" style="display:none;">缩放</button>
+          </div>
+          <div class="tool-group">
+            <button id="btn-joint-gizmo" class="mini-btn" style="display:none;" title="在视口显示/隐藏三色旋转环 (R)">旋转环 <kbd>R</kbd></button>
+            <button id="btn-pelvis-mode" class="mini-btn" style="display:none;" title="拖动骨盆方框时：移动重心 / 旋转骨盆">拖动：旋转</button>
+            <button id="btn-joint-pin" class="mini-btn" style="display:none;" title="钉住后，拖动其他关节时这只手/脚保持不动（也可双击关节点切换）">钉住</button>
+            <button id="btn-joint-hand-focus" class="mini-btn" style="display:none;" title="聚焦手部并显示 15 个指节控制点">调整手指</button>
+            <button id="btn-joint-hand-props" class="mini-btn" style="display:none;" title="打开道具面板，选一件拿在这只手上">手持道具</button>
+          </div>
+          <div class="tool-group">
+            <button id="btn-joint-mirror" class="mini-btn" title="把这个关节的角度复制到对侧">镜像到对侧</button>
+            <button id="btn-body-flip" class="mini-btn" title="整个姿势左右翻转">全身镜像</button>
+            <button id="btn-joint-reset" class="mini-btn">重置此关节</button>
+            <button id="btn-fig-reset-pose" class="mini-btn" style="display:none;" title="恢复初始 A-Pose">重置姿势</button>
+          </div>
+          <div class="tool-group">
             <button id="btn-obj-ground" class="mini-btn" style="display:none;">贴地</button>
-            <button id="btn-obj-dup" class="mini-btn" style="display:none;" title="复制这个人偶：服装、姿势、朝向、身高/头身比、手持道具都保留 (Ctrl+D)">复制 (Ctrl+D)</button>
+            <button id="btn-obj-dup" class="mini-btn" style="display:none;" title="复制这个人偶：服装、姿势、朝向、身高/头身比、手持道具都保留 (Ctrl+D)">复制 <kbd>Ctrl+D</kbd></button>
             <button id="btn-obj-vis" class="mini-btn" style="display:none;">隐藏</button>
-            <button id="btn-obj-delete" class="mini-btn" style="display:none;">删除</button>
-            <button id="btn-joint-close" class="mini-btn">完成</button>
+            <button id="btn-obj-delete" class="mini-btn danger" style="display:none;">删除</button>
           </div>
         </div>
         <div class="joint-sliders" id="joint-sliders">
@@ -260,356 +324,425 @@
         </div>
       </div>
 
-      <!-- Bottom-Right Studio Drawer -->
-      <div id="studio-drawer" class="glass-popover hud-fadeable">
-        <div class="drawer-tabs">
-          <button class="drawer-tab active" data-tab="models">人偶</button>
-          <button class="drawer-tab" data-tab="poses">姿势</button>
-          <button class="drawer-tab" data-tab="hands">手势</button>
-          <button class="drawer-tab" data-tab="props">道具</button>
-          <button class="drawer-tab" data-tab="lighting">打光</button>
-          <button class="drawer-tab" data-tab="material">显示</button>
+      <!-- Side panel opened from the tool rail -->
+      <div id="studio-drawer" class="glass-popover hud-fadeable" role="tabpanel">
+        <div class="drawer-header">
+          <span id="drawer-title">人偶</span>
+          <button id="btn-drawer-close" class="icon-close" title="关闭面板 (Esc)" aria-label="关闭面板">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          </button>
         </div>
         <div class="drawer-body">
-          <!-- Models Tab -->
+          <!-- 人偶: who is in the scene, then the active figure's model / outfit / body -->
           <div class="drawer-pane active" data-pane="models">
-            <div class="section-label">人偶模型库（切换保留当前姿势）</div>
-            <div class="grid-2" id="model-select-grid">
-              <button class="card-btn active" data-model="studio_male">
-                <span>Blender 精雕男性</span>
-                <span class="card-sub">1.78m · CC0 手雕解剖块面</span>
-              </button>
-              <button class="card-btn" data-model="studio_female">
-                <span>Blender 精雕女性</span>
-                <span class="card-sub">1.66m · CC0 手雕解剖块面</span>
-              </button>
-              <details class="legacy-models-group">
-                <summary>旧版模型归档 (MakeHuman)</summary>
-                <div class="grid-2">
-                  <button class="card-btn" data-model="male_anat">
-                    <span>MakeHuman 男性 解剖版</span>
-                    <span class="card-sub">1.78m · DQS + 姿态矫正</span>
-                  </button>
-                  <button class="card-btn" data-model="female_anat">
-                    <span>MakeHuman 女性 解剖版</span>
-                    <span class="card-sub">1.66m · DQS + 姿态矫正</span>
-                  </button>
-                  <button class="card-btn" data-model="male_pro">
-                    <span>MakeHuman 男性 Pro</span>
-                    <span class="card-sub">1.78m · 动态肌肉联动</span>
-                  </button>
-                  <button class="card-btn" data-model="female_pro">
-                    <span>MakeHuman 女性 Pro</span>
-                    <span class="card-sub">1.66m · 动态肌肉联动</span>
-                  </button>
-                  <button class="card-btn" data-model="male">
-                    <span>经典男性 (保留)</span>
-                    <span class="card-sub">1.78m · 静态石膏</span>
-                  </button>
-                  <button class="card-btn" data-model="female">
-                    <span>经典女性 (保留)</span>
-                    <span class="card-sub">1.66m · 静态石膏</span>
-                  </button>
+            <section class="panel-section">
+              <div class="section-label">场景中的人偶（最多 4 人 · 点击切换编辑对象）</div>
+              <div id="figure-list-grid" class="stack"></div>
+              <div class="grid-3">
+                <button class="mini-btn btn-pad" id="btn-add-second" title="添加一个默认姿势的新人偶">+ 添加</button>
+                <button class="mini-btn btn-pad" id="btn-dup-figure" title="服装、姿势、朝向、身高/头身比、手持道具都保留 (Ctrl+D)">⧉ 复制</button>
+                <button class="mini-btn btn-pad danger" id="btn-remove-second" title="移除当前选中的人偶（至少保留 1 个）">移除当前</button>
+              </div>
+              <div id="active-figure-label" class="card-sub">当前选中：1 号人偶</div>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-label">模型（切换时保留当前姿势）</div>
+              <div class="grid-2" id="model-select-grid">
+                <button class="card-btn active" data-model="studio_male">
+                  <span>精雕男性</span>
+                  <span class="card-sub">1.78m · Blender CC0 手雕解剖</span>
+                </button>
+                <button class="card-btn" data-model="studio_female">
+                  <span>精雕女性</span>
+                  <span class="card-sub">1.66m · Blender CC0 手雕解剖</span>
+                </button>
+                <details class="fold legacy-models-group">
+                  <summary>旧版模型归档 (MakeHuman)</summary>
+                  <div class="grid-2">
+                    <button class="card-btn" data-model="male_anat">
+                      <span>MakeHuman 男性 解剖版</span>
+                      <span class="card-sub">1.78m · DQS + 姿态矫正</span>
+                    </button>
+                    <button class="card-btn" data-model="female_anat">
+                      <span>MakeHuman 女性 解剖版</span>
+                      <span class="card-sub">1.66m · DQS + 姿态矫正</span>
+                    </button>
+                    <button class="card-btn" data-model="male_pro">
+                      <span>MakeHuman 男性 Pro</span>
+                      <span class="card-sub">1.78m · 动态肌肉联动</span>
+                    </button>
+                    <button class="card-btn" data-model="female_pro">
+                      <span>MakeHuman 女性 Pro</span>
+                      <span class="card-sub">1.66m · 动态肌肉联动</span>
+                    </button>
+                    <button class="card-btn" data-model="male">
+                      <span>经典男性 (保留)</span>
+                      <span class="card-sub">1.78m · 静态石膏</span>
+                    </button>
+                    <button class="card-btn" data-model="female">
+                      <span>经典女性 (保留)</span>
+                      <span class="card-sub">1.66m · 静态石膏</span>
+                    </button>
+                  </div>
+                </details>
+              </div>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-label">服装（所有人偶，含鞋）</div>
+              <div class="grid-2" id="outfit-grid">
+                <button class="card-btn active" data-outfit="none">
+                  <span>不穿衣服</span>
+                  <span class="card-sub">裸模 · 材质在「画面」里换</span>
+                </button>
+                <button class="card-btn" data-outfit="tee_shorts">
+                  <span>休闲短袖 + 短裤</span>
+                  <span class="card-sub">圆领短袖 · 短裤 · 运动鞋</span>
+                </button>
+                <button class="card-btn" data-outfit="longsleeve_pants">
+                  <span>休闲长袖 + 长裤</span>
+                  <span class="card-sub">长袖 · 直筒裤 · 休闲鞋</span>
+                </button>
+                <button class="card-btn" data-outfit="suit">
+                  <span>修身西装</span>
+                  <span class="card-sub">衬衫 · 领带 · 驳领西装 · 皮鞋</span>
+                </button>
+                <button class="card-btn" data-outfit="uniform">
+                  <span>学院制服 + 百褶裙</span>
+                  <span class="card-sub">衬衣 · 针织背心 · 短裙 · 乐福鞋</span>
+                </button>
+                <button class="card-btn" data-outfit="formal">
+                  <span>正装（按性别）</span>
+                  <span class="card-sub">男穿西装 · 女穿学院制服</span>
+                </button>
+              </div>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-label">体型（当前人偶）</div>
+              <div class="slider-row">
+                <div class="slider-head"><span>整体身高缩放</span><span id="val-scale">100%</span></div>
+                <input type="range" id="rng-scale" min="0.82" max="1.18" step="0.01" value="1" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-head"><span>头身比（头部缩放）</span><span id="val-head-scale">100%</span></div>
+                <input type="range" id="rng-head-scale" min="0.82" max="1.25" step="0.01" value="1" />
+              </div>
+            </section>
+
+            <details class="fold">
+              <summary>高级：肌肉与蒙皮</summary>
+              <div class="stack">
+                <div class="slider-row">
+                  <div class="slider-head"><span>动态肌肉收缩强度 (Pro/解剖版)</span><span id="val-muscle">100%</span></div>
+                  <input type="range" id="rng-muscle" min="0" max="1.6" step="0.05" value="1" />
                 </div>
-              </details>
-            </div>
-            <div class="slider-row">
-              <div class="slider-head"><span>动态肌肉收缩强度 (Pro/解剖版)</span><span id="val-muscle">100%</span></div>
-              <input type="range" id="rng-muscle" min="0" max="1.6" step="0.05" value="1" />
-            </div>
-            <div class="slider-row" title="0% = 传统线性蒙皮(LBS，关节处易塌陷、扭转成糖纸)；100% = 双四元数蒙皮(DQS，弯曲/扭转时保持肢体体积)">
-              <div class="slider-head"><span>体积保持蒙皮 (DQS)</span><span id="val-dqs">100%</span></div>
-              <input type="range" id="rng-dqs" min="0" max="1" step="0.05" value="1" />
-            </div>
-            <div class="section-label">多角色场景编排（最多 4 人 · 点击身体移动/旋转）</div>
-            <div class="grid-2">
-              <button class="mini-btn" id="btn-add-second" style="padding:8px;">+ 添加新人偶</button>
-              <button class="mini-btn" id="btn-remove-second" style="padding:8px;">移除当前人偶</button>
-            </div>
-            <button class="mini-btn" id="btn-dup-figure" style="padding:8px; width:100%; margin-top:6px;" title="服装、姿势、朝向、身高/头身比、手持道具都保留 (Ctrl+D)">⧉ 复制当前人偶 (Ctrl+D)</button>
-            <div id="figure-list-grid" class="grid-2"></div>
-            <div id="active-figure-label" class="card-sub">当前选中：1 号人偶</div>
-            <div class="slider-row">
-              <div class="slider-head"><span>人偶整体身高缩放</span><span id="val-scale">100%</span></div>
-              <input type="range" id="rng-scale" min="0.82" max="1.18" step="0.01" value="1" />
-            </div>
-            <div class="slider-row">
-              <div class="slider-head"><span>头身比微调（头部缩放）</span><span id="val-head-scale">100%</span></div>
-              <input type="range" id="rng-head-scale" min="0.82" max="1.25" step="0.01" value="1" />
-            </div>
+                <div class="slider-row" title="0% = 传统线性蒙皮(LBS，关节处易塌陷、扭转成糖纸)；100% = 双四元数蒙皮(DQS，弯曲/扭转时保持肢体体积)">
+                  <div class="slider-head"><span>体积保持蒙皮 (DQS)</span><span id="val-dqs">100%</span></div>
+                  <input type="range" id="rng-dqs" min="0" max="1" step="0.05" value="1" />
+                </div>
+              </div>
+            </details>
           </div>
 
-          <!-- Poses Tab -->
+          <!-- 姿势 -->
           <div class="drawer-pane" data-pane="poses">
-            <div class="section-label">姿势库（点击缩略图应用）</div>
-            <div id="pose-category-tabs" class="pill-filter-row"></div>
-            <div class="slider-row" title="选择姿势后拖动此滑块，可在原姿势与目标预设间 0%–120% 实时混合">
-              <div class="slider-head"><span>预设混合强度 (Blend)</span><span id="val-pose-blend">100%</span></div>
-              <input type="range" id="rng-pose-blend" min="0" max="120" step="1" value="100" />
+            <div class="grid-3">
+              <button id="btn-reset-pose" class="mini-btn btn-pad" title="当前人偶恢复初始 A-Pose">重置 A-Pose</button>
+              <button id="btn-snap-ground" class="mini-btn btn-pad" title="当前人偶双脚落到地面">双脚贴地</button>
+              <button id="btn-pose-flip" class="mini-btn btn-pad" title="当前人偶整个姿势左右翻转">全身镜像</button>
+            </div>
+            <div class="pane-sticky">
+              <div id="pose-category-tabs" class="pill-filter-row"></div>
+              <div class="slider-row" id="pose-blend-row" title="在原姿势与所选预设之间 0%–120% 实时混合" style="display:none;">
+                <div class="slider-head"><span>与原姿势混合 (Blend)</span><span id="val-pose-blend">100%</span></div>
+                <input type="range" id="rng-pose-blend" min="0" max="120" step="1" value="100" />
+              </div>
             </div>
             <div class="thumb-grid" id="pose-preset-grid"></div>
-            <div class="section-label">本地场景快捷存档（含多人与道具）</div>
-            <div id="scene-slots-grid" class="grid-3"></div>
-            <div class="section-label">姿势 JSON 文件</div>
-            <div class="grid-2">
-              <button class="mini-btn" id="btn-save-pose-json" style="padding:8px;">导出姿势 JSON</button>
-              <button class="mini-btn" id="btn-load-pose-json" style="padding:8px;">导入姿势 JSON</button>
-            </div>
-            <input type="file" id="file-pose-json" accept=".json" style="display:none;" />
           </div>
 
-          <!-- Hands Tab -->
+          <!-- 手势 -->
           <div class="drawer-pane" data-pane="hands">
-            <div class="section-label">目标手部与视口精细操控</div>
-            <div class="grid-3">
-              <button class="mini-btn active" data-hand-target="both">双手同步</button>
+            <div class="section-label">作用于</div>
+            <div class="grid-3 seg">
+              <button class="mini-btn active" data-hand-target="both">双手</button>
               <button class="mini-btn" data-hand-target="left">左手</button>
               <button class="mini-btn" data-hand-target="right">右手</button>
             </div>
             <div class="grid-2">
-              <button class="mini-btn" id="btn-focus-hand-l" style="padding:7px;">视口直控左手 (15骨)</button>
-              <button class="mini-btn" id="btn-focus-hand-r" style="padding:7px;">视口直控右手 (15骨)</button>
+              <button class="mini-btn btn-pad" id="btn-focus-hand-l" title="镜头推近左手，直接拖动 15 个指节">在视口调整左手指</button>
+              <button class="mini-btn btn-pad" id="btn-focus-hand-r" title="镜头推近右手，直接拖动 15 个指节">在视口调整右手指</button>
             </div>
-            <div class="section-label">手势预设库</div>
-            <div class="slider-row">
-              <div class="slider-head"><span>手势混合强度 (Blend)</span><span id="val-hand-blend">100%</span></div>
-              <input type="range" id="rng-hand-blend" min="0" max="100" step="1" value="100" />
+            <div class="pane-sticky">
+              <div class="section-label">手势库</div>
+              <div class="slider-row" id="hand-blend-row" style="display:none;">
+                <div class="slider-head"><span>手势混合强度 (Blend)</span><span id="val-hand-blend">100%</span></div>
+                <input type="range" id="rng-hand-blend" min="0" max="100" step="1" value="100" />
+              </div>
             </div>
             <div class="thumb-grid" id="hand-preset-grid"></div>
-            <div class="slider-row">
-              <div class="slider-head"><span>五指整体握拳曲度</span><span id="val-hand-curl">0%</span></div>
-              <input type="range" id="rng-hand-curl" min="0" max="100" step="1" value="12" />
-            </div>
-            <div class="slider-row">
-              <div class="slider-head"><span>五指张开幅度</span><span id="val-hand-spread">15%</span></div>
-              <input type="range" id="rng-hand-spread" min="-20" max="100" step="1" value="15" />
-            </div>
-            <div class="section-label">单指独立曲度</div>
-            <div id="per-finger-sliders" style="display:flex; flex-direction:column; gap:6px;"></div>
+            <section class="panel-section">
+              <div class="section-label">整体调整</div>
+              <div class="slider-row">
+                <div class="slider-head"><span>五指握拳曲度</span><span id="val-hand-curl">0%</span></div>
+                <input type="range" id="rng-hand-curl" min="0" max="100" step="1" value="12" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-head"><span>五指张开幅度</span><span id="val-hand-spread">15%</span></div>
+                <input type="range" id="rng-hand-spread" min="-20" max="100" step="1" value="15" />
+              </div>
+            </section>
+            <details class="fold">
+              <summary>单指独立曲度</summary>
+              <div id="per-finger-sliders" class="stack"></div>
+            </details>
           </div>
 
-          <!-- Props Tab -->
+          <!-- 道具: what is in the scene first (with its inspector), then the catalogue -->
           <div class="drawer-pane" data-pane="props">
-            <div class="section-label">道具与家具库（点击添加至场景/手部）</div>
-            <div id="prop-category-tabs" class="pill-filter-row"></div>
+            <section class="panel-section">
+              <div class="section-label">场景中的道具</div>
+              <div id="active-props-list" class="grid-2"></div>
+              <div id="prop-inspector" class="inspector" style="display:none;">
+                <div class="slider-head"><span id="prop-selected-name">已选道具</span><span class="card-sub" id="prop-attach-status">自由放置</span></div>
+                <div class="grid-4 seg">
+                  <button class="mini-btn" id="btn-prop-free">自由放置</button>
+                  <button class="mini-btn" id="btn-prop-bind-l">左手持握</button>
+                  <button class="mini-btn" id="btn-prop-bind-r">右手持握</button>
+                  <button class="mini-btn" id="btn-prop-match-hand" title="让握住它的手摆出合适的握姿">匹配握姿</button>
+                </div>
+                <div class="grid-4">
+                  <button class="mini-btn" id="btn-prop-move">平移</button>
+                  <button class="mini-btn" id="btn-prop-rotate">旋转</button>
+                  <button class="mini-btn" id="btn-prop-scale">缩放</button>
+                  <button class="mini-btn" id="btn-prop-ground">贴地</button>
+                </div>
+                <div class="grid-4" id="prop-color-grid"></div>
+                <div class="grid-2">
+                  <button class="mini-btn btn-pad" id="btn-prop-vis">隐藏道具</button>
+                  <button class="mini-btn btn-pad danger" id="btn-prop-delete">删除道具</button>
+                </div>
+              </div>
+            </section>
+            <div class="pane-sticky">
+              <div class="section-label">添加道具（手持类自动放到手上，家具自动贴地）</div>
+              <div id="prop-category-tabs" class="pill-filter-row"></div>
+            </div>
             <div class="thumb-grid" id="prop-catalog-grid"></div>
-            <div class="section-label">当前场景道具</div>
-            <div id="active-props-list" class="grid-2"></div>
-            <div id="prop-inspector" style="display:none; flex-direction:column; gap:8px; border-top:1px solid rgba(255,255,255,0.1); padding-top:8px;">
-              <div class="slider-head"><span id="prop-selected-name">已选道具</span><span class="card-sub" id="prop-attach-status">自由放置</span></div>
-              <div class="grid-3">
-                <button class="mini-btn" id="btn-prop-free">自由放置</button>
-                <button class="mini-btn" id="btn-prop-bind-l">左手持握</button>
-                <button class="mini-btn" id="btn-prop-bind-r">右手持握</button>
-              </div>
-              <div class="grid-4">
-                <button class="mini-btn" id="btn-prop-move">平移</button>
-                <button class="mini-btn" id="btn-prop-rotate">旋转</button>
-                <button class="mini-btn" id="btn-prop-scale">缩放</button>
-                <button class="mini-btn" id="btn-prop-match-hand">匹配握姿</button>
-              </div>
-              <div class="grid-4" id="prop-color-grid"></div>
-              <div class="grid-3">
-                <button class="mini-btn" id="btn-prop-ground" style="padding:7px;">道具贴地</button>
-                <button class="mini-btn" id="btn-prop-vis" style="padding:7px;">隐藏道具</button>
-                <button class="mini-btn" id="btn-prop-delete" style="padding:7px;">删除道具</button>
-              </div>
-            </div>
           </div>
 
-          <!-- Lighting Tab -->
+          <!-- 灯光 -->
           <div class="drawer-pane" data-pane="lighting">
-            <div class="section-label">打光预设</div>
-            <div class="grid-2" id="light-preset-grid"></div>
-            <label class="toggle-row" title="关闭后只剩环境天光、辅光和附加光源，适合只用点光源 / 聚光灯打光">
-              <span>主光（平行光）开启</span>
-              <input type="checkbox" id="chk-key-light" checked />
-            </label>
-            <div class="slider-row">
-              <div class="slider-head"><span>主光水平方位角</span><span id="val-light-az">52°</span></div>
-              <input type="range" id="rng-light-az" min="-180" max="180" step="1" value="52" />
-            </div>
-            <div class="slider-row">
-              <div class="slider-head"><span>主光高度俯仰角</span><span id="val-light-el">40°</span></div>
-              <input type="range" id="rng-light-el" min="5" max="88" step="1" value="40" />
-            </div>
-            <div class="slider-row">
-              <div class="slider-head"><span>主光强度</span><span id="val-light-int">1.95</span></div>
-              <input type="range" id="rng-light-int" min="0" max="6" step="0.05" value="3" />
-            </div>
-            <div class="slider-row">
-              <div class="slider-head"><span>环境天光补光（暗部明度）</span><span id="val-light-amb">0.85</span></div>
-              <input type="range" id="rng-light-amb" min="0.1" max="2" step="0.05" value="0.85" />
-            </div>
-            <div class="slider-row">
-              <div class="slider-head"><span>轮廓背光 / 辅光强度</span><span id="val-light-rim">0.20</span></div>
-              <input type="range" id="rng-light-rim" min="0" max="2.5" step="0.05" value="0.2" />
-            </div>
-            <div class="color-row">
-              <span>主光色温颜色</span>
-              <input type="color" id="clr-light-main" value="#fbfcff" />
-            </div>
-            <div class="color-row">
-              <span>辅光 / 轮廓光颜色</span>
-              <input type="color" id="clr-light-rim" value="#aad2ff" />
-            </div>
-            <label class="toggle-row">
-              <span>辅光自动对侧逆光</span>
-              <input type="checkbox" id="chk-rim-follow" checked />
-            </label>
-            <div id="rim-manual-box" style="display:none; flex-direction:column; gap:8px;">
-              <div class="slider-row">
-                <div class="slider-head"><span>辅光方位角</span><span id="val-rim-az">-102°</span></div>
-                <input type="range" id="rng-rim-az" min="-180" max="180" step="1" value="-102" />
-              </div>
-              <div class="slider-row">
-                <div class="slider-head"><span>辅光仰角</span><span id="val-rim-el">24°</span></div>
-                <input type="range" id="rng-rim-el" min="-10" max="88" step="1" value="24" />
-              </div>
-            </div>
-            <label class="toggle-row">
-              <span>辅光为近距舞台点光源</span>
-              <input type="checkbox" id="chk-rim-point" />
-            </label>
-            <label class="toggle-row">
-              <span>地面投射阴影</span>
-              <input type="checkbox" id="chk-shadows" checked />
-            </label>
+            <section class="panel-section">
+              <div class="section-label">打光预设</div>
+              <div class="grid-2" id="light-preset-grid"></div>
+            </section>
 
-            <div class="section-label">附加光源（点光源 / 聚光灯，最多 4 个）</div>
-            <div class="grid-2">
-              <button class="mini-btn" id="btn-add-point-light" style="padding:8px;" title="向四周发光的灯泡，适合台灯、烛光、近距补光">+ 点光源</button>
-              <button class="mini-btn" id="btn-add-spot-light" style="padding:8px;" title="圆锥形光束，适合舞台追光、射灯、窗口光斑">+ 聚光灯（圆锥光）</button>
-            </div>
-            <div id="extra-light-list" class="grid-2"></div>
-            <div class="card-sub" id="extra-light-hint">在视口里拖动彩色灯泡移动光源；选中聚光灯后拖动黄色小圆点改变照射方向。</div>
-            <div id="extra-light-insp" style="display:none; flex-direction:column; gap:8px;">
-              <label class="toggle-row">
-                <span id="extra-light-title">光源</span>
-                <input type="checkbox" id="chk-xl-enabled" checked title="开 / 关这盏灯" />
+            <section class="panel-section">
+              <label class="toggle-row section-toggle" title="关闭后只剩环境天光、辅光和附加光源，适合只用点光源 / 聚光灯打光">
+                <span>主光（平行光）</span>
+                <input type="checkbox" id="chk-key-light" checked />
               </label>
-              <div class="color-row">
-                <span>光源颜色</span>
-                <input type="color" id="clr-xl" value="#ffffff" />
+              <div class="card-sub hint">也可以直接拖动视口里的金色箭头改方向。</div>
+              <div class="slider-row">
+                <div class="slider-head"><span>水平方位角</span><span id="val-light-az">52°</span></div>
+                <input type="range" id="rng-light-az" min="-180" max="180" step="1" value="52" />
               </div>
               <div class="slider-row">
-                <div class="slider-head"><span>亮度</span><span id="val-xl-int">12</span></div>
-                <input type="range" id="rng-xl-int" min="0" max="80" step="0.5" value="12" />
+                <div class="slider-head"><span>高度俯仰角</span><span id="val-light-el">40°</span></div>
+                <input type="range" id="rng-light-el" min="5" max="88" step="1" value="40" />
               </div>
-              <div class="slider-row" title="超过这个距离光线完全衰减为 0；0 = 按平方反比自然衰减、不截断">
-                <div class="slider-head"><span>照射距离</span><span id="val-xl-range">不限</span></div>
-                <input type="range" id="rng-xl-range" min="0" max="12" step="0.1" value="0" />
+              <div class="slider-row">
+                <div class="slider-head"><span>强度</span><span id="val-light-int">1.95</span></div>
+                <input type="range" id="rng-light-int" min="0" max="6" step="0.05" value="3" />
               </div>
-              <div id="xl-spot-box" style="display:flex; flex-direction:column; gap:8px;">
+              <div class="color-row">
+                <span>色温 / 颜色</span>
+                <input type="color" id="clr-light-main" value="#fbfcff" />
+              </div>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-label">辅光 / 轮廓光</div>
+              <div class="slider-row">
+                <div class="slider-head"><span>强度</span><span id="val-light-rim">0.20</span></div>
+                <input type="range" id="rng-light-rim" min="0" max="2.5" step="0.05" value="0.2" />
+              </div>
+              <div class="color-row">
+                <span>颜色</span>
+                <input type="color" id="clr-light-rim" value="#aad2ff" />
+              </div>
+              <label class="toggle-row">
+                <span>自动放在主光对侧（逆光）</span>
+                <input type="checkbox" id="chk-rim-follow" checked />
+              </label>
+              <div id="rim-manual-box" class="stack" style="display:none;">
                 <div class="slider-row">
-                  <div class="slider-head"><span>圆锥角（光束半角）</span><span id="val-xl-angle">26°</span></div>
-                  <input type="range" id="rng-xl-angle" min="3" max="80" step="1" value="26" />
+                  <div class="slider-head"><span>辅光方位角</span><span id="val-rim-az">-102°</span></div>
+                  <input type="range" id="rng-rim-az" min="-180" max="180" step="1" value="-102" />
                 </div>
                 <div class="slider-row">
-                  <div class="slider-head"><span>光斑边缘柔化</span><span id="val-xl-pen">0.35</span></div>
-                  <input type="range" id="rng-xl-pen" min="0" max="1" step="0.01" value="0.35" />
+                  <div class="slider-head"><span>辅光仰角</span><span id="val-rim-el">24°</span></div>
+                  <input type="range" id="rng-rim-el" min="-10" max="88" step="1" value="24" />
                 </div>
               </div>
               <label class="toggle-row">
-                <span>这盏灯投射阴影</span>
-                <input type="checkbox" id="chk-xl-shadow" />
+                <span>改为近距舞台点光源</span>
+                <input type="checkbox" id="chk-rim-point" />
               </label>
-              <div class="grid-2">
-                <button class="mini-btn" id="btn-xl-aim" style="padding:8px;" title="聚光灯对准当前人偶的胸口；点光源移到当前人偶前上方">对准当前人偶</button>
-                <button class="mini-btn" id="btn-xl-delete" style="padding:8px;">删除这盏灯</button>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-label">环境与阴影</div>
+              <div class="slider-row">
+                <div class="slider-head"><span>环境天光（暗部明度）</span><span id="val-light-amb">0.85</span></div>
+                <input type="range" id="rng-light-amb" min="0.1" max="2" step="0.05" value="0.85" />
               </div>
-            </div>
+              <label class="toggle-row">
+                <span>地面投射阴影</span>
+                <input type="checkbox" id="chk-shadows" checked />
+              </label>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-label">附加光源（点光源 / 聚光灯，最多 4 个）</div>
+              <div class="grid-2">
+                <button class="mini-btn btn-pad" id="btn-add-point-light" title="向四周发光的灯泡，适合台灯、烛光、近距补光">+ 点光源</button>
+                <button class="mini-btn btn-pad" id="btn-add-spot-light" title="圆锥形光束，适合舞台追光、射灯、窗口光斑">+ 聚光灯（圆锥光）</button>
+              </div>
+              <div id="extra-light-list" class="grid-2"></div>
+              <div class="card-sub hint" id="extra-light-hint">在视口里拖动彩色灯泡移动光源；选中聚光灯后拖动黄色小圆点改变照射方向。</div>
+              <div id="extra-light-insp" class="inspector" style="display:none;">
+                <label class="toggle-row">
+                  <span id="extra-light-title">光源</span>
+                  <input type="checkbox" id="chk-xl-enabled" checked title="开 / 关这盏灯" />
+                </label>
+                <div class="color-row">
+                  <span>光源颜色</span>
+                  <input type="color" id="clr-xl" value="#ffffff" />
+                </div>
+                <div class="slider-row">
+                  <div class="slider-head"><span>亮度</span><span id="val-xl-int">12</span></div>
+                  <input type="range" id="rng-xl-int" min="0" max="80" step="0.5" value="12" />
+                </div>
+                <div class="slider-row" title="超过这个距离光线完全衰减为 0；0 = 按平方反比自然衰减、不截断">
+                  <div class="slider-head"><span>照射距离</span><span id="val-xl-range">不限</span></div>
+                  <input type="range" id="rng-xl-range" min="0" max="12" step="0.1" value="0" />
+                </div>
+                <div id="xl-spot-box" class="stack">
+                  <div class="slider-row">
+                    <div class="slider-head"><span>圆锥角（光束半角）</span><span id="val-xl-angle">26°</span></div>
+                    <input type="range" id="rng-xl-angle" min="3" max="80" step="1" value="26" />
+                  </div>
+                  <div class="slider-row">
+                    <div class="slider-head"><span>光斑边缘柔化</span><span id="val-xl-pen">0.35</span></div>
+                    <input type="range" id="rng-xl-pen" min="0" max="1" step="0.01" value="0.35" />
+                  </div>
+                </div>
+                <label class="toggle-row">
+                  <span>这盏灯投射阴影</span>
+                  <input type="checkbox" id="chk-xl-shadow" />
+                </label>
+                <div class="grid-2">
+                  <button class="mini-btn btn-pad" id="btn-xl-aim" title="聚光灯对准当前人偶的胸口；点光源移到当前人偶前上方">对准当前人偶</button>
+                  <button class="mini-btn btn-pad danger" id="btn-xl-delete">删除这盏灯</button>
+                </div>
+              </div>
+            </section>
           </div>
 
-          <!-- Material Tab -->
+          <!-- 画面: how the picture looks (material, value study, composition aids, quality) -->
           <div class="drawer-pane" data-pane="material">
-            <div class="section-label">人偶表面材质</div>
-            <div class="grid-2" id="material-preset-grid">
-              <button class="card-btn active" data-mat="plaster_shorts">
-                <span>石膏 + 运动短裤</span>
-                <span class="card-sub">默认 · 素描肌理清晰</span>
-              </button>
-              <button class="card-btn" data-mat="pure_plaster">
-                <span>纯白素描石膏</span>
-                <span class="card-sub">无服装色块</span>
-              </button>
-              <button class="card-btn" data-mat="realistic_skin">
-                <span>自然写实肤色</span>
-                <span class="card-sub">暖肤质 + 短裤</span>
-              </button>
-              <button class="card-btn" data-mat="dark_clay">
-                <span>深灰雕塑泥</span>
-                <span class="card-sub">高光体块感</span>
-              </button>
-            </div>
-            <label class="toggle-row">
-              <span>叠加结构线框 (Wireframe)</span>
-              <input type="checkbox" id="chk-wireframe" />
-            </label>
-            <div class="section-label">服装 · 独立穿衣人偶模型（含鞋）</div>
-            <div class="grid-2" id="outfit-grid">
-              <button class="card-btn active" data-outfit="none">
-                <span>不穿衣服</span>
-                <span class="card-sub">裸模 · 按上方材质</span>
-              </button>
-              <button class="card-btn" data-outfit="tee_shorts">
-                <span>休闲短袖 + 短裤</span>
-                <span class="card-sub">圆领短袖 · 短裤 · 运动鞋</span>
-              </button>
-              <button class="card-btn" data-outfit="longsleeve_pants">
-                <span>休闲长袖 + 长裤</span>
-                <span class="card-sub">长袖 · 直筒裤 · 休闲鞋</span>
-              </button>
-              <button class="card-btn" data-outfit="suit">
-                <span>修身西装</span>
-                <span class="card-sub">衬衫 · 领带 · 驳领西装 · 皮鞋</span>
-              </button>
-              <button class="card-btn" data-outfit="uniform">
-                <span>学院制服 + 百褶裙</span>
-                <span class="card-sub">衬衣 · 针织背心 · 短裙 · 乐福鞋</span>
-              </button>
-              <button class="card-btn" data-outfit="formal">
-                <span>正装（按性别）</span>
-                <span class="card-sub">男穿西装 · 女穿学院制服</span>
-              </button>
-            </div>
-            <div class="section-label">绘画辅助 · 明暗研究</div>
-            <div class="grid-4" id="study-mode-grid">
-              <button class="mini-btn active" data-study="0" title="正常光影渲染">写实</button>
-              <button class="mini-btn" data-study="2" title="只保留亮部 / 暗部两个色阶（明暗交界线）">二分明暗</button>
-              <button class="mini-btn" data-study="3" title="亮 / 灰 / 暗 三个色阶">三分明暗</button>
-              <button class="mini-btn" data-study="-1" title="纯剪影，检查动态线与外形可读性">剪影</button>
-            </div>
-            <div class="slider-row" title="调整明暗交界线的位置（仅二分/三分模式）">
-              <div class="slider-head"><span>明暗分界阈值</span><span id="val-study-threshold">0.22</span></div>
-              <input type="range" id="rng-study-threshold" min="0.05" max="0.6" step="0.01" value="0.22" />
-            </div>
-            <label class="toggle-row">
-              <span>外轮廓描线</span>
-              <input type="checkbox" id="chk-outline" />
-            </label>
-            <div class="slider-row">
-              <div class="slider-head"><span>描线粗细</span><span id="val-outline-width">1.0×</span></div>
-              <input type="range" id="rng-outline-width" min="0.4" max="3" step="0.1" value="1" />
-            </div>
-            <div class="section-label">渲染质量</div>
-            <div class="grid-3" id="quality-grid" title="卡顿时选「流畅」；导出图片始终按设备原生分辨率（或 2×/3×）渲染，不受影响">
-              <button class="mini-btn" data-quality="smooth">流畅</button>
-              <button class="mini-btn active" data-quality="balanced">均衡</button>
-              <button class="mini-btn" data-quality="high">高清</button>
-            </div>
-            <div class="slider-row" title="把 Blender 原始高精雕刻（多级细分第 3 级）的肌肉沟壑烘焙到贴图；0 = 关闭">
-              <div class="slider-head"><span>雕刻细节 / 肌肉沟壑强度</span><span id="val-detail">130%</span></div>
-              <input type="range" id="rng-detail" min="0" max="2" step="0.05" value="1.3" />
-            </div>
-            <label class="toggle-row" title="屏幕空间环境光遮蔽：加深腋下、指缝、肌肉交界与脚底接触阴影（低端手机卡顿可关闭）">
-              <span>环境光遮蔽 (AO)</span>
-              <input type="checkbox" id="chk-ao" checked />
-            </label>
-            <div class="slider-row">
-              <div class="slider-head"><span>AO 强度</span><span id="val-ao">90%</span></div>
-              <input type="range" id="rng-ao" min="0" max="1.5" step="0.05" value="0.9" />
-            </div>
+            <section class="panel-section">
+              <div class="section-label">人偶材质（未穿衣时）</div>
+              <div class="grid-2" id="material-preset-grid">
+                <button class="card-btn active" data-mat="plaster_shorts">
+                  <span>石膏 + 运动短裤</span>
+                  <span class="card-sub">默认 · 素描肌理清晰</span>
+                </button>
+                <button class="card-btn" data-mat="pure_plaster">
+                  <span>纯白素描石膏</span>
+                  <span class="card-sub">无服装色块</span>
+                </button>
+                <button class="card-btn" data-mat="realistic_skin">
+                  <span>自然写实肤色</span>
+                  <span class="card-sub">暖肤质 + 短裤</span>
+                </button>
+                <button class="card-btn" data-mat="dark_clay">
+                  <span>深灰雕塑泥</span>
+                  <span class="card-sub">高光体块感</span>
+                </button>
+              </div>
+              <label class="toggle-row">
+                <span>叠加结构线框 (Wireframe)</span>
+                <input type="checkbox" id="chk-wireframe" />
+              </label>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-label">明暗研究</div>
+              <div class="grid-4 seg" id="study-mode-grid">
+                <button class="mini-btn active" data-study="0" title="正常光影渲染">写实</button>
+                <button class="mini-btn" data-study="2" title="只保留亮部 / 暗部两个色阶（明暗交界线）">二分明暗</button>
+                <button class="mini-btn" data-study="3" title="亮 / 灰 / 暗 三个色阶">三分明暗</button>
+                <button class="mini-btn" data-study="-1" title="纯剪影，检查动态线与外形可读性">剪影</button>
+              </div>
+              <div class="slider-row" id="study-threshold-row" title="调整明暗交界线的位置（仅二分/三分模式）">
+                <div class="slider-head"><span>明暗分界阈值</span><span id="val-study-threshold">0.22</span></div>
+                <input type="range" id="rng-study-threshold" min="0.05" max="0.6" step="0.01" value="0.22" />
+              </div>
+              <label class="toggle-row">
+                <span>外轮廓描线</span>
+                <input type="checkbox" id="chk-outline" />
+              </label>
+              <div class="slider-row" id="outline-width-row">
+                <div class="slider-head"><span>描线粗细</span><span id="val-outline-width">1.0×</span></div>
+                <input type="range" id="rng-outline-width" min="0.4" max="3" step="0.1" value="1" />
+              </div>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-label">构图与参考</div>
+              <label class="toggle-row">
+                <span>三分法构图线</span>
+                <input type="checkbox" id="chk-thirds" />
+              </label>
+              <div class="toggle-row">
+                <span>参考照片叠加（不会被导出）</span>
+              </div>
+              <div class="grid-2">
+                <button class="mini-btn btn-pad" id="btn-ref-load">导入照片</button>
+                <button class="mini-btn btn-pad" id="btn-ref-clear" disabled>移除</button>
+              </div>
+              <input type="file" id="file-ref-image" accept="image/*" style="display:none;" />
+              <div class="slider-row" id="ref-opacity-row">
+                <div class="slider-head"><span>照片不透明度</span><span id="val-ref-opacity">45%</span></div>
+                <input type="range" id="rng-ref-opacity" min="0.05" max="1" step="0.05" value="0.45" />
+              </div>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-label">渲染质量</div>
+              <div class="grid-3 seg" id="quality-grid" title="卡顿时选「流畅」；导出图片始终按设备原生分辨率（或 2×/3×）渲染，不受影响">
+                <button class="mini-btn" data-quality="smooth">流畅</button>
+                <button class="mini-btn active" data-quality="balanced">均衡</button>
+                <button class="mini-btn" data-quality="high">高清</button>
+              </div>
+              <div class="slider-row" title="把 Blender 原始高精雕刻（多级细分第 3 级）的肌肉沟壑烘焙到贴图；0 = 关闭">
+                <div class="slider-head"><span>雕刻细节 / 肌肉沟壑强度</span><span id="val-detail">130%</span></div>
+                <input type="range" id="rng-detail" min="0" max="2" step="0.05" value="1.3" />
+              </div>
+              <label class="toggle-row" title="屏幕空间环境光遮蔽：加深腋下、指缝、肌肉交界与脚底接触阴影（低端手机卡顿可关闭）">
+                <span>环境光遮蔽 (AO)</span>
+                <input type="checkbox" id="chk-ao" checked />
+              </label>
+              <div class="slider-row" id="ao-strength-row">
+                <div class="slider-head"><span>AO 强度</span><span id="val-ao">90%</span></div>
+                <input type="range" id="rng-ao" min="0" max="1.5" step="0.05" value="0.9" />
+              </div>
+            </section>
           </div>
         </div>
       </div>

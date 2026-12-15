@@ -487,10 +487,7 @@ async function bootstrap() {
     joints.setGizmoVisible(false);
     lighting.setGizmoVisible(false);
   }
-  if (params.get('open_tab')) {
-    ui.studioDrawer.classList.add('open');
-    ui.switchDrawerTab(params.get('open_tab'));
-  }
+  if (params.get('open_tab')) ui.openPanel(params.get('open_tab'));
 
   // Auto-restore last session only on clean URL (never interfere with ?selftest=1 or debug params)
   const AUTOSAVE_KEY = 'posestudio_autosave_v7';
@@ -606,6 +603,8 @@ async function bootstrap() {
       joints.setGizmoVisible(!hidden && document.getElementById('chk-gizmo').checked);
       lighting.setGizmoVisible(!hidden && document.getElementById('chk-light-gizmo').checked);
     } else if (key === 'escape') {
+      // close the topmost popover / side panel first; only then drop the selection
+      if (ui.dismissTopmost()) return;
       if (joints.handFocusSide && !joints.selectedBoneName) {
         joints.exitHandFocus();
       } else {
