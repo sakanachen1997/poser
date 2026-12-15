@@ -2542,6 +2542,40 @@ async function runSelfTest(ctx) {
       M.removeFigure(B.id);
       C.enforceLocks();
       if (A.contacts.length) throw new Error('Contact lock: deleting the target figure left the contact behind');
+      // 10. palm side from hand chirality: with a fist the fingers curl toward the palm on both hands of both
+      //     models (studio_female's relaxed middle finger bends slightly backward, which flipped the old guess), and a
+      //     female hand placed on a male shoulder lands palm-down, not with the back of the hand
+      const Fm = await M.addFigure('studio_female');
+      M.setActiveFigure(A.id);
+      Fm.contacts = [];
+      const fist = HAND_PRESETS.find((h) => h.id === 'fist');
+      for (const f of [A, Fm]) {
+        M.resetFigurePose(f);
+        applyHandState(f, 'both', fist.fingers, fist.spread);
+        f.rootGroup.updateMatrixWorld(true);
+        for (const s of ['l', 'r']) {
+          const pf = C._palmFrame(f, s);
+          const name = (re) => Object.keys(f.bones).find((n) => re.test(n) && n.endsWith(`_${s}`));
+          const curl = f.bones[name(/^middle_03/)].getWorldPosition(new THREE.Vector3()).sub(f.bones[name(/^middle_01/)].getWorldPosition(new THREE.Vector3())).dot(pf.palm);
+          if (curl < 0.02) throw new Error(`Palm side wrong on ${f.modelKey} hand_${s}: fist curls ${(curl * 100).toFixed(1)} cm toward the computed palm`);
+        }
+        M.resetFigurePose(f);
+      }
+      A.rootGroup.position.set(0, 0, 0);
+      A.rootGroup.rotation.y = 0;
+      Fm.rootGroup.position.set(-0.15, 0, 0.5);
+      Fm.rootGroup.rotation.y = Math.PI;
+      M.snapFeetToGround(A);
+      M.snapFeetToGround(Fm);
+      const shA = shoulderHit(A, 'l');
+      const rf = C.touchAndLock(Fm, 'hand_r', shA);
+      const pfF = C._palmFrame(Fm, 'r');
+      v109.femalePalmFacing = +(-pfF.palm.dot(shA.normal)).toFixed(2);
+      const ef = C.contactError(Fm, C.getContact(Fm, 'hand_r'));
+      if (!rf.ok || !rf.locked || v109.femalePalmFacing < 0.8 || ef.posMm > 5) {
+        throw new Error(`Female palm on male shoulder: ${rf.message} facing=${v109.femalePalmFacing} err=${ef.posMm.toFixed(1)} mm`);
+      }
+      M.removeFigure(Fm.id);
       A.contacts = [];
       M.setActiveFigure(A.id);
       A.rootGroup.position.set(0, 0, 0);

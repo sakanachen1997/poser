@@ -294,15 +294,10 @@ export class ContactTools {
     const width = thumb.length();
     thumb.addScaledVector(fingers, -thumb.dot(fingers)).normalize();
     const palm = new THREE.Vector3().crossVectors(fingers, thumb).normalize();
-    // 方向：掌心一侧 = 手指弯向的一侧（中指末节相对中指根的偏移）；手指几乎伸直时按左右手的镜像关系判定
-    // （fingers × thumb 在右手指向手背、在左手指向掌心，实测于 A-Pose 放松手）
-    const tip = fig.bones[find(/^middle_03/)];
-    const curl = tip ? wp(tip).sub(m).dot(palm) : 0;
-    if (Math.abs(curl) > 0.004) {
-      if (curl < 0) palm.negate();
-    } else if (side === 'r') {
-      palm.negate();
-    }
+    // 方向只由左右手的旋向决定：fingers × thumb 在右手指向手背、在左手指向掌心（8 个模型族握拳时全部验证）。
+    // v10.9 之前先看「中指弯向哪一侧」，但 studio_female 放松时中指微微反翘（往手背 8 mm），掌心被判成手背，
+    // 触碰时手背贴到对方身上、手腕拧成怪姿势。旋向与手指弯曲无关，指根位置也不随手指动作变化。
+    if (side === 'r') palm.negate();
     const palmCenter = h.clone().lerp(m, 0.55).addScaledVector(palm, width * 0.28);
     return { fingers, thumb, palm, palmCenter };
   }

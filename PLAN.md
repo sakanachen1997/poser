@@ -1291,3 +1291,10 @@ v10.5 的「触碰表面」是一次性的：IK 把手掌 / 脚底贴上去就�
 - `?selftest=1` 新增 v10.9 检查（两个 `studio_male` 面对面，A 的右掌放到 B 的左肩上，所有步骤每步都要求接触点误差 < 5 mm、掌心法线偏离 < 10°）：B 分 8 帧转 23°、拖 B 的左手 6 帧、拖 B 的肩 4 帧、B 平移 8 cm、B 套 `hero_hips`、B 肩宽 115% + 躯干 110%、拖 A 自己的胸口 4 帧；同一只手不能锁到自己的前臂上；快照里有接触且不含运行时缓存；撤销 / 重做 / 再撤销接触正确恢复并贴合；B 的右手再搭到 A 的左肩（循环）后 A 转 7°，两边都 < 5 mm；沿肩往脖子滑 3 cm 后重新锚定且贴合；隐藏 B → 暂停，恢复 → 贴合；删除 B → A 的接触被清掉。
 - 实测：`lockMaxErrMm: 1.54`、`lockMaxTiltDeg: 6.2`、`lockEnforceMs: 9.3`（浏览器实时；无头 Edge 的虚拟时间下记为 0。含套预设、改比例这类大跳变的平均，拖动中每帧约 2–8 ms，静止约 0.1 ms）、`lockCycleErrMm: 1.79`、`lockSlideErrMm: 0.01`。`tools/verify_app.py` 全部 PASS，原有指标全部不变（`stressStretchCm: 4.17`、`unclamped170StretchCm: 3.92`、`helperWeightJump: 0.31`、`clothedReachHighStretchCm: 3.29`、`seatContactVerts: 45`、`palmTouchErrMm: 11`、`proportionStressStretchCm: 2.8` 等与 v10.8 同一台机器上的基线逐项相同；`photoPoseMeanDeg` 20.8，基线 21.1，属已知浮动）。
 - 交互（内置浏览器，`?dual_action=1`）：选右腕 →「触碰表面…」→ 点另一人偶的肩：贴合、锁定、链条标记、列表出现「人偶 1 右手 → 人偶 2 的左肩」；全身选中 B 在视口拖动 8 cm → 误差 0.13 mm；朝向滑杆转 22° → 1.4 mm、掌心夹角 2.5°（手指在表面内顺着转）；Ctrl+Z 恢复；拖被锁定的手 → 沿肩滑动；三处重心开关同步。
+
+### 49.7 修正：掌心朝向判反（studio_female）
+- **现象**：女性人偶触碰男性时，贴到对方身上的是手背，手腕被拧成很怪的形状；男性触碰女性正常。
+- **原因**：`_palmFrame` 判断掌心朝哪一侧时，先看"中指末节弯向哪一侧"（超过 4 mm 就以它为准），手指几乎伸直时才用左右手的旋向。`studio_female` 放松时中指微微反翘，往手背方向 7.9 mm，掌心被判成手背；`placeLimbOn` 于是把手背压向表面，锁定后的相对朝向也是错的。
+- **改法**：只用旋向判定——`fingers × thumb` 在右手指向手背、在左手指向掌心。它与手指弯曲无关，指根位置也不随手指动作变化。8 个模型族（`studio_*`、`male / female`、`*_pro`、`*_anat`）在 A-Pose 放松手和握拳时逐一核对：握拳时手指都弯向这个规则给出的掌心（2.2–7.7 cm），只有 `studio_female` 放松手的"弯曲方向"与之相反。
+- **影响**：男性和其他模型的判定结果不变（`palmTouchErrMm` 仍为 11）。**已经锁定的错误接触不会自动更正**，需要选中那只手重新「触碰表面…」。
+- `?selftest=1` 新增：两种人偶的双手握拳时手指都弯向判定的掌心（> 2 cm）；`studio_female` 右手放到 `studio_male` 左肩上，掌心朝向表面 > 0.8。实测 `femalePalmFacing: 0.99`（改动前约为 −0.9），`tools/verify_app.py` 全部 PASS，其余指标不变。
