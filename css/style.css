@@ -133,6 +133,38 @@ body {
   background: rgba(255, 200, 70, 0.95);
 }
 
+.joint-handle.contact-locked {
+  border-color: #22d3ee;
+  background: rgba(34, 211, 238, 0.3);
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.35), 0 0 10px rgba(34, 211, 238, 0.7);
+}
+
+/* 接触锁定：右上角链条小圆章 */
+.joint-handle.contact-locked::before {
+  content: '';
+  position: absolute;
+  right: -11px;
+  top: -11px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 1px solid #a5f3fc;
+  background: #0891b2 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1'/%3E%3Cpath d='M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1'/%3E%3C/svg%3E") center / 10px no-repeat;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.joint-handle.contact-locked.contact-miss {
+  border-color: #ff5a36;
+  background: rgba(255, 90, 54, 0.3);
+  box-shadow: 0 0 0 3px rgba(255, 90, 54, 0.4), 0 0 10px rgba(255, 90, 54, 0.75);
+}
+
+.joint-handle.contact-locked.contact-miss::before {
+  background-color: #dc2626;
+  border-color: #fecaca;
+}
+
 .joint-handle .joint-tag {
   position: absolute;
   left: 50%;
@@ -1803,4 +1835,70 @@ input[type="range"] {
     white-space: normal;
     width: calc(100vw - 24px);
   }
+}
+
+/* v10.9 接触与放置（姿势面板）：接触锁定列表 */
+.contact-section {
+  margin-top: 10px;
+}
+
+.contact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0 6px;
+}
+
+.contact-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px 5px 8px;
+  border-radius: 8px;
+  background: rgba(34, 211, 238, 0.1);
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.contact-item.miss {
+  background: rgba(255, 90, 54, 0.1);
+  border-color: rgba(255, 90, 54, 0.5);
+}
+
+.contact-item.suspended {
+  opacity: 0.6;
+}
+
+.contact-item .ci-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.contact-item .ci-state {
+  font-size: 11px;
+  opacity: 0.8;
+  white-space: nowrap;
+}
+
+.contact-item .ci-x {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.contact-item .ci-x:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.mini-btn.contact-unlock-btn {
+  border-color: rgba(34, 211, 238, 0.6);
 }

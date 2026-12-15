@@ -78,6 +78,13 @@
                 <circle cx="12" cy="12" r="2.6" />
               </svg>
             </button>
+            <button id="btn-com-view" class="view-tool" title="重心与支撑面：橙点 = 重心，绿色 = 支撑面（投影在外变红 = 站不稳）" aria-label="显示重心与支撑面" aria-pressed="false">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="7" r="3" />
+                <path d="M12 10v7" stroke-dasharray="2 2" />
+                <ellipse cx="12" cy="19" rx="7" ry="2.4" />
+              </svg>
+            </button>
             <button id="btn-home-view" class="view-tool" title="复位镜头 (0 / Home)" aria-label="复位镜头">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 11l9-7 9 7" />
@@ -303,7 +310,8 @@
             <button id="btn-joint-gizmo" class="mini-btn" style="display:none;" title="在视口显示/隐藏三色旋转环 (R)">旋转环 <kbd>R</kbd></button>
             <button id="btn-pelvis-mode" class="mini-btn" style="display:none;" title="拖动骨盆方框时：移动重心 / 旋转骨盆">拖动：旋转</button>
             <button id="btn-joint-pin" class="mini-btn" style="display:none;" title="钉住后，拖动其他关节时这只手/脚保持不动（也可双击关节点切换）">钉住</button>
-            <button id="btn-joint-touch" class="mini-btn" style="display:none;" title="再点视口里的任意表面（另一个人偶、自己身上、道具、地面），手掌 / 脚底贴上去">触碰表面…</button>
+            <button id="btn-joint-touch" class="mini-btn" style="display:none;" title="再点视口里的任意表面（另一个人偶、自己身上、道具、地面），手掌 / 脚底贴上去并锁定接触">触碰表面…</button>
+            <button id="btn-joint-unlock" class="mini-btn contact-unlock-btn" style="display:none;" title="解除这只手 / 脚的接触锁定（之后不再跟随目标）">解除接触</button>
             <button id="btn-joint-hand-focus" class="mini-btn" style="display:none;" title="聚焦手部并显示 15 个指节控制点">调整手指</button>
             <button id="btn-joint-hand-props" class="mini-btn" style="display:none;" title="打开道具面板，选一件拿在这只手上">手持道具</button>
           </div>
@@ -481,6 +489,16 @@
               <button id="btn-pose-flip" class="mini-btn btn-pad" title="当前人偶整个姿势左右翻转">全身镜像</button>
             </div>
             <button id="btn-photo-pose" class="mini-btn btn-pad photo-pose-btn" title="从一张照片识别人物姿势并套用到当前人偶（离线识别）">从照片识别姿势…</button>
+            <section class="panel-section contact-section">
+              <div class="section-label">接触与放置</div>
+              <label class="toggle-row" title="按人体节段质量算出的重心（橙点）投影到地面；绿色区域 = 贴地部位围成的支撑面。投影落在支撑面外（变红）说明这个姿势站不稳">
+                <span>显示重心与支撑面</span>
+                <input type="checkbox" id="chk-com-pose" />
+              </label>
+              <div id="contact-list" class="contact-list"></div>
+              <div id="contact-empty" class="card-sub hint">选中手腕 / 脚踝 → 浮动条「触碰表面…」→ 点另一个人偶、道具或地面：手掌 / 脚底贴上去并<b>锁定</b>，之后调整任何一方都保持贴合。</div>
+              <button id="btn-contact-clear" class="mini-btn btn-pad" style="display:none;" title="解除场景里全部接触锁定">全部解除</button>
+            </section>
             <div class="pane-sticky">
               <div id="pose-category-tabs" class="pill-filter-row"></div>
               <div class="slider-row" id="pose-blend-row" title="在原姿势与所选预设之间 0%–120% 实时混合" style="display:none;">

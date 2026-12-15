@@ -377,6 +377,7 @@ export class JointController {
     // Pinned end effectors stay put while OTHER joints are dragged in linked (IK) mode.
     this.pins = { hand_l: false, hand_r: false, foot_l: true, foot_r: true };
     this._drag = null;
+    this.contactLocks = null; // v10.9：ContactTools（接触锁定），main.js 里接上
 
     this.transformControls = new TransformControls(studioScene.camera, studioScene.canvas);
     this.transformControls.setMode('rotate');
@@ -422,6 +423,7 @@ export class JointController {
         this.mannequinMgr.updateTwistBones(fig);
       }
       fig.rootGroup.updateMatrixWorld(true);
+      if (this.contactLocks?.isLocked(fig, this.selectedBoneName)) this.contactLocks.rebaseContactRotation(fig, this.selectedBoneName);
       this.propMgr?.updateAttachedProps(this.mannequinMgr);
       if (this.onTransform) this.onTransform(this.selectedBoneName);
     });
@@ -652,6 +654,7 @@ export class JointController {
       el.setPointerCapture(e.pointerId);
 
       this.beginHandleDrag(fig, def.bone);
+      if (this.contactLocks?.isLocked(fig, def.bone)) this.contactLocks.beginSlide(fig, def.bone, e.clientX, e.clientY);
       // Grab offset so the joint does not jump to the exact pointer position on the first move
       const rect = this.studioScene.canvas.getBoundingClientRect();
       ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -674,8 +677,13 @@ export class JointController {
 
       const fig = this.mannequinMgr.getActiveFigure();
       if (!fig || !fig.bones[def.bone]) return;
+      // v10.9 被锁定接触的手 / 脚：IK 拖动 = 沿目标表面滑动；单关节旋转 = 绕接触点转（js/contact.js）
+      const locks = this.contactLocks;
+      const lockedEnd = !!(locks && locks.isLocked(fig, def.bone));
 
-      if (this.ikEnabled) {
+      if (this.ikEnabled && lockedEnd) {
+        locks.slideContact(fig, def.bone, e.clientX, e.clientY);
+      } else if (this.ikEnabled) {
         const target = pointerToTarget(e);
         if (target) this.dragHandleTo(fig, def.bone, target);
       } else if (def.bone === 'pelvis' && this.pelvisDragMove) {
@@ -688,6 +696,7 @@ export class JointController {
         this._translatePelvisWorld(fig, worldDelta);
       } else {
         this._rotateBoneScreenSpace(fig, def.bone, dx, dy);
+        if (lockedEnd) locks.rebaseContactRotation(fig, def.bone);
       }
 
       if (this.onTransform) this.onTransform(def.bone);
@@ -2259,6 +2268,7 @@ export class JointController {
       this.mannequinMgr.updateTwistBones(fig);
     }
     fig.rootGroup.updateMatrixWorld(true);
+    if (this.contactLocks?.isLocked(fig, this.selectedBoneName)) this.contactLocks.rebaseContactRotation(fig, this.selectedBoneName);
     this.propMgr?.updateAttachedProps(this.mannequinMgr);
   }
 
@@ -2421,8 +2431,15 @@ export class JointController {
       item.el.style.display = 'none';
     }
 
+    // v10.9 接触锁定的手 / 脚：青色链环；够不到时红色
+    const locked = {};
+    for (const c of fig.contacts || []) locked[c.bone] = c;
+
     for (const [boneName, item] of this.handleMap.entries()) {
       const { def, el } = item;
+      const lc = locked[boneName];
+      el.classList.toggle('contact-locked', !!lc);
+      el.classList.toggle('contact-miss', !!(lc && lc._state && lc._state.miss));
       if (def.detail && !this.detailVisible) {
         el.style.display = 'none';
         continue;

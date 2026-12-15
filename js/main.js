@@ -204,7 +204,12 @@ async function bootstrap() {
   let joints = null;
   let contact = null;
 
-  const captureSnapshot = () => ({
+  const captureSnapshot = () => {
+    // 先把接触锁定求解到位，撤销历史 / 工程里存的是贴合后的姿势（v10.9）
+    contact?.enforceLocks();
+    return captureSnapshotRaw();
+  };
+  const captureSnapshotRaw = () => ({
     mannequins: mannequinMgr.exportAllSnapshot(),
     props: propMgr.exportSnapshot(),
     lighting: lighting.getState(),
@@ -212,6 +217,19 @@ async function bootstrap() {
 
   const applySnapshot = async (snap) => {
     if (!snap) return;
+    // 恢复过程中（人偶增删 / 换模型要 await）接触锁定暂停，全部恢复后再求解
+    if (contact) contact._suspend++;
+    try {
+      await applySnapshotInner(snap);
+    } finally {
+      if (contact) {
+        contact._suspend--;
+        contact.enforceLocks({ force: true });
+        ui?.syncContactList?.();
+      }
+    }
+  };
+  const applySnapshotInner = async (snap) => {
     if (snap.lighting) {
       lighting.setState(snap.lighting, false);
       if (ui) ui.syncLightingControls();
@@ -409,6 +427,13 @@ async function bootstrap() {
     guides,
     contact,
   });
+  // 接触锁定（v10.9）：拖动 / 旋转被锁定的手脚时由 contact 接管；接触增删时刷新列表与浮动条
+  joints.contactLocks = contact;
+  contact.onContactsChanged = (message) => {
+    ui.syncContactList?.(true);
+    ui.syncJointBar();
+    if (message) ui.showToast(message, 4000);
+  };
 
   const params = new URLSearchParams(window.location.search);
   const initModelParam = params.get('model');
@@ -993,6 +1018,8 @@ async function bootstrap() {
     requestAnimationFrame(animate);
     studioScene.update();
     const now = performance.now();
+    // 接触锁定：任何操作改了姿势 / 位置后，锁定的手脚在这一帧渲染前回到目标上（没有接触时立即返回）
+    if (contact.enforceLocks()) ui.syncContactList?.();
     const { camChanged, sceneChanged } = sceneSignature();
     if (sceneChanged) {
       studioScene.renderer.shadowMap.needsUpdate = true;
@@ -2355,6 +2382,172 @@ async function runSelfTest(ctx) {
       M.snapFeetToGround(fig);
     }
 
+    // v10.9 contact locks: A's palm on B's shoulder stays put (within a few mm, palm flat on the skin) while B
+    // turns, B's arm / shoulder is dragged, B moves, gets a preset and new proportions, and A's own spine is dragged;
+    // survives snapshot + undo / redo; two figures holding each other converge; sliding re-anchors; a hidden target
+    // pauses the lock, a deleted one removes it; the same arm cannot be a target.
+    const v109 = {};
+    {
+      const M = ctx.mannequinMgr;
+      const C = ctx.contact;
+      const J = ctx.joints;
+      const A = figClean;
+      if (M.figures.length >= 4) M.removeFigure(M.figures.find((f) => f !== A).id);
+      const B = await M.addFigure('studio_male');
+      M.setActiveFigure(A.id);
+      for (const f of [A, B]) {
+        f.contacts = [];
+        M.resetFigurePose(f);
+      }
+      A.rootGroup.position.set(0, 0, 0);
+      A.rootGroup.rotation.y = 0;
+      B.rootGroup.position.set(0.15, 0, 0.5);
+      B.rootGroup.rotation.y = Math.PI;
+      M.snapFeetToGround(A);
+      M.snapFeetToGround(B);
+      // the top of a figure's shoulder, hit from above (same result object as clicking it in the viewport)
+      const shoulderHit = (fig, s) => {
+        fig.rootGroup.updateMatrixWorld(true);
+        const top = fig.bones[`clavicle_${s}`].getWorldPosition(new THREE.Vector3()).lerp(fig.bones[`upperarm_${s}`].getWorldPosition(new THREE.Vector3()), 0.6);
+        top.y += 0.4;
+        const ray = new THREE.Ray(top, new THREE.Vector3(0, -1, 0));
+        C.raycaster.ray.copy(ray);
+        C.raycaster.far = 2;
+        const h = C.raycaster.intersectObject(fig.skinnedMesh, false)[0];
+        if (!h) throw new Error(`Contact lock: no shoulder under the ray on ${fig.id}`);
+        return C._hitInfo(h, ray, 'test', { kind: 'figure', fig });
+      };
+      const r = C.touchAndLock(A, 'hand_r', shoulderHit(B, 'l'));
+      if (!r.ok || !r.locked) throw new Error(`Contact lock: touchAndLock failed: ${r.message}`);
+      const c = C.getContact(A, 'hand_r');
+      let worstPos = 0;
+      let worstTilt = 0;
+      let msSum = 0;
+      let msN = 0;
+      const check = (name, fig = A, cc = c) => {
+        fig.rootGroup.updateMatrixWorld(true);
+        const t = performance.now();
+        C.enforceLocks();
+        msSum += performance.now() - t;
+        msN++;
+        const e = C.contactError(fig, cc);
+        if (!e || e.posMm > 5 || e.tiltDeg > 10) {
+          throw new Error(`Contact lock after ${name}: ${e ? `${e.posMm.toFixed(1)} mm, palm tilt ${e.tiltDeg.toFixed(1)} deg` : 'target lost'}`);
+        }
+        worstPos = Math.max(worstPos, e.posMm);
+        worstTilt = Math.max(worstTilt, e.tiltDeg);
+        return e;
+      };
+      check('lock');
+      // 1. turn B (as a drag: 8 frames, 23 deg in all)
+      for (let i = 0; i < 8; i++) {
+        B.rootGroup.rotation.y += 0.05;
+        check('turning B');
+      }
+      // 2. drag B's left hand (the touched shoulder rises / rotates with it), then B's shoulder handle
+      J.beginHandleDrag(B, 'hand_l');
+      const hB = J.handleWorldPosition(B, 'hand_l');
+      for (let i = 1; i <= 6; i++) {
+        J.dragHandleTo(B, 'hand_l', hB.clone().add(new THREE.Vector3(0.03 * i, 0.05 * i, 0.02 * i)));
+        check("dragging B's arm");
+      }
+      J._drag = null;
+      J.beginHandleDrag(B, 'upperarm_l');
+      const sB = J.handleWorldPosition(B, 'upperarm_l');
+      for (let i = 1; i <= 4; i++) {
+        J.dragHandleTo(B, 'upperarm_l', sB.clone().add(new THREE.Vector3(0, 0.008 * i, -0.005 * i)));
+        check("dragging B's shoulder");
+      }
+      J._drag = null;
+      // 3. move B 8 cm sideways
+      for (let i = 0; i < 4; i++) {
+        B.rootGroup.position.x += 0.02;
+        check('moving B');
+      }
+      // 4. preset and proportions on B
+      applyPosePreset(M, B, 'hero_hips', J);
+      check('preset on B');
+      M.setFigureProportions(B, { shoulders: 1.15, torso: 1.1 });
+      check('proportions on B');
+      // 5. drag A's own chest
+      J.beginHandleDrag(A, 'spine_03');
+      const hs = J.handleWorldPosition(A, 'spine_03');
+      for (let i = 1; i <= 4; i++) {
+        J.dragHandleTo(A, 'spine_03', hs.clone().add(new THREE.Vector3(0.01 * i, -0.005 * i, 0.012 * i)));
+        check("dragging A's chest");
+      }
+      J._drag = null;
+      v109.lockMaxErrMm = +worstPos.toFixed(2);
+      v109.lockMaxTiltDeg = +worstTilt.toFixed(1);
+      v109.lockEnforceMs = +(msSum / msN).toFixed(2);
+      // the same arm cannot be the target
+      const fa = A.bones.lowerarm_r.getWorldPosition(new THREE.Vector3()).lerp(A.bones.hand_r.getWorldPosition(new THREE.Vector3()), 0.4);
+      const fRay = new THREE.Ray(fa.clone().add(new THREE.Vector3(0, 0, 0.4)), new THREE.Vector3(0, 0, -1));
+      C.raycaster.ray.copy(fRay);
+      const fh = C.raycaster.intersectObject(A.skinnedMesh, false)[0];
+      if (fh && C._lockAllowed(A, 'hand_r', C._hitInfo(fh, fRay, 'self', { kind: 'figure', fig: A })).ok) {
+        throw new Error('Contact lock: the hand was allowed to lock onto its own forearm');
+      }
+      // 6. snapshot + undo / redo
+      const snapLocked = ctx.captureSnapshot();
+      const poseA = snapLocked.mannequins.figures.find((f) => f.id === A.id).pose;
+      if (!poseA.contacts || poseA.contacts.length !== 1 || !poseA.contacts[0].target?.meshKey || '_last' in poseA.contacts[0]) {
+        throw new Error(`Contact lock: snapshot contacts wrong: ${JSON.stringify(poseA.contacts)}`);
+      }
+      ctx.history.push(snapLocked);
+      B.rootGroup.rotation.y -= 0.15;
+      ctx.history.push(ctx.captureSnapshot());
+      C.unlockAll();
+      ctx.history.push(ctx.captureSnapshot());
+      await ctx.applySnapshot(ctx.history.undo());
+      const cu = C.getContact(A, 'hand_r');
+      if (!cu) throw new Error('Contact lock: undo did not bring the contact back');
+      check('undo', A, cu);
+      await ctx.applySnapshot(ctx.history.redo());
+      if (A.contacts.length) throw new Error('Contact lock: redo did not remove the contact again');
+      await ctx.applySnapshot(ctx.history.undo());
+      const c2 = C.getContact(A, 'hand_r');
+      check('undo again', A, c2);
+      // 7. two figures holding each other (cycle): B's right hand on A's left shoulder, then A turns a bit
+      const rb = C.touchAndLock(B, 'hand_r', shoulderHit(A, 'l'));
+      if (!rb.ok || !rb.locked) throw new Error(`Contact lock: second lock failed: ${rb.message}`);
+      const cb = C.getContact(B, 'hand_r');
+      A.rootGroup.rotation.y += 0.12;
+      const tc = performance.now();
+      for (let i = 0; i < 3; i++) C.enforceLocks();
+      v109.lockCycleMs = +((performance.now() - tc) / 3).toFixed(1);
+      const ea = C.contactError(A, c2);
+      const eb = C.contactError(B, cb);
+      v109.lockCycleErrMm = +Math.max(ea.posMm, eb.posMm).toFixed(2);
+      if (v109.lockCycleErrMm > 5) throw new Error(`Contact lock: mutual holds did not converge (${ea.posMm.toFixed(1)} / ${eb.posMm.toFixed(1)} mm)`);
+      C.unlockContact(B, 'hand_r', { silent: true });
+      // 8. slide along B's shoulder toward the neck: re-anchored, still on the skin
+      const triBefore = c2.target.tri.join();
+      const neck = B.bones.neck_01.getWorldPosition(new THREE.Vector3());
+      const F0 = C._anchorFrame(c2.target);
+      const along = neck.clone().sub(F0.p);
+      along.addScaledVector(F0.n, -along.dot(F0.n)).setLength(0.03);
+      const g = F0.p.clone().add(along);
+      C.slideContactRay(A, 'hand_r', new THREE.Ray(g.clone().addScaledVector(F0.n, 0.3), F0.n.clone().negate()));
+      const cs = C.getContact(A, 'hand_r');
+      if (cs.target.tri.join() === triBefore) throw new Error('Contact lock: sliding did not move the contact');
+      v109.lockSlideErrMm = +check('slide', A, cs).posMm.toFixed(2);
+      // 9. hidden target pauses the lock; deleted target removes it
+      M.setFigureVisible(B, false);
+      B.rootGroup.rotation.y += 0.3;
+      C.enforceLocks();
+      if (!cs._state || !cs._state.suspended) throw new Error('Contact lock: hidden target did not pause the lock');
+      M.setFigureVisible(B, true);
+      check('unhide', A, cs);
+      M.removeFigure(B.id);
+      C.enforceLocks();
+      if (A.contacts.length) throw new Error('Contact lock: deleting the target figure left the contact behind');
+      A.contacts = [];
+      M.setActiveFigure(A.id);
+      A.rootGroup.position.set(0, 0, 0);
+      A.rootGroup.rotation.y = 0;
+    }
+
     ctx.mannequinMgr.resetFigurePose(figClean);
     ctx.joints.clearSelection();
     ctx.studioScene.update();
@@ -2393,6 +2586,7 @@ async function runSelfTest(ctx) {
       ...v105,
       ...v107,
       ...v108,
+      ...v109,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';

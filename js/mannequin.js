@@ -3833,7 +3833,7 @@ export class MannequinManager {
 
     this.figures[idx] = nextFig;
     this.scene.add(nextFig.rootGroup);
-    this.applyFigurePose(nextFig, savedPose, { ignoreRoot: true });
+    this.applyFigurePose(nextFig, savedPose, { ignoreRoot: true, contacts: true });
     this.snapFeetToGround(nextFig);
     this.updateSelectionHighlight(this.wholeSelectedFigureId);
     return nextFig;
@@ -4295,11 +4295,20 @@ export class MannequinManager {
       proportions: { ...(fig.proportions || defaultProportions()) },
       pelvisOffset,
       deltas,
+      // v10.9 接触锁定（js/contact.js）；以 _ 开头的是运行时缓存，不保存
+      contacts: JSON.parse(JSON.stringify(fig.contacts || [], (k, v) => (k.startsWith('_') ? undefined : v))),
     };
   }
 
-  applyFigurePose(fig, poseData, { ignoreRoot = false } = {}) {
+  /**
+   * opts.contacts：同时恢复接触锁定（撤销 / 工程快照、换模型时为 true；套用姿势文件、预设混合、复制人偶时不带过来，
+   * 因为里面引用的是别的场景 / 别的人偶）。
+   */
+  applyFigurePose(fig, poseData, { ignoreRoot = false, contacts = false } = {}) {
     if (!fig || !poseData) return;
+    if (contacts) {
+      fig.contacts = Array.isArray(poseData.contacts) ? JSON.parse(JSON.stringify(poseData.contacts)) : [];
+    }
     if (typeof poseData.visible === 'boolean') {
       this.setFigureVisible(fig, poseData.visible);
     }
@@ -4567,7 +4576,7 @@ export class MannequinManager {
       this.outfitKey = snap.outfitKey;
     }
     for (let i = 0; i < this.figures.length && i < snap.figures.length; i++) {
-      this.applyFigurePose(this.figures[i], snap.figures[i].pose);
+      this.applyFigurePose(this.figures[i], snap.figures[i].pose, { contacts: true });
       if (typeof snap.figures[i].visible === 'boolean') {
         this.setFigureVisible(this.figures[i], snap.figures[i].visible);
       }

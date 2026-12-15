@@ -429,8 +429,94 @@ export class StudioUI {
       }
     });
 
+    // 重心与支撑面：设置菜单、姿势面板「接触与放置」、视口右上角按钮三处开关同步（v10.9）
     const chkCom = document.getElementById('chk-com');
-    chkCom?.addEventListener('change', () => c.setComVisible(chkCom.checked));
+    const chkComPose = document.getElementById('chk-com-pose');
+    const btnComView = document.getElementById('btn-com-view');
+    const setCom = (on) => {
+      c.setComVisible(on);
+      if (chkCom) chkCom.checked = on;
+      if (chkComPose) chkComPose.checked = on;
+      if (btnComView) {
+        btnComView.classList.toggle('active', on);
+        btnComView.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+    };
+    this.setComVisible = setCom;
+    chkCom?.addEventListener('change', () => setCom(chkCom.checked));
+    chkComPose?.addEventListener('change', () => setCom(chkComPose.checked));
+    btnComView?.addEventListener('click', () => setCom(!c.comVisible));
+
+    // 接触锁定（v10.9）
+    document.getElementById('btn-joint-unlock')?.addEventListener('click', () => {
+      const fig = this.mannequinMgr.getActiveFigure();
+      const bone = this.joints.selectedBoneName;
+      if (c.unlockContact(fig, bone)) {
+        this.history.push(this.captureSnapshot());
+        this.showToast('已解除接触锁定');
+      }
+    });
+    document.getElementById('btn-contact-clear')?.addEventListener('click', () => {
+      const n = c.unlockAll();
+      if (n) {
+        this.history.push(this.captureSnapshot());
+        this.showToast(`已解除 ${n} 个接触`);
+      }
+    });
+    this.syncContactList(true);
+  }
+
+  /** 姿势面板「接触与放置」里的接触列表。force = 接触增删时重建；否则只在状态（够不到 / 暂停）变化时重建。 */
+  syncContactList(force = false) {
+    const box = document.getElementById('contact-list');
+    if (!box || !this.contact) return;
+    const items = this.contact.listContacts();
+    const sig = items
+      .map((it) => `${it.contact.id}|${it.ownerLabel}|${it.targetLabel}|${it.state?.miss ? 1 : 0}${it.state?.suspended ? 1 : 0}`)
+      .join(';');
+    if (!force && sig === this._contactSig) return;
+    this._contactSig = sig;
+    box.innerHTML = '';
+    for (const it of items) {
+      const row = document.createElement('div');
+      row.className = 'contact-item';
+      if (it.state?.miss) row.classList.add('miss');
+      if (it.state?.suspended) row.classList.add('suspended');
+      const text = document.createElement('span');
+      text.className = 'ci-text';
+      text.textContent = `${it.ownerLabel} → ${it.targetLabel}`;
+      row.appendChild(text);
+      if (it.state?.miss || it.state?.suspended) {
+        const st = document.createElement('span');
+        st.className = 'ci-state';
+        st.textContent = it.state.suspended ? '目标已隐藏' : `够不到 ${Math.round(it.state.posMm / 10)} cm`;
+        row.appendChild(st);
+      }
+      row.title = '点击选中这只手 / 脚';
+      row.addEventListener('click', () => {
+        this.mannequinMgr.setActiveFigure(it.fig.id);
+        this.joints.selectJoint(it.contact.bone);
+        this.syncGenderButtons();
+        this.syncJointBar();
+      });
+      const x = document.createElement('button');
+      x.className = 'ci-x';
+      x.textContent = '✕';
+      x.title = '解除这个接触';
+      x.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (this.contact.unlockContact(it.fig, it.contact.bone)) {
+          this.history.push(this.captureSnapshot());
+          this.showToast('已解除接触锁定');
+        }
+      });
+      row.appendChild(x);
+      box.appendChild(row);
+    }
+    const empty = document.getElementById('contact-empty');
+    if (empty) empty.style.display = items.length ? 'none' : '';
+    const clr = document.getElementById('btn-contact-clear');
+    if (clr) clr.style.display = items.length ? '' : 'none';
   }
 
   _buildSceneSlots() {
@@ -1164,6 +1250,8 @@ export class StudioUI {
       this.btnJointPin.style.display = 'none';
       const bt = document.getElementById('btn-joint-touch');
       if (bt) bt.style.display = 'none';
+      const bu = document.getElementById('btn-joint-unlock');
+      if (bu) bu.style.display = 'none';
       const bs = document.getElementById('btn-obj-sit');
       if (bs) bs.style.display = 'none';
       this.btnJointReset.style.display = 'none';
@@ -1296,6 +1384,11 @@ export class StudioUI {
     if (btnTouch) {
       btnTouch.style.display = this.contact && /^(hand|foot)_[lr]$/.test(boneName || '') ? 'inline-block' : 'none';
       btnTouch.classList.toggle('active', !!this.contact?.touchActive);
+    }
+    const btnUnlock = document.getElementById('btn-joint-unlock');
+    if (btnUnlock) {
+      const fig = this.mannequinMgr.getActiveFigure();
+      btnUnlock.style.display = this.contact && boneName && this.contact.isLocked(fig, boneName) ? 'inline-block' : 'none';
     }
     const pinned = pinnable && !!this.joints.pins[boneName];
     this.btnJointPin.textContent = pinned ? '已钉住 ✓' : '钉住';
@@ -1595,6 +1688,7 @@ export class StudioUI {
   syncGenderButtons() {
     const fig = this.mannequinMgr.getActiveFigure();
     if (!fig) return;
+    this.syncContactList?.(); // 人偶增删后列表里的「人偶 n」编号跟着变
     document.querySelectorAll('#model-select-grid [data-model]').forEach((btn) => {
       btn.classList.toggle('active', !fig.clothed && btn.dataset.model === fig.modelKey);
     });

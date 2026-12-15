@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { SKINNING_UNIFORMS } from './mannequin.js';
 
 /**
  * 接触与放置（v10.5）：
@@ -9,6 +10,9 @@ import * as THREE from 'three';
  *     手掌 / 脚底贴到点击处：掌心 / 脚底朝向表面，手臂 / 腿用现有双骨 IK 够过去。
  *  3. 重心与支撑面：按 Winter 人体节段质量表求全身重心，投影到地面；贴地（或坐在家具上）的身体顶点求凸包作为支撑面。
  *     重心投影在支撑面内为绿色，在外为橙色（姿势会倒），完全离地为灰色。
+ *  4. 接触锁定（v10.9）：触碰成功后把接触记在人偶上（fig.contacts），目标是另一个人偶的蒙皮三角形（重心坐标）、
+ *     道具局部坐标里的点或地面。之后任何改变姿势 / 位置的操作（拖关节、移动旋转、预设、照片识别、撤销、比例）
+ *     都由 enforceLocks() 用 IK 把手掌 / 脚底送回目标，并保持锁定时相对目标表面的朝向。
  */
 
 // Winter (2009) 节段质量比例；位置 = 近端关节 → 远端关节的插值比例
@@ -52,6 +56,116 @@ export const SITTABLE_PROPS = new Set([
   'pillar_pedestal',
 ]);
 
+
+// ---------------------------------------------------------------- CPU 蒙皮（与着色器一致的 DQS）
+// SkinnedMesh.getVertexPosition 只做 LBS；屏幕上的人偶用 DQS（mannequin.js 的 DQS_SKINNING），肩部等处两者差几毫米到
+// 1 cm。接触锁定的目标点要落在看得见的皮肤上，所以照着色器逐行移植：形变目标 → LBS → 对偶四元数混合 → 防鼓包衰减。
+const _skRest = new THREE.Vector3();
+const _skIdx = new THREE.Vector4();
+const _skW = new THREE.Vector4();
+const _skM = new THREE.Matrix4();
+const _skR = new THREE.Matrix4();
+const _skQ = new THREE.Quaternion();
+const _skT = new THREE.Vector3();
+const _skS = new THREE.Vector3();
+const _skC = new THREE.Vector3();
+const _meshVertexPosition = THREE.Mesh.prototype.getVertexPosition;
+
+/** 第 index 个顶点按 DQS 蒙皮后的世界坐标。 */
+export function skinnedVertexWorld(mesh, index, out = new THREE.Vector3()) {
+  _meshVertexPosition.call(mesh, index, _skRest); // 静止位置 + 形变目标（物体空间）
+  out.copy(_skRest);
+  mesh.applyBoneTransform(index, out); // LBS
+  const blend = SKINNING_UNIFORMS.uDQSBlend.value;
+  if (blend > 0) {
+    const geom = mesh.geometry;
+    _skIdx.fromBufferAttribute(geom.attributes.skinIndex, index);
+    _skW.fromBufferAttribute(geom.attributes.skinWeight, index);
+    let rx = 0, ry = 0, rz = 0, rw = 0, dx = 0, dy = 0, dz = 0, dw = 0, sc = 0;
+    let first = true;
+    for (let k = 0; k < 4; k++) {
+      const w = _skW.getComponent(k);
+      if (w === 0) continue;
+      const bi = _skIdx.getComponent(k);
+      _skM.multiplyMatrices(mesh.skeleton.bones[bi].matrixWorld, mesh.skeleton.boneInverses[bi]);
+      _skM.premultiply(mesh.bindMatrixInverse).multiply(mesh.bindMatrix);
+      const s = _skC.setFromMatrixColumn(_skM, 0).length();
+      _skR.extractRotation(_skM);
+      _skQ.setFromRotationMatrix(_skR).normalize();
+      _skT.setFromMatrixPosition(_skM).multiplyScalar(1 / s);
+      // qd = 0.5 * (t * qr.w + t × qr.xyz, -t · qr.xyz)
+      _skS.set(_skQ.x, _skQ.y, _skQ.z);
+      const cx = _skT.y * _skS.z - _skT.z * _skS.y;
+      const cy = _skT.z * _skS.x - _skT.x * _skS.z;
+      const cz = _skT.x * _skS.y - _skT.y * _skS.x;
+      const qdx = 0.5 * (_skT.x * _skQ.w + cx);
+      const qdy = 0.5 * (_skT.y * _skQ.w + cy);
+      const qdz = 0.5 * (_skT.z * _skQ.w + cz);
+      const qdw = -0.5 * _skT.dot(_skS);
+      // 依次与累加和对齐半球（着色器同样顺序）
+      const sgn = !first && rx * _skQ.x + ry * _skQ.y + rz * _skQ.z + rw * _skQ.w < 0 ? -w : w;
+      first = false;
+      rx += sgn * _skQ.x; ry += sgn * _skQ.y; rz += sgn * _skQ.z; rw += sgn * _skQ.w;
+      dx += sgn * qdx; dy += sgn * qdy; dz += sgn * qdz; dw += sgn * qdw;
+      sc += w * s;
+    }
+    const len = Math.hypot(rx, ry, rz, rw);
+    const inv = 1 / Math.max(len, 1e-6);
+    rx *= inv; ry *= inv; rz *= inv; rw *= inv;
+    dx *= inv; dy *= inv; dz *= inv; dw *= inv;
+    const p = _skRest;
+    // rp = p + 2 * cross(r, cross(r, p) + r.w * p)
+    const ax = ry * p.z - rz * p.y + rw * p.x;
+    const ay = rz * p.x - rx * p.z + rw * p.y;
+    const az = rx * p.y - ry * p.x + rw * p.z;
+    const rpx = p.x + 2 * (ry * az - rz * ay);
+    const rpy = p.y + 2 * (rz * ax - rx * az);
+    const rpz = p.z + 2 * (rx * ay - ry * ax);
+    // tr = 2 * (r.w * d.xyz - d.w * r.xyz + cross(r, d))
+    const tx = 2 * (rw * dx - dw * rx + (ry * dz - rz * dy));
+    const ty = 2 * (rw * dy - dw * ry + (rz * dx - rx * dz));
+    const tz = 2 * (rw * dz - dw * rz + (rx * dy - ry * dx));
+    const qx = (rpx + tx) * sc - out.x;
+    const qy = (rpy + ty) * sc - out.y;
+    const qz = (rpz + tz) * sc - out.z;
+    const safe = blend * THREE.MathUtils.smoothstep(len, 0.71, 0.85);
+    const maxBulge = 0.025 * Math.max(sc, 0.5);
+    const bulge = 1 / Math.sqrt(1 + (qx * qx + qy * qy + qz * qz) / (maxBulge * maxBulge));
+    out.x += qx * safe * bulge;
+    out.y += qy * safe * bulge;
+    out.z += qz * safe * bulge;
+  }
+  return out.applyMatrix4(mesh.matrixWorld);
+}
+
+const LIMB_OF_END = { hand_l: 'arm_l', hand_r: 'arm_r', foot_l: 'leg_l', foot_r: 'leg_r' };
+const LIMB_ROOT_OF_END = { hand_l: 'upperarm_l', hand_r: 'upperarm_r', foot_l: 'thigh_l', foot_r: 'thigh_r' };
+const END_LABEL = { hand_l: '左手', hand_r: '右手', foot_l: '左脚', foot_r: '右脚' };
+/** 骨骼名 → 身体部位（接触列表里显示目标位置）。 */
+function regionLabel(boneName) {
+  if (!boneName) return '身体';
+  const side = /_l$/.test(boneName) ? '左' : /_r$/.test(boneName) ? '右' : '';
+  const table = [
+    [/^clavicle|shoulder/, '肩'],
+    [/^upperarm/, '上臂'],
+    [/^lowerarm/, '前臂'],
+    [/^(hand|thumb|index|middle|ring|pinky)/, '手'],
+    [/^head/, '头'],
+    [/^neck/, '脖子'],
+    [/^spine_03/, '胸背'],
+    [/^spine_0[12]/, '腰腹'],
+    [/^pelvis/, '髋部'],
+    [/^thigh/, '大腿'],
+    [/^calf/, '小腿'],
+    [/^(foot|ball)/, '脚'],
+  ];
+  for (const [re, name] of table) if (re.test(boneName)) return side + name;
+  return '身体';
+}
+const POS_OK = 3e-4; // 已贴合：0.3 mm
+const ANG_OK = 0.01; // 约 0.6°
+const MISS_WARN = 0.015; // 超过 1.5 cm 标红（够不到）
+
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _q = new THREE.Quaternion();
@@ -77,6 +191,15 @@ export class ContactTools {
     this._comLastAt = 0;
     this._helpersHidden = false;
     this.lastCom = [];
+    // 接触锁定（v10.9）
+    this.lockGroup = new THREE.Group();
+    this.lockGroup.name = 'ContactLocks';
+    this.lockGroup.renderOrder = 11;
+    studioScene.scene.add(this.lockGroup);
+    this._lockMarkers = [];
+    this._suspend = 0; // >0 时不求解（撤销恢复快照的过程中）
+    this._contactSeq = 0;
+    this.onContactsChanged = null; // (message|null) => void：接触增删 / 目标被删除时通知界面
     this._bindTouchPick();
   }
 
@@ -349,7 +472,7 @@ export class ContactTools {
         this.touch = null;
         canvas.classList.remove('touch-picking');
         let result = null;
-        if (hit) result = this.placeLimbOn(fig, bone, hit.point, hit.normal, hit.label);
+        if (hit) result = this.touchAndLock(fig, bone, hit);
         if (onDone) onDone(result || { ok: false, message: '没有点到表面' });
       },
       true
@@ -368,12 +491,14 @@ export class ContactTools {
     rc.setFromCamera(ndc, this.studioScene.camera);
     const candidates = [];
     const labels = new Map();
+    const owners = new Map();
     for (const p of this.propMgr?.props || []) {
       if (!p.visible) continue;
       // 拿在这只手上的道具不能当作目标
       if (movingFig && p.figureId === movingFig.id && p.attachTo && movingBone && movingBone.startsWith('hand') && p.attachTo === `hand_${movingBone.slice(-1)}`) continue;
       candidates.push(p.mesh);
       labels.set(p.mesh, `道具「${p.label}」`);
+      owners.set(p.mesh, { kind: 'prop', prop: p });
     }
     const box = new THREE.Box3();
     for (const f of this.mannequinMgr.figures) {
@@ -382,37 +507,55 @@ export class ContactTools {
       if (!rc.ray.intersectsBox(box)) continue;
       candidates.push(f.skinnedMesh);
       labels.set(f.skinnedMesh, f === movingFig ? '自己身上' : '另一个人偶');
+      owners.set(f.skinnedMesh, { kind: 'figure', fig: f });
     }
     const hits = rc.intersectObjects(candidates, false);
-    if (hits.length) {
-      const h = hits[0];
-      let normal;
-      if (h.face) {
-        normal = h.face.normal.clone();
-        if (h.object.isSkinnedMesh) {
-          // 蒙皮后的面法线：用三个顶点的蒙皮位置重算
-          const a = new THREE.Vector3();
-          const b = new THREE.Vector3();
-          const c = new THREE.Vector3();
-          h.object.getVertexPosition(h.face.a, a).applyMatrix4(h.object.matrixWorld);
-          h.object.getVertexPosition(h.face.b, b).applyMatrix4(h.object.matrixWorld);
-          h.object.getVertexPosition(h.face.c, c).applyMatrix4(h.object.matrixWorld);
-          normal = b.sub(a).cross(c.sub(a)).normalize();
-        } else {
-          normal.transformDirection(h.object.matrixWorld);
-        }
-        if (normal.dot(rc.ray.direction) > 0) normal.negate();
-      } else {
-        normal = rc.ray.direction.clone().negate();
-      }
-      return { point: h.point.clone(), normal, label: labels.get(h.object) || '表面' };
-    }
-    // 地面 y = 0
+    if (hits.length) return this._hitInfo(hits[0], rc.ray, labels.get(hits[0].object) || '表面', owners.get(hits[0].object));
+    return this._groundHit(rc.ray);
+  }
+
+  /** 地面 y = 0；视线几乎平行地面时交点会在几十米外：当作没点到。 */
+  _groundHit(ray) {
     const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-    const p = rc.ray.intersectPlane(plane, new THREE.Vector3());
-    // 视线几乎平行地面时交点会在几十米外：当作没点到
-    if (p && p.distanceTo(rc.ray.origin) < 12) return { point: p, normal: new THREE.Vector3(0, 1, 0), label: '地面' };
+    const p = ray.intersectPlane(plane, new THREE.Vector3());
+    if (p && p.distanceTo(ray.origin) < 12) return { point: p, normal: new THREE.Vector3(0, 1, 0), label: '地面', kind: 'ground' };
     return null;
+  }
+
+  /**
+   * 射线交点 → { point, normal, label, kind, fig|prop, face, bary }。人偶网格的射线检测按 LBS 算，这里换成与屏幕
+   * 一致的 DQS 三角形：交点用重心坐标落到 DQS 三角形上，法线也取 DQS 三角形的。
+   */
+  _hitInfo(h, ray, label, owner = {}) {
+    let normal;
+    let point = h.point.clone();
+    let bary = null;
+    if (h.face) {
+      normal = h.face.normal.clone();
+      if (h.object.isSkinnedMesh) {
+        const L = [h.face.a, h.face.b, h.face.c].map((i) => h.object.getVertexPosition(i, new THREE.Vector3()).applyMatrix4(h.object.matrixWorld));
+        const D = [h.face.a, h.face.b, h.face.c].map((i) => skinnedVertexWorld(h.object, i));
+        bary = THREE.Triangle.getBarycoord(h.point, L[0], L[1], L[2], new THREE.Vector3());
+        if (!bary || !Number.isFinite(bary.x)) bary = new THREE.Vector3(1 / 3, 1 / 3, 1 / 3);
+        point = D[0].clone().multiplyScalar(bary.x).addScaledVector(D[1], bary.y).addScaledVector(D[2], bary.z);
+        normal = D[1].clone().sub(D[0]).cross(D[2].clone().sub(D[0])).normalize();
+      } else {
+        normal.transformDirection(h.object.matrixWorld);
+      }
+      if (normal.dot(ray.direction) > 0) normal.negate();
+    } else {
+      normal = ray.direction.clone().negate();
+    }
+    return {
+      point,
+      normal,
+      label,
+      kind: owner.kind || 'surface',
+      fig: owner.fig || null,
+      prop: owner.prop || null,
+      face: h.face ? { a: h.face.a, b: h.face.b, c: h.face.c } : null,
+      bary: bary ? bary.toArray() : null,
+    };
   }
 
   _savePose(fig) {
@@ -546,6 +689,640 @@ export class ContactTools {
     this.requestRender();
   }
 
+
+  // ------------------------------------------------------------------ 4. 接触锁定（v10.9）
+  /** 触碰（贴合）并锁定：这只手 / 脚原来的锁定先解除；贴合成功后锁到点中的人偶 / 道具 / 地面。 */
+  touchAndLock(fig, boneName, hit) {
+    this.unlockContact(fig, boneName, { silent: true });
+    const check = this._lockAllowed(fig, boneName, hit);
+    const result = this.placeLimbOn(fig, boneName, hit.point, hit.normal, hit.label);
+    if (!result.ok) return result;
+    if (!check.ok) return { ...result, message: `${result.message}（${check.message}，没有锁定）` };
+    const c = this.lockFromHit(fig, boneName, hit);
+    if (c) {
+      this.enforceLocks({ force: true });
+      result.locked = true;
+      result.message += ' · 已锁定接触（之后调整任一方都保持贴合；拖这只手会沿表面滑动）';
+    }
+    return result;
+  }
+
+  /** 同一条肢体上的皮肤不能当锁定目标（手动、目标也跟着动，永远追不上）。 */
+  _lockAllowed(fig, boneName, hit) {
+    if (!hit || !hit.kind || hit.kind === 'surface') return { ok: false, message: '这个表面不能锁定' };
+    if (hit.kind !== 'figure' || hit.fig !== fig || !hit.face) return { ok: true };
+    const mesh = fig.skinnedMesh;
+    const root = fig.bones[LIMB_ROOT_OF_END[boneName]];
+    if (!root) return { ok: true };
+    const limbBones = new Set();
+    root.traverse((o) => limbBones.add(o));
+    const si = mesh.geometry.attributes.skinIndex;
+    const sw = mesh.geometry.attributes.skinWeight;
+    let w = 0;
+    for (const vi of [hit.face.a, hit.face.b, hit.face.c]) {
+      for (let k = 0; k < 4; k++) {
+        if (limbBones.has(mesh.skeleton.bones[si.getComponent(vi, k)])) w += sw.getComponent(vi, k);
+      }
+    }
+    if (w / 3 > 0.3) return { ok: false, message: `不能锁定在同一条${boneName.startsWith('hand') ? '手臂' : '腿'}上` };
+    return { ok: true };
+  }
+
+  /** 人偶网格的标识：换模型 / 换装后顶点编号失效，需要重新锚定。 */
+  _meshKey(fig) {
+    return `${fig.modelKey}:${fig.skinnedMesh.geometry.attributes.position.count}`;
+  }
+
+  /** 三角形顶点权重最大的骨骼（锚点坐标系的朝向跟着它转）。 */
+  _dominantBone(mesh, tri) {
+    const si = mesh.geometry.attributes.skinIndex;
+    const sw = mesh.geometry.attributes.skinWeight;
+    const acc = new Map();
+    for (const vi of tri) {
+      for (let k = 0; k < 4; k++) {
+        const w = sw.getComponent(vi, k);
+        if (!w) continue;
+        const b = mesh.skeleton.bones[si.getComponent(vi, k)];
+        acc.set(b, (acc.get(b) || 0) + w);
+      }
+    }
+    let best = null;
+    let bw = -1;
+    for (const [b, w] of acc) if (w > bw) { best = b; bw = w; }
+    return best;
+  }
+
+  /** 由点选结果建立锚点（target）。 */
+  _makeTarget(hit) {
+    if (hit.kind === 'figure' && hit.fig && hit.face) {
+      const tfig = hit.fig;
+      const mesh = tfig.skinnedMesh;
+      tfig.rootGroup.updateMatrixWorld(true);
+      const tri = [hit.face.a, hit.face.b, hit.face.c];
+      const bary = hit.bary || [1 / 3, 1 / 3, 1 / 3];
+      const D = tri.map((i) => skinnedVertexWorld(mesh, i));
+      const raw = D[1].clone().sub(D[0]).cross(D[2].clone().sub(D[0])).normalize();
+      const nSign = raw.dot(hit.normal) < 0 ? -1 : 1;
+      const bone = this._dominantBone(mesh, tri) || tfig.bones.pelvis;
+      const bq = bone.getWorldQuaternion(new THREE.Quaternion());
+      const nLocal = raw.clone().multiplyScalar(nSign).applyQuaternion(bq.clone().invert());
+      return {
+        kind: 'figure',
+        figId: tfig.id,
+        tri,
+        bary: bary.map((v) => Math.max(0, v)),
+        bone: bone.name,
+        nLocal: nLocal.toArray(),
+        nSign,
+        meshKey: this._meshKey(tfig),
+        label: regionLabel(bone.name),
+      };
+    }
+    if (hit.kind === 'prop' && hit.prop) {
+      const mesh = hit.prop.mesh;
+      mesh.updateMatrixWorld(true);
+      const local = mesh.worldToLocal(hit.point.clone());
+      // 法线换到局部：n_l ∝ Mᵀ n_w（世界法线 = (M⁻ᵀ n_l) 归一化）
+      const m3 = new THREE.Matrix3().setFromMatrix4(mesh.matrixWorld).transpose();
+      const nl = hit.normal.clone().applyMatrix3(m3).normalize();
+      return { kind: 'prop', propId: hit.prop.id, p: local.toArray(), n: nl.toArray(), label: `道具「${hit.prop.label}」` };
+    }
+    if (hit.kind === 'ground') return { kind: 'ground', p: hit.point.toArray(), n: [0, 1, 0], label: '地面' };
+    return null;
+  }
+
+  _figById(id) {
+    return this.mannequinMgr.figures.find((f) => f.id === id) || null;
+  }
+
+  _propById(id) {
+    return (this.propMgr?.props || []).find((p) => p.id === id) || null;
+  }
+
+  /** 目标是否还存在（人偶 / 道具被删掉 → 接触作废）。 */
+  _targetExists(t) {
+    if (t.kind === 'figure') return !!this._figById(t.figId);
+    if (t.kind === 'prop') return !!this._propById(t.propId);
+    return t.kind === 'ground';
+  }
+
+  /** 目标暂时不可用（被隐藏）：接触保留但暂停求解。 */
+  _targetHidden(t) {
+    if (t.kind === 'figure') return this._figById(t.figId)?.visible === false;
+    if (t.kind === 'prop') return this._propById(t.propId)?.visible === false;
+    return false;
+  }
+
+  /** 换模型 / 换装后三角形编号失效：用上次的世界位置在新网格上找最近的顶点重新锚定，朝向按旧坐标系换算。 */
+  _reanchor(t, tfig) {
+    const mesh = tfig.skinnedMesh;
+    const count = mesh.geometry.attributes.position.count;
+    const lastP = t.lastP ? new THREE.Vector3().fromArray(t.lastP) : tfig.bones.pelvis.getWorldPosition(new THREE.Vector3());
+    tfig.rootGroup.updateMatrixWorld(true);
+    let best = -1;
+    let bd = Infinity;
+    const v = new THREE.Vector3();
+    for (let i = 0; i < count; i++) {
+      mesh.getVertexPosition(i, v).applyMatrix4(mesh.matrixWorld);
+      const d = v.distanceToSquared(lastP);
+      if (d < bd) { bd = d; best = i; }
+    }
+    const index = mesh.geometry.index;
+    let tri = null;
+    if (index) {
+      const arr = index.array;
+      for (let k = 0; k < arr.length; k += 3) {
+        if (arr[k] === best || arr[k + 1] === best || arr[k + 2] === best) { tri = [arr[k], arr[k + 1], arr[k + 2]]; break; }
+      }
+    } else {
+      const k = best - (best % 3);
+      tri = [k, k + 1, k + 2];
+    }
+    if (!tri) return false;
+    const bary = tri.map((i) => (i === best ? 1 : 0));
+    const D = tri.map((i) => skinnedVertexWorld(mesh, i));
+    const raw = D[1].clone().sub(D[0]).cross(D[2].clone().sub(D[0])).normalize();
+    const lastN = t.lastN ? new THREE.Vector3().fromArray(t.lastN) : raw;
+    const nSign = raw.dot(lastN) < 0 ? -1 : 1;
+    const bone = this._dominantBone(mesh, tri) || tfig.bones.pelvis;
+    const bq = bone.getWorldQuaternion(new THREE.Quaternion());
+    Object.assign(t, {
+      tri,
+      bary,
+      bone: bone.name,
+      nSign,
+      nLocal: raw.clone().multiplyScalar(nSign).applyQuaternion(bq.clone().invert()).toArray(),
+      meshKey: this._meshKey(tfig),
+    });
+    return true;
+  }
+
+  /**
+   * 锚点当前的世界坐标系：{ p 点, n 外法线, q 朝向 }。
+   * 人偶：点 = DQS 蒙皮三角形上的重心坐标点；朝向 = 主导骨骼的朝向，再按"锁定时法线在骨骼里的方向 → 现在的三角形法线"
+   * 做最小旋转修正（跟随皮肤，又不受单个小三角形切向抖动影响）。道具：局部坐标；地面：固定点。
+   */
+  _anchorFrame(t) {
+    if (t.kind === 'ground') {
+      return { p: new THREE.Vector3().fromArray(t.p), n: new THREE.Vector3(0, 1, 0), q: new THREE.Quaternion() };
+    }
+    if (t.kind === 'prop') {
+      const prop = this._propById(t.propId);
+      if (!prop) return null;
+      const mesh = prop.mesh;
+      const p = new THREE.Vector3().fromArray(t.p).applyMatrix4(mesh.matrixWorld);
+      const n = new THREE.Vector3().fromArray(t.n).applyMatrix3(new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld)).normalize();
+      const q = mesh.getWorldQuaternion(new THREE.Quaternion());
+      return { p, n, q };
+    }
+    const tfig = this._figById(t.figId);
+    if (!tfig) return null;
+    if (t.meshKey !== this._meshKey(tfig) && !this._reanchor(t, tfig)) return null;
+    tfig.rootGroup.updateMatrixWorld(true);
+    const mesh = tfig.skinnedMesh;
+    const D = t.tri.map((i) => skinnedVertexWorld(mesh, i));
+    const p = D[0].clone().multiplyScalar(t.bary[0]).addScaledVector(D[1], t.bary[1]).addScaledVector(D[2], t.bary[2]);
+    const n = D[1].clone().sub(D[0]).cross(D[2].clone().sub(D[0])).normalize().multiplyScalar(t.nSign);
+    const bone = mesh.skeleton.getBoneByName(t.bone) || tfig.bones.pelvis;
+    const bq = bone.getWorldQuaternion(new THREE.Quaternion());
+    const nb = new THREE.Vector3().fromArray(t.nLocal).applyQuaternion(bq);
+    const q = new THREE.Quaternion().setFromUnitVectors(nb, n).multiply(bq);
+    t.lastP = p.toArray().map((x) => +x.toFixed(5));
+    t.lastN = n.toArray().map((x) => +x.toFixed(4));
+    return { p, n, q };
+  }
+
+  /** 手：掌心中心；脚：脚底（踝关节沿脚底法线往下 0.05 H），换到骨骼局部坐标。 */
+  _limbContactPoint(fig, boneName) {
+    const bone = fig.bones[boneName];
+    if (boneName.startsWith('hand')) {
+      const fr = this._palmFrame(fig, boneName.slice(-1));
+      return fr ? fr.palmCenter : bone.getWorldPosition(new THREE.Vector3());
+    }
+    const q = bone.getWorldQuaternion(new THREE.Quaternion());
+    const up = this._restUpLocal(fig, boneName).clone().applyQuaternion(q);
+    return bone.getWorldPosition(new THREE.Vector3()).addScaledVector(up, -0.05 * this._figHeight(fig));
+  }
+
+  /** 按点选结果锁定当前手 / 脚的接触（姿势已贴好）。返回接触记录。 */
+  lockFromHit(fig, boneName, hit) {
+    if (!LIMB_OF_END[boneName] || !fig.bones[boneName]) return null;
+    const target = this._makeTarget(hit);
+    if (!target) return null;
+    fig.rootGroup.updateMatrixWorld(true);
+    const F = this._anchorFrame(target);
+    if (!F) return null;
+    const bone = fig.bones[boneName];
+    const limbPt = bone.worldToLocal(this._limbContactPoint(fig, boneName));
+    const relQ = F.q.clone().invert().multiply(bone.getWorldQuaternion(new THREE.Quaternion()));
+    const scale = fig.rootGroup.scale.y || 1;
+    const c = {
+      id: `ct${Date.now().toString(36)}${++this._contactSeq}`,
+      bone: boneName,
+      limbPt: limbPt.toArray(),
+      relQ: relQ.toArray(),
+      gap: boneName.startsWith('hand') ? 0.004 * scale : 0,
+      target,
+    };
+    this.unlockContact(fig, boneName, { silent: true });
+    fig.contacts = [...(fig.contacts || []), c];
+    this._notify();
+    return c;
+  }
+
+  getContact(fig, boneName) {
+    return (fig?.contacts || []).find((c) => c.bone === boneName) || null;
+  }
+
+  isLocked(fig, boneName) {
+    return !!this.getContact(fig, boneName);
+  }
+
+  unlockContact(fig, boneName, { silent = false } = {}) {
+    if (!fig || !fig.contacts) return false;
+    const n = fig.contacts.length;
+    fig.contacts = fig.contacts.filter((c) => c.bone !== boneName);
+    const changed = fig.contacts.length !== n;
+    if (changed && !silent) this._notify();
+    return changed;
+  }
+
+  unlockAll() {
+    let n = 0;
+    for (const f of this.mannequinMgr.figures) {
+      n += (f.contacts || []).length;
+      f.contacts = [];
+    }
+    if (n) this._notify();
+    return n;
+  }
+
+  /** 场景里全部接触（给界面列表）：{ fig, contact, ownerLabel, targetLabel, state }。 */
+  listContacts() {
+    const out = [];
+    const figs = this.mannequinMgr.figures;
+    const figName = (f) => `人偶 ${figs.indexOf(f) + 1}`;
+    for (const f of figs) {
+      for (const c of f.contacts || []) {
+        const t = c.target;
+        let where = t.label || '';
+        if (t.kind === 'figure') {
+          const tf = this._figById(t.figId);
+          where = tf === f ? `自己的${t.label}` : `${tf ? figName(tf) : '?'} 的${t.label}`;
+        }
+        out.push({ fig: f, contact: c, ownerLabel: `${figName(f)} ${END_LABEL[c.bone]}`, targetLabel: where, state: c._state || null });
+      }
+    }
+    return out;
+  }
+
+  _notify(message = null) {
+    if (this.onContactsChanged) this.onContactsChanged(message);
+  }
+
+  /** 接触点误差：{ posMm, angDeg }（selftest 与列表显示用）。 */
+  contactError(fig, c) {
+    const F = this._anchorFrame(c.target);
+    if (!F) return null;
+    const bone = fig.bones[c.bone];
+    fig.rootGroup.updateMatrixWorld(true);
+    const goal = F.p.clone().addScaledVector(F.n, c.gap);
+    const P = bone.localToWorld(new THREE.Vector3().fromArray(c.limbPt));
+    const Qd = F.q.clone().multiply(new THREE.Quaternion().fromArray(c.relQ));
+    const Qc = bone.getWorldQuaternion(new THREE.Quaternion());
+    const nHand = F.n.clone().applyQuaternion(Qd.clone().invert());
+    return {
+      posMm: P.distanceTo(goal) * 1000,
+      angDeg: THREE.MathUtils.radToDeg(Qc.angleTo(Qd)), // 与锁定时相对朝向的总偏差
+      tiltDeg: THREE.MathUtils.radToDeg(nHand.applyQuaternion(Qc).angleTo(F.n)), // 掌心 / 脚底法线偏离
+    };
+  }
+
+  /**
+   * 把一条接触送回目标：目标朝向 Qd = 锚点朝向 × 锁定时的相对朝向；腕 / 踝目标 = 目标点 − Qd 下的接触点偏移。
+   * 1. 双骨 IK（保持当前肘 / 膝弯曲平面，与"钉住"同一套）+ 恢复手 / 脚朝向，腕限位造成的接触点残差加回腕目标再解。
+   * 2. 腕 / 踝限位挡住了朝向时：肘 / 膝绕「肩→腕」轴转一转（肘、膝是铰链，前臂朝向只能靠这个自由度改），先粗后细；
+   *    还不行就允许手指在表面内转一点（φ，掌心仍贴着表面），φ 记在接触上（随快照保存），下一帧从这里开始，
+   *    不用每帧重新搜索；目标一动就先试试能否回到 φ = 0。
+   * 评分：位置误差最重要，其次掌心 / 脚底法线，手指在表面内的方向最次。手臂够不着时先让锁骨 / 脊柱前探（_reachAssist）。
+   * 返回是否改动了姿势。
+   */
+  _solveContact(fig, c) {
+    const F = this._anchorFrame(c.target);
+    if (!F) return false;
+    const bone = fig.bones[c.bone];
+    const limb = LIMB_OF_END[c.bone];
+    if (!bone || !limb) return false;
+    const goal = F.p.clone().addScaledVector(F.n, c.gap);
+    const Qd = F.q.clone().multiply(new THREE.Quaternion().fromArray(c.relQ));
+    const limbLocal = new THREE.Vector3().fromArray(c.limbPt);
+    const P = bone.localToWorld(limbLocal.clone());
+    const Qc = bone.getWorldQuaternion(new THREE.Quaternion());
+    const phi0 = c.phi || 0;
+    const Q0 = phi0 ? new THREE.Quaternion().setFromAxisAngle(F.n, phi0).multiply(Qd) : Qd;
+    const err0 = P.distanceTo(goal);
+    if (err0 < POS_OK && Qc.angleTo(Q0) < ANG_OK) {
+      c._state = { posMm: err0 * 1000, angDeg: THREE.MathUtils.radToDeg(Qc.angleTo(Qd)), tiltDeg: 0, miss: false };
+      c._last = null;
+      return false;
+    }
+    // 目标和这只手都没变（上次已尽力，例如够不到）：不重复求解，免得每帧都在改骨骼
+    const L = c._last;
+    if (L && L.goal.distanceTo(goal) < 1e-4 && L.Qd.angleTo(Qd) < 1e-3 && L.P.distanceTo(P) < 1e-4 && L.Qc.angleTo(Qc) < 1e-3) return false;
+
+    const scale = fig.rootGroup.scale.y || 1;
+    const bonePos = bone.getWorldPosition(new THREE.Vector3());
+    // 接触点相对腕 / 踝骨原点的偏移（手的局部坐标）→ 任一目标朝向下的腕目标
+    const offLocal = P.clone().sub(bonePos).applyQuaternion(Qc.clone().invert());
+    const wristFor = (Qt) => goal.clone().sub(offLocal.clone().applyQuaternion(Qt));
+    const targetQ = (phi) => (phi ? new THREE.Quaternion().setFromAxisAngle(F.n, phi).multiply(Qd) : Qd);
+    if (c.bone.startsWith('hand')) this.joints._reachAssist(fig, limb, wristFor(Q0));
+    const nHand = F.n.clone().applyQuaternion(Qd.clone().invert());
+    const score = (r) => {
+      r.tilt = nHand.clone().applyQuaternion(r.Qc).angleTo(F.n);
+      r.ang = r.Qc.angleTo(Qd);
+      return (r.err / scale) * 20 + r.tilt + 0.25 * r.ang + 0.1 * (Math.abs(r.d) / Math.PI);
+    };
+    const chain = this._chainBones(fig, limb);
+    const save = () => chain.map((b) => b.quaternion.clone());
+    const load = (st) => {
+      chain.forEach((b, i) => b.quaternion.copy(st[i]));
+      fig.rootGroup.updateMatrixWorld(true);
+    };
+    const start = save();
+    const attempt = (phi, poleDir, d, iters) => {
+      load(start);
+      const Qt = targetQ(phi);
+      const r = this._ikAttempt(fig, c, limb, goal, Qt, limbLocal, wristFor(Qt), poleDir, iters);
+      r.phi = phi;
+      r.d = d;
+      r.score = score(r);
+      r.okQ = r.Qc.angleTo(Qt) < 0.035;
+      r.state = save();
+      return r;
+    };
+    let best = attempt(phi0, null, 0, 3);
+    // 曾经让手指在表面内转过：先试试能不能回到原朝向
+    if (phi0) {
+      const r = attempt(0, null, 0, 3);
+      if (r.okQ && r.err < 0.002 * scale) best = r;
+    }
+    if (!best.okQ || best.err > 0.002 * scale) {
+      const spec = this._limbSpec(limb);
+      load(start);
+      const A = fig.bones[spec.root].getWorldPosition(new THREE.Vector3());
+      const Bm = fig.bones[spec.mid].getWorldPosition(new THREE.Vector3());
+      const axis = wristFor(Q0).sub(A).normalize();
+      const bend = Bm.clone().sub(A);
+      bend.addScaledVector(axis, -bend.dot(axis));
+      if (bend.lengthSq() > 1e-8) {
+        bend.normalize();
+        const deg = THREE.MathUtils.degToRad;
+        const consider = (r) => {
+          if (r.score < best.score) best = r;
+        };
+        const pole = (d) => bend.clone().applyAxisAngle(axis, d);
+        for (const d of [-50, -25, -10, 10, 25, 50]) consider(attempt(best.phi, pole(deg(d)), deg(d), 2));
+        const d0 = best.d;
+        for (const d of [-5, 5]) consider(attempt(best.phi, pole(d0 + deg(d)), d0 + deg(d), 2));
+        if (best.ang > 0.06) {
+          const p0 = best.phi;
+          for (const dp of [-60, -40, -20, 20, 40, 60]) consider(attempt(p0 + deg(dp), pole(best.d), best.d, 2));
+        }
+      }
+    }
+    // 选定的肘向 / 手指朝向下再精修一次位置（保持当前弯曲平面）
+    load(best.state);
+    const Qb = targetQ(best.phi);
+    const pol = this._ikAttempt(fig, c, limb, goal, Qb, limbLocal, wristFor(Qb), null, 3);
+    pol.d = best.d;
+    if (score(pol) > best.score + 1e-4) load(best.state);
+    c.phi = +best.phi.toFixed(4);
+    fig.rootGroup.updateMatrixWorld(true);
+    const P2 = bone.localToWorld(limbLocal.clone());
+    const Qc2 = bone.getWorldQuaternion(new THREE.Quaternion());
+    const err = P2.distanceTo(goal);
+    c._last = { goal, Qd, P: P2.clone(), Qc: Qc2 };
+    c._state = {
+      posMm: err * 1000,
+      angDeg: THREE.MathUtils.radToDeg(Qc2.angleTo(Qd)),
+      tiltDeg: THREE.MathUtils.radToDeg(nHand.clone().applyQuaternion(Qc2).angleTo(F.n)),
+      miss: err > MISS_WARN * scale,
+    };
+    return true;
+  }
+
+  _limbSpec(limb) {
+    const s = limb.slice(-1);
+    return limb.startsWith('arm')
+      ? { root: `upperarm_${s}`, mid: `lowerarm_${s}`, end: `hand_${s}`, twist: `lowerarm_twist_${s}` }
+      : { root: `thigh_${s}`, mid: `calf_${s}`, end: `foot_${s}`, twist: null };
+  }
+
+  /** IK 会改到的骨骼（搜索时存 / 取状态）。 */
+  _chainBones(fig, limb) {
+    const spec = this._limbSpec(limb);
+    return [spec.root, spec.mid, spec.end, spec.twist, limb.startsWith('arm') ? `clavicle_${limb.slice(-1)}` : null]
+      .map((n) => n && fig.bones[n])
+      .filter(Boolean);
+  }
+
+  /** 一次 IK 尝试：腕 / 踝送到 W，手 / 脚朝向 Qd，腕限位造成的接触点残差加回腕目标再解（最多 3 次）。 */
+  _ikAttempt(fig, c, limb, goal, Qd, limbLocal, W0, poleDir, iters = 3) {
+    const bone = fig.bones[c.bone];
+    const W = W0.clone();
+    const opts = poleDir ? { poleDir, endWorldQ: Qd, skipTwistBones: true } : { poleMode: 'current', endWorldQ: Qd, skipTwistBones: true };
+    let P2 = null;
+    for (let it = 0; it < iters; it++) {
+      this.joints.solveTwoBoneIK(fig, limb, W, opts);
+      fig.rootGroup.updateMatrixWorld(true);
+      P2 = bone.localToWorld(limbLocal.clone());
+      const res = goal.clone().sub(P2);
+      if (res.length() < POS_OK) break;
+      W.add(res);
+    }
+    return { err: P2.distanceTo(goal), Qc: bone.getWorldQuaternion(new THREE.Quaternion()) };
+  }
+
+  /**
+   * 求解全部接触锁定。人偶之间可能互相搭着（A 的手在 B 肩上、B 的手在 A 肩上），按人偶轮流求解，
+   * 最多 3 轮（每轮所有接触都已贴合或已尽力就提前结束）；剩下的残差下一帧继续。目标被删除的接触作废。
+   * 渲染循环每帧调用（没有接触时立即返回）；拍快照前也调用一次，保证撤销历史 / 工程里存的是贴合后的姿势。
+   */
+  enforceLocks({ force = false, maxPasses = 3 } = {}) {
+    if (this._suspend > 0) return false;
+    const figs = this.mannequinMgr.figures;
+    let any = false;
+    let removed = 0;
+    for (const f of figs) {
+      if (!f.contacts || !f.contacts.length) continue;
+      const keep = f.contacts.filter((c) => this._targetExists(c.target) && f.bones[c.bone]);
+      removed += f.contacts.length - keep.length;
+      f.contacts = keep;
+      if (keep.length) any = true;
+    }
+    if (removed) this._notify(`目标已删除，解除了 ${removed} 个接触`);
+    if (!any) {
+      this._updateLockMarkers();
+      return false;
+    }
+    if (force) for (const f of figs) for (const c of f.contacts || []) c._last = null;
+    let changed = false;
+    for (let pass = 0; pass < maxPasses; pass++) {
+      let moved = false;
+      for (const f of figs) {
+        if (!f.contacts || !f.contacts.length || f.visible === false) continue;
+        let figMoved = false;
+        for (const c of f.contacts) {
+          if (this._targetHidden(c.target)) {
+            c._state = { suspended: true };
+            continue;
+          }
+          f.rootGroup.updateMatrixWorld(true);
+          if (this._solveContact(f, c)) figMoved = true;
+        }
+        if (figMoved) {
+          this.mannequinMgr.updateTwistBones(f);
+          f.rootGroup.updateMatrixWorld(true);
+          moved = true;
+        }
+      }
+      if (!moved) break;
+      changed = true;
+    }
+    if (changed) this.propMgr?.updateAttachedProps(this.mannequinMgr);
+    this._updateLockMarkers();
+    return changed;
+  }
+
+  /** 拖动被锁定的手 / 脚：沿目标表面滑动（射线打到目标上就重新锚定，打不到就不动）。返回是否滑动了。 */
+  slideContactRay(fig, boneName, ray) {
+    const c = this.getContact(fig, boneName);
+    if (!c) return false;
+    const t = c.target;
+    let hit = null;
+    if (t.kind === 'figure') {
+      const tf = this._figById(t.figId);
+      if (!tf) return false;
+      this.raycaster.ray.copy(ray);
+      this.raycaster.far = Infinity;
+      const h = this.raycaster.intersectObject(tf.skinnedMesh, false)[0];
+      if (h) hit = this._hitInfo(h, ray, '', { kind: 'figure', fig: tf });
+    } else if (t.kind === 'prop') {
+      const prop = this._propById(t.propId);
+      if (!prop) return false;
+      this.raycaster.ray.copy(ray);
+      this.raycaster.far = Infinity;
+      const h = this.raycaster.intersectObject(prop.mesh, false)[0];
+      if (h) hit = this._hitInfo(h, ray, '', { kind: 'prop', prop });
+    } else {
+      hit = this._groundHit(ray);
+    }
+    if (!hit) return false;
+    if (t.kind === 'figure' && !this._lockAllowed(fig, boneName, hit).ok) return false;
+    const Fold = this._anchorFrame(t);
+    const nt = this._makeTarget(hit);
+    if (!Fold || !nt) return false;
+    const Fnew = this._anchorFrame(nt);
+    if (!Fnew) return false;
+    // 手相对表面的朝向保持：旧法线 → 新法线的最小旋转作用在手现在的朝向上
+    const Qcur = fig.bones[boneName].getWorldQuaternion(new THREE.Quaternion());
+    const Qnew = new THREE.Quaternion().setFromUnitVectors(Fold.n, Fnew.n).multiply(Qcur);
+    c.target = nt;
+    c.relQ = Fnew.q.clone().invert().multiply(Qnew).toArray();
+    c._last = null;
+    c.phi = 0;
+    this.enforceLocks();
+    return true;
+  }
+
+  /** 按下被锁定的手 / 脚时：记下接触点在屏幕上相对指针的偏移，拖动时按偏移打射线，接触点不会一下跳到指针下。 */
+  beginSlide(fig, boneName, clientX, clientY) {
+    this._slideOffset = { x: 0, y: 0 };
+    const c = this.getContact(fig, boneName);
+    const F = c && this._anchorFrame(c.target);
+    if (!F) return;
+    const rect = this.studioScene.canvas.getBoundingClientRect();
+    const p = F.p.clone().project(this.studioScene.camera);
+    const sx = rect.left + ((p.x + 1) / 2) * rect.width;
+    const sy = rect.top + ((1 - p.y) / 2) * rect.height;
+    this._slideOffset = { x: sx - clientX, y: sy - clientY };
+  }
+
+  slideContact(fig, boneName, clientX, clientY) {
+    const rect = this.studioScene.canvas.getBoundingClientRect();
+    const off = this._slideOffset || { x: 0, y: 0 };
+    clientX += off.x;
+    clientY += off.y;
+    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    const rc = new THREE.Raycaster();
+    rc.setFromCamera(ndc, this.studioScene.camera);
+    return this.slideContactRay(fig, boneName, rc.ray);
+  }
+
+  /** 用旋转环 / 单关节旋转转了被锁定的手 / 脚：按新朝向更新相对朝向，接触点不动（手绕接触点转）。 */
+  rebaseContactRotation(fig, boneName) {
+    const c = this.getContact(fig, boneName);
+    if (!c) return false;
+    const F = this._anchorFrame(c.target);
+    if (!F) return false;
+    fig.rootGroup.updateMatrixWorld(true);
+    const Qc = fig.bones[boneName].getWorldQuaternion(new THREE.Quaternion());
+    c.relQ = F.q.clone().invert().multiply(Qc).toArray();
+    c._last = null;
+    c.phi = 0;
+    this.enforceLocks();
+    return true;
+  }
+
+  /** 视口里的接触标记：青色 = 已贴合，红色 = 够不到，灰色 = 目标被隐藏（暂停）。 */
+  _updateLockMarkers() {
+    const items = [];
+    for (const f of this.mannequinMgr.figures) {
+      if (f.visible === false) continue;
+      for (const c of f.contacts || []) items.push({ f, c });
+    }
+    while (this._lockMarkers.length < items.length) {
+      const m = new THREE.Mesh(
+        new THREE.SphereGeometry(0.011, 14, 10),
+        new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false })
+      );
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.016, 0.022, 24),
+        new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.85, depthTest: false, depthWrite: false, side: THREE.DoubleSide })
+      );
+      m.add(ring);
+      m.renderOrder = 21;
+      ring.renderOrder = 21;
+      m.frustumCulled = false;
+      ring.frustumCulled = false;
+      m.userData.ring = ring;
+      this.lockGroup.add(m);
+      this._lockMarkers.push(m);
+    }
+    const show = !this._helpersHidden && this.joints.handlesVisible !== false;
+    for (let i = 0; i < this._lockMarkers.length; i++) {
+      const m = this._lockMarkers[i];
+      const it = items[i];
+      if (!it || !show) {
+        m.visible = false;
+        continue;
+      }
+      const F = it.c.target && this._targetExists(it.c.target) ? this._anchorFrame(it.c.target) : null;
+      if (!F) {
+        m.visible = false;
+        continue;
+      }
+      m.visible = true;
+      m.position.copy(F.p);
+      m.userData.ring.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), F.n);
+      const st = it.c._state || {};
+      const color = st.suspended ? 0x9aa3b2 : st.miss ? 0xff5a36 : 0x22d3ee;
+      m.material.color.setHex(color);
+      m.userData.ring.material.color.setHex(color);
+    }
+  }
+
   // ------------------------------------------------------------------ 3. 重心与支撑面
   setComVisible(on) {
     this.comVisible = !!on;
@@ -558,6 +1335,7 @@ export class ContactTools {
   setHelpersHidden(hidden) {
     this._helpersHidden = !!hidden;
     this.comGroup.visible = this.comVisible && !this._helpersHidden;
+    this.lockGroup.visible = !this._helpersHidden;
   }
 
   computeCom(fig) {
