@@ -1014,7 +1014,7 @@ async function bootstrap() {
     slowFrames.length = 0;
     const median = sorted[Math.floor(sorted.length / 2)];
     if (median > Math.max(28, idleInterval * 1.5) && studioScene.degradeResolution()) {
-      ui.showToast(`画面较卡，已自动降低实时渲染分辨率（${studioScene.renderer.getPixelRatio().toFixed(2)}×）`);
+      ui.showToast(`画面较卡，拖动时改用较低分辨率（${studioScene.interactivePixelRatio().toFixed(2)}×），停下后恢复清晰`);
     }
   };
 
@@ -2908,15 +2908,183 @@ async function runSelfTest(ctx) {
         window.fetch = realFetch;
       }
       const id = 'p_selftest_static_host';
-      await store.put({ id, name: 'selftest', createdAt: 0, updatedAt: 0, thumb: null, figures: 1 }, { snapshot: { selftest: 1 }, view: null });
-      const back = await store.getData(id);
-      const listed = (await store.list()).some((m) => m.id === id);
-      await store.delete(id);
-      const gone = !(await store.list()).some((m) => m.id === id);
-      if (store.kind === 'file' || !back || back.snapshot?.selftest !== 1 || !listed || !gone) {
-        throw new Error(`Static hosting project store: ${JSON.stringify({ kind: store.kind, back: !!back, listed, gone })}`);
+      // 无头 Edge 的 --virtual-time-budget 下 IndexedDB 写事务的 oncomplete 不会触发（页面看起来空闲，虚拟时间直接走完），
+      // 整个自检就停在这里。限时 8 秒：无头浏览器里超时只记为跳过，正常浏览器里超时照样算失败。
+      const headless = /Headless/.test(navigator.userAgent);
+      const roundTrip = async () => {
+        await store.put({ id, name: 'selftest', createdAt: 0, updatedAt: 0, thumb: null, figures: 1 }, { snapshot: { selftest: 1 }, view: null });
+        const back = await store.getData(id);
+        const listed = (await store.list()).some((m) => m.id === id);
+        await store.delete(id);
+        const gone = !(await store.list()).some((m) => m.id === id);
+        return { back, listed, gone };
+      };
+      const res = await Promise.race([roundTrip(), new Promise((resolve) => setTimeout(() => resolve(null), 8000))]);
+      if (!res && headless && store.kind === 'indexeddb') {
+        v1012.staticHostStore = 'indexeddb (headless: write skipped)';
+      } else {
+        const { back, listed, gone } = res || {};
+        if (!res || store.kind === 'file' || !back || back.snapshot?.selftest !== 1 || !listed || !gone) {
+          throw new Error(`Static hosting project store: ${JSON.stringify({ kind: store.kind, timedOut: !res, back: !!back, listed, gone })}`);
+        }
+        v1012.staticHostStore = store.kind;
       }
-      v1012.staticHostStore = store.kind;
+    }
+
+    // ---- v10.12：矫正形变在 CPU 混合（MorphProxy）、每骨对偶四元数在 CPU 算好放进骨骼贴图；
+    //      画面必须和 three.js 自带形变 + 着色器内换算逐像素一致。拖动时降分辨率，停下的高质量帧不降。
+    {
+      const S = ctx.studioScene;
+      const M = ctx.mannequinMgr;
+      const r = S.renderer;
+      const gl = r.getContext();
+      const fig = figClean;
+      const mesh = fig.skinnedMesh;
+      const dict = mesh.morphTargetDictionary;
+      const infl = mesh.morphTargetInfluences;
+      const savedInfl = [...infl];
+      const set = { elbow_flex_l: 0.9, knee_flex_r: 0.7, overhead_l: 0.6, deltoid_r: 0.8, hip_flex_l: 0.5, spine_flex: 0.4 };
+      for (const [k, v] of Object.entries(set)) if (dict[k] != null) infl[dict[k]] = v;
+      v1012.morphActive = infl.filter((v) => Math.abs(v) > 1e-4).length;
+      // (1) mixed deltas = sum of influence x target, every vertex of the union
+      const rg = fig.morphProxy && fig.morphProxy.sync(mesh);
+      if (!rg) throw new Error('MorphProxy: no render geometry for the active figure');
+      const P = mesh.geometry.morphAttributes.position;
+      const Nm = mesh.geometry.morphAttributes.normal;
+      let mixErr = 0;
+      for (const v of fig.morphProxy.union) {
+        for (let c = 0; c < 3; c++) {
+          let ep = 0;
+          let en = 0;
+          for (let t = 0; t < P.length; t++) {
+            if (!infl[t]) continue;
+            ep += infl[t] * P[t].array[v * 3 + c];
+            if (Nm && Nm[t]) en += infl[t] * Nm[t].array[v * 3 + c];
+          }
+          mixErr = Math.max(mixErr, Math.abs(ep - fig.morphProxy.dPos.array[v * 3 + c]), Math.abs(en - fig.morphProxy.dNrm.array[v * 3 + c]));
+        }
+      }
+      v1012.morphMixErr = Number(mixErr.toExponential(1));
+      if (!(mixErr < 1e-5)) throw new Error(`MorphProxy mix error ${mixErr}`);
+      // (2) pixels: proxy + CPU DQs vs three.js morphs + in-shader conversion (16x16 bone texture = old path)
+      const figs = M.figures.filter((f) => f.skinnedMesh && f.skinnedMesh.skeleton);
+      const skels = [...new Set(figs.map((f) => f.skinnedMesh.skeleton))];
+      if (!skels.every((sk) => sk.boneTexture && sk.boneTexture.image.width === 32)) {
+        throw new Error(`Bone DQ texture not installed: ${skels.map((sk) => sk.boneTexture && sk.boneTexture.image.width)}`);
+      }
+      const big = skels.map((sk) => sk.boneTexture);
+      const ups = skels.map((sk) => sk.update);
+      const oldPath = () => {
+        M.morphProxyEnabled = false;
+        skels.forEach((sk) => {
+          const a = new Float32Array(16 * 16 * 4);
+          a.set(sk.boneMatrices.subarray(0, a.length));
+          const t = new THREE.DataTexture(a, 16, 16, THREE.RGBAFormat, THREE.FloatType);
+          t.needsUpdate = true;
+          sk.boneTexture = t;
+          sk.update = () => {};
+        });
+      };
+      const newPath = () => {
+        M.morphProxyEnabled = true;
+        skels.forEach((sk, i) => {
+          if (sk.boneTexture !== big[i]) sk.boneTexture.dispose();
+          sk.boneTexture = big[i];
+          big[i].needsUpdate = true;
+          sk.update = ups[i];
+        });
+      };
+      const W = S.canvas.width;
+      const H = S.canvas.height;
+      const grab = (quality) => {
+        if (quality) {
+          r.shadowMap.needsUpdate = true;
+          S.render();
+        } else {
+          S.renderFast();
+        }
+        const px = new Uint8Array(W * H * 4);
+        gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        return px;
+      };
+      const cmp = (a, b) => {
+        let mx = 0;
+        let n = 0;
+        for (let i = 0; i < a.length; i++) {
+          const d = Math.abs(a[i] - b[i]);
+          if (d > mx) mx = d;
+          if (d > 2) n++;
+        }
+        return [mx, n];
+      };
+      const outlineWas = figs.map((f) => f.outline && f.outline.visible);
+      figs.forEach((f) => { if (f.outline) f.outline.visible = true; });
+      r.shadowMap.needsUpdate = true; // the shadow map must already hold the test pose for the fast frames
+      S.renderFast();
+      const ratio0 = r.getPixelRatio();
+      const fastNew = grab(false);
+      const qualNew = grab(true);
+      oldPath();
+      const fastOld = grab(false);
+      const qualOld = grab(true);
+      newPath();
+      // (3) disposing the proxy must not free the body's own buffers (shared attributes are detached first)
+      fig.morphProxy.dispose();
+      fig.morphProxy = null;
+      const fastAfter = grab(false);
+      const [dispMax, dispBad] = cmp(fastNew, fastAfter);
+      if (dispBad > 0 || !fig.morphProxy || !fig.morphProxy.renderGeo) {
+        throw new Error(`MorphProxy dispose broke rendering: ${dispMax}/${dispBad}px`);
+      }
+      figs.forEach((f, i) => { if (f.outline) f.outline.visible = outlineWas[i]; });
+      const [fastMax, fastBad] = cmp(fastNew, fastOld);
+      const [qualMax, qualBad] = cmp(qualNew, qualOld);
+      v1012.proxyPixelMaxDiff = Math.max(fastMax, qualMax);
+      if (fastBad > 0 || qualBad > 0) {
+        throw new Error(`MorphProxy / bone DQ pixels differ: fast ${fastMax}/${fastBad}px, quality ${qualMax}/${qualBad}px`);
+      }
+      // (4) timing (not gated: GPU noise), GPU-synchronised
+      const px1 = new Uint8Array(4);
+      const time = (k) => {
+        S.renderFast();
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px1);
+        const t0 = performance.now();
+        for (let i = 0; i < k; i++) {
+          S.renderFast();
+          gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px1);
+        }
+        return (performance.now() - t0) / k;
+      };
+      const tNew = [];
+      const tOld = [];
+      for (let k = 0; k < 3; k++) {
+        tNew.push(time(4));
+        oldPath();
+        tOld.push(time(4));
+        newPath();
+      }
+      const med = (a) => Number(a.sort((x, y) => x - y)[1].toFixed(1));
+      v1012.fastFrameMs = med(tNew);
+      v1012.fastFrameOldPathMs = med(tOld);
+      for (let i = 0; i < infl.length; i++) infl[i] = savedInfl[i];
+      // (5) interactive vs settled pixel ratio
+      const cap0 = S.liveRatioCap;
+      S.liveRatioCap = 1.0;
+      S.renderFast();
+      const prMoving = r.getPixelRatio();
+      S.render();
+      const prSettled = r.getPixelRatio();
+      S.liveRatioCap = Infinity;
+      S.renderFast();
+      const prMovingUncapped = r.getPixelRatio();
+      S.liveRatioCap = cap0;
+      S.render();
+      if (prMoving !== Math.min(1.0, prSettled) || prSettled !== S._livePixelRatio() || prMovingUncapped !== prSettled) {
+        throw new Error(`Pixel ratio split: ${JSON.stringify({ prMoving, prSettled, prMovingUncapped })}`);
+      }
+      v1012.settledPixelRatio = prSettled;
+      v1012.touchDevice = S.touchDevice;
+      v1012.pixelRatioBefore = ratio0;
     }
 
     ctx.mannequinMgr.resetFigurePose(figClean);

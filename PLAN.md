@@ -1392,3 +1392,43 @@ iPad 版走 PWA 路线（同一套网页 + 描述文件 + 离线缓存，Safari�
 - `?selftest=1` 新增：模拟没有 `/api/ping`（404）时 `createProjectStore()` 退到 IndexedDB，存 / 取 / 列出 / 删除一个工程都正确。本地 PASS，`staticHostStore: indexeddb`，原有指标不变。
 - 线上（GitHub Pages）：`gh-pages` 105 个文件（104 + `.nojekyll`，134.5 MB），部署成功。线上打开主页 → 工程存储 `indexeddb`，唯一的 404 是预期的 `/poser/api/ping`；线上 `?selftest=1` **PASS**（8 个模型、7 个服装模型、33 个道具 glb 全部加载，`stressStretchCm 4.17`、`lockMaxErrMm 1.86`、`projectStore: indexeddb`）。`Untitled (1).obj`、`handup.obj`、`server.ps1`、`PLAN.md`、`tools/`、`test.png` 在线上都是 404。
 - 还没做：manifest、Service Worker（离线）、触控适配，在下一步。
+
+## 53. v10.12 渲染减负：矫正形变 CPU 混合、骨骼对偶四元数预算、拖动时降分辨率不降停下的画质
+
+起因：线上加第二个人偶就明显卡、画质下降。
+
+### 53.1 诊断（两人场景 `?dual_action=1`，GPU 同步计时，取中位数）
+
+- 每个精雕人偶 46,897 顶点 / 86,856 面、32 个矫正形变目标。一个人偶快速帧 14.4 ms，两个 23 ms，空场景 4.3 ms：开销几乎全在人偶的顶点阶段，随人偶数线性增长。
+- **原先说「体型、肌肉形变不随姿势变、可以提前算进模型」是错的**：32 个目标全部由姿势驱动（肘 / 膝 / 髋 / 脊柱弯曲、三角肌 / 斜方肌隆起、过顶 / 外展修正），普通姿势下约 14 个非零。three.js 对每个非零目标、每个顶点都要取两次贴图（位置 + 法线），而每个目标实际只动 163–4,952 个顶点（全部目标的并集约 1.5 万个）。
+- 实验（同一页面、同一姿势）：把形变全部置零，快速帧 23.1 → 18.2 ms；把 DQS 着色器里每个顶点 4 次「矩阵 → 四元数」换算换成常数，23.1 → 20.6 ms；两者都去掉 14.0 ms。
+- 画质下降：帧率低时的自动降分辨率（v6.1）会把停下来的高质量帧也一起降，而且一次会话内不恢复。
+
+### 53.2 做法
+
+1. **矫正形变在 CPU 混合（`MorphProxy`，`js/mannequin.js`）**：建模型时为每个目标记下它真正动到的顶点（稀疏表）。影响值变了才重算「Σ 影响值 × 位移」（双精度，只遍历非零目标的稀疏顶点，约 0.75 ms），写进两个顶点属性 `morphDeltaPos` / `morphDeltaNrm`，只上传并集所在的区间。
+   - GPU 那边：`renderer.render` 被包了一层，每次渲染期间把人偶和它的描边网格的 `geometry` 换成一个「共享全部顶点缓冲、但不带形变目标」的渲染几何体，渲染完立刻换回。着色器补丁（`patchShaderForDQS`，主材质、阴影深度、描边、AO 法线共用）在 `morphtarget_vertex` / `morphnormal_vertex` 后加上这两个属性，位置在蒙皮之前，与 three.js 自带形变完全同序。
+   - CPU 那边（接触、射线、CPU 蒙皮、自检）看到的 `mesh.geometry`、`morphTargetInfluences` 都不变；没被换的渲染（理论上不会有）照常走 three.js 自带形变，画面仍正确。
+   - 形变数据被改写（肘部修正重建、服装移植）时，靠属性 `version` 签名自动重建稀疏表。
+   - 释放渲染几何体前先摘掉共享属性：three.js 释放几何体时会删掉它所有属性的 GPU 缓冲，直接释放会把人偶本体的顶点缓冲一起删掉。
+2. **每骨对偶四元数在 CPU 预算（`installBoneDQs` / `writeBoneDQs`）**：骨骼贴图从 16×16 扩为 32×32，前 512 个像素仍是骨骼矩阵（three.js 原布局），第 512 像素起每骨 3 个像素放 `bindMatrixInverse × 骨矩阵 × bindMatrix` 的 (qr, qd, 缩放)，算法与着色器里的 `dqsFromMatrix` 逐行相同（双精度）。挂在 `skeleton.update` 后面，three.js 每帧刷新骨骼矩阵时一起刷新。着色器按贴图宽度判断：≥32 读预算值，否则照旧现场换算。
+3. **拖动时的分辨率与停下来的分辨率分开（`js/scene.js`）**：停下来的高质量帧（以及无 AO 时的停帧）始终用画质档的分辨率；`renderFast()`（拖动、转镜头）用 `interactivePixelRatio()`。只改画布缓冲大小，AO / 合成器的离屏缓冲保持停帧分辨率不动。自动降分辨率现在只降拖动时的分辨率，提示改为「拖动时改用较低分辨率……停下后恢复清晰」。导出期间锁定导出分辨率。
+4. **触屏平板默认值**：iPad / iPhone（iPadOS Safari 自称 Mac，用触点数识别）或「主指针粗、没有精细指针」的设备，拖动时 1×，停下来仍是画质档（均衡 1.5×）。带触屏的笔记本仍按桌面处理。
+
+### 53.3 实测
+
+- **画面一致**：同一姿势（6 个矫正目标非零，描边打开），新路径与旧路径（three.js 自带形变 + 着色器内换算）逐像素比较，快速帧与 AO 高质量帧最大差 1/255，差值 >2 的像素为 0。CPU 混合值与逐顶点直接求和最大差 1.2e-8。
+- **速度**（两人场景，桌面浏览器面板，Intel 集显；同一页面交替测 5 轮取中位数，两次会话）：
+
+| 帧 | 旧 | 新 |
+|---|---|---|
+| 快速帧（会话 1） | 22.5 ms | 17.1 ms（仅形变代理 18.9） |
+| 快速帧（会话 2） | 29.3 ms | 24.2 ms |
+| 带阴影重算的快速帧 | 35.1 ms | 26.0 ms |
+| AO 高质量帧 | 62.2 ms | 58.7 ms（主要花在 AO 像素上） |
+
+- 触屏模拟（760×1024，DPR 2，粗指针）：识别为触屏，拖动时 1×、停下 1.5×；拖动转镜头正常，无报错。
+- `?selftest=1` PASS，新增：`morphMixErr 1.2e-8`、`proxyPixelMaxDiff 1`、释放代理后画面不变、拖动 / 停帧分辨率分开（`settledPixelRatio 1.5`）。蒙皮指标全部不变：`stressStretchCm 4.17`、`helperWeightJump 0.31`、`clothedReachHighStretchCm 3.29`、`seatContactVerts 45`、`palmTouchErrMm 3.6`、`lockMaxErrMm 1.86`、`proportionStressStretchCm 2.8`。自检里的计时（`fastFrameMs` / `fastFrameOldPathMs`）是单人、少量形变的场景，两者相同，不作判据。
+- **顺带修正（v10.12 第一步引入的问题）**：第 52 节加的「静态托管存储」自检在无头 Edge（`--virtual-time-budget`）里会卡死：IndexedDB 写事务的 `oncomplete` 不触发，页面看起来空闲，虚拟时间直接走完，`verify_app.py` 拿不到 `#selftest-result`。用 v10.11 的 main.js 对照：同环境 83 s PASS，确认是这一项。现在这一项限时 8 秒：无头浏览器里超时记为 `indexeddb (headless: write skipped)`，正常浏览器里超时仍算失败（浏览器面板里完整存取删照常通过，`staticHostStore: indexeddb`）。改后无头自检 63 s PASS，像素对比在 SwiftShader 软件渲染下同样最大差 1/255。
+- `verify_app.py` 全流程：GLB / HTTP 检查和无头自检 PASS；之后的截图步骤照旧偶发卡到 150 s 超时。单独跑「姿势页截图」：新代码 2 次里 1 次超时（另一次 5 s，画面正常），HEAD 2 次里也是 1 次超时，属第 51 节记过的老问题，与本次改动无关。
+- 没有在真 iPad 上测过：iPad 的 GPU 与这台集显的瓶颈比例不同，实际提升要用户实测。下一步（模型减面 + 高精度烘焙）预计收益更大。
