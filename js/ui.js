@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { LIGHTING_PRESETS } from './lighting.js';
+import { LIGHTING_PRESETS, EXTRA_LIGHT_TYPES, MAX_EXTRA_LIGHTS } from './lighting.js';
 import { StudioScene } from './scene.js';
 import { HANDLE_DEFS, FINGER_HANDLE_DEFS, decomposeSwingTwistY, composeSwingTwistY } from './joints.js';
 import { MODEL_CATALOG, modelKeyFor } from './mannequin.js';
@@ -95,6 +95,7 @@ export class StudioUI {
     this.btnObjGround = document.getElementById('btn-obj-ground');
     this.btnObjVis = document.getElementById('btn-obj-vis');
     this.btnObjDelete = document.getElementById('btn-obj-delete');
+    this.btnObjDup = document.getElementById('btn-obj-dup');
     this.rngJx = document.getElementById('rng-jx');
     this.rngJy = document.getElementById('rng-jy');
     this.rngJz = document.getElementById('rng-jz');
@@ -918,6 +919,7 @@ export class StudioUI {
       this.btnObjScale.style.display = 'none';
       this.btnObjGround.style.display = 'none';
       if (this.btnObjVis) this.btnObjVis.style.display = 'none';
+      if (this.btnObjDup) this.btnObjDup.style.display = 'none';
       this.btnObjDelete.style.display = 'none';
     };
 
@@ -941,6 +943,7 @@ export class StudioUI {
       }
       this.btnBodyFlip.style.display = 'inline-block';
       if (this.mannequinMgr.figures.length > 1) this.btnObjDelete.style.display = 'inline-block';
+      if (this.btnObjDup) this.btnObjDup.style.display = 'inline-block';
       this.figYRotRow.style.display = 'flex';
       const deg = fig ? Math.round(THREE.MathUtils.radToDeg(fig.rootGroup.rotation.y)) : 0;
       this.rngFigRotY.value = String(deg);
@@ -1107,6 +1110,9 @@ export class StudioUI {
       this.showToast('已添加新人偶，可在视口直接拖动平移或旋转');
     });
 
+    document.getElementById('btn-dup-figure')?.addEventListener('click', () => this.duplicateActiveFigure());
+    this.btnObjDup?.addEventListener('click', () => this.duplicateActiveFigure());
+
     document.getElementById('btn-remove-second').addEventListener('click', () => {
       if (this.mannequinMgr.removeFigure()) {
         this.syncGenderButtons();
@@ -1141,6 +1147,45 @@ export class StudioUI {
     return visible
       ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>'
       : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.77 21.77 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 7 11 7a21.8 21.8 0 0 1-3.16 4.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+  }
+
+  /** Copy the active figure (outfit, pose, facing, scales, muscle tension) plus the props held in its hands. */
+  async duplicateActiveFigure() {
+    if (this._duplicating) return;
+    const src = this.mannequinMgr.getActiveFigure();
+    if (!src) return;
+    if (this.mannequinMgr.figures.length >= 4) {
+      this.showToast('最多支持 4 个人偶同框');
+      return;
+    }
+    this._duplicating = true;
+    try {
+      const fig = await this.mannequinMgr.duplicateFigure(src.id);
+      if (!fig) return;
+      if (this.propMgr) {
+        const held = this.propMgr.props.filter((p) => p.attachTo && p.figureId === src.id);
+        for (const p of held) {
+          this.propMgr.addProp(p.typeKey, {
+            colorKey: p.colorKey,
+            scale: p.mesh.scale.toArray(),
+            attachTo: p.attachTo,
+            figureId: fig.id,
+            visible: p.visible,
+          });
+        }
+        this.propMgr.selectProp(null);
+        this.propMgr.updateAttachedProps(this.mannequinMgr);
+        this.syncPropsPanel();
+      }
+      this.syncGenderButtons();
+      this.syncOutfitButtons?.();
+      this.syncVisibilityList?.();
+      this.joints.selectWholeFigure(fig.id, 'translate');
+      this.history.push(this.captureSnapshot());
+      this.showToast('已复制人偶（服装、姿势、手持道具都已保留），可直接拖动摆放');
+    } finally {
+      this._duplicating = false;
+    }
   }
 
   _toggleFigureVisibility(figId) {
@@ -1524,6 +1569,12 @@ export class StudioUI {
     document.getElementById('btn-prop-free').classList.toggle('active', !sel.attachTo);
     document.getElementById('btn-prop-bind-l').classList.toggle('active', sel.attachTo === 'hand_l');
     document.getElementById('btn-prop-bind-r').classList.toggle('active', sel.attachTo === 'hand_r');
+    // furniture cannot be held: hide the bind-to-hand buttons for scene props
+    const holdable = PROP_CATALOG[sel.typeKey]?.category !== 'scene';
+    for (const bid of ['btn-prop-bind-l', 'btn-prop-bind-r', 'btn-prop-match-hand']) {
+      const b = document.getElementById(bid);
+      if (b) b.style.display = holdable || sel.attachTo ? '' : 'none';
+    }
     document.getElementById('btn-prop-move').classList.toggle('active', this.joints.propTransformMode === 'translate');
     document.getElementById('btn-prop-rotate').classList.toggle('active', this.joints.propTransformMode === 'rotate');
     document.getElementById('btn-prop-scale').classList.toggle('active', this.joints.propTransformMode === 'scale');
@@ -1587,6 +1638,129 @@ export class StudioUI {
     shd.addEventListener('change', () => {
       this.lighting.setState({ shadows: shd.checked }, true);
     });
+
+    const keyOn = document.getElementById('chk-key-light');
+    keyOn?.addEventListener('change', () => {
+      this.lighting.setState({ keyEnabled: keyOn.checked }, true);
+      this.syncLightingControls();
+    });
+
+    this._bindExtraLights();
+  }
+
+  /** Point / spot lights placed in the scene (v10.4): add, select, edit, aim, delete. */
+  _bindExtraLights() {
+    const L = this.lighting;
+    const $ = (id) => document.getElementById(id);
+    const figCenter = () => {
+      const fig = this.mannequinMgr.getActiveFigure();
+      const b = fig && (fig.bones.spine_03 || fig.bones.spine_02 || fig.bones.pelvis);
+      if (!b) return [0, 1.2, 0];
+      return b.getWorldPosition(new THREE.Vector3()).toArray();
+    };
+    const add = (type) => {
+      if ((L.state.lights || []).length >= MAX_EXTRA_LIGHTS) {
+        this.showToast(`附加光源最多 ${MAX_EXTRA_LIGHTS} 个`);
+        return;
+      }
+      L.addExtraLight(type, figCenter(), true);
+      this.syncExtraLights();
+      this.showToast(`已添加${EXTRA_LIGHT_TYPES[type].name}，可在视口拖动灯泡移动`);
+    };
+    $('btn-add-point-light')?.addEventListener('click', () => add('point'));
+    $('btn-add-spot-light')?.addEventListener('click', () => add('spot'));
+    L.onExtraSelect = () => this.syncExtraLights();
+
+    const sel = () => L.getExtraLight(L.selectedLightId);
+    const live = (input, key, fmt = Number) => {
+      input?.addEventListener('input', () => {
+        const l = sel();
+        if (!l) return;
+        L.updateExtraLight(l.id, { [key]: fmt(input.type === 'checkbox' ? input.checked : input.value) }, false);
+        this.syncExtraLights();
+      });
+      input?.addEventListener('change', () => {
+        if (sel()) this.history.push(this.captureSnapshot());
+      });
+    };
+    live($('rng-xl-int'), 'intensity');
+    live($('rng-xl-range'), 'range');
+    live($('rng-xl-angle'), 'angle');
+    live($('rng-xl-pen'), 'penumbra');
+    live($('clr-xl'), 'color', String);
+    live($('chk-xl-enabled'), 'enabled', Boolean);
+    live($('chk-xl-shadow'), 'shadows', Boolean);
+
+    $('btn-xl-delete')?.addEventListener('click', () => {
+      const l = sel();
+      if (!l) return;
+      L.removeExtraLight(l.id, true);
+      this.syncExtraLights();
+    });
+    $('btn-xl-aim')?.addEventListener('click', () => {
+      const l = sel();
+      if (!l) return;
+      const c = figCenter().map((v) => +v.toFixed(3));
+      if (l.type === 'spot') {
+        L.updateExtraLight(l.id, { target: c }, true);
+      } else {
+        // point light: keep its side of the figure, put it 1.2 m out and 0.5 m above the chest
+        const dx = l.pos[0] - c[0];
+        const dz = l.pos[2] - c[2];
+        const h = Math.hypot(dx, dz) || 1;
+        L.updateExtraLight(l.id, { pos: [c[0] + (1.2 * dx) / h, c[1] + 0.5, c[2] + (1.2 * dz) / h].map((v) => +v.toFixed(3)), target: c }, true);
+      }
+      this.syncExtraLights();
+    });
+    this.syncExtraLights();
+  }
+
+  syncExtraLights() {
+    const L = this.lighting;
+    const lights = L.state.lights || [];
+    const list = document.getElementById('extra-light-list');
+    if (!list) return;
+    list.innerHTML = '';
+    lights.forEach((l, i) => {
+      const b = document.createElement('button');
+      b.className = 'mini-btn';
+      b.style.padding = '8px';
+      b.classList.toggle('active', l.id === L.selectedLightId);
+      const dot = document.createElement('span');
+      dot.style.cssText = `display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:-1px;background:${l.enabled === false ? '#555a66' : l.color}`;
+      b.append(dot, `${i + 1}. ${EXTRA_LIGHT_TYPES[l.type]?.name || l.type}${l.enabled === false ? '（关）' : ''}`);
+      b.addEventListener('click', () => L.selectExtraLight(l.id === L.selectedLightId ? null : l.id));
+      list.appendChild(b);
+    });
+    const full = lights.length >= MAX_EXTRA_LIGHTS;
+    for (const id of ['btn-add-point-light', 'btn-add-spot-light']) {
+      const b = document.getElementById(id);
+      if (b) b.disabled = full;
+    }
+    const hint = document.getElementById('extra-light-hint');
+    if (hint) hint.style.display = lights.length ? '' : 'none';
+    const insp = document.getElementById('extra-light-insp');
+    const l = L.getExtraLight(L.selectedLightId);
+    if (!insp) return;
+    insp.style.display = l ? 'flex' : 'none';
+    if (!l) return;
+    const idx = lights.indexOf(l) + 1;
+    document.getElementById('extra-light-title').textContent = `${idx}. ${EXTRA_LIGHT_TYPES[l.type]?.name || l.type} · 开启`;
+    document.getElementById('chk-xl-enabled').checked = l.enabled !== false;
+    document.getElementById('clr-xl').value = l.color || '#ffffff';
+    document.getElementById('rng-xl-int').value = l.intensity;
+    document.getElementById('val-xl-int').textContent = Number(l.intensity).toFixed(1);
+    document.getElementById('rng-xl-range').value = l.range || 0;
+    document.getElementById('val-xl-range').textContent = l.range > 0 ? `${Number(l.range).toFixed(1)} m` : '不限';
+    const isSpot = l.type === 'spot';
+    document.getElementById('xl-spot-box').style.display = isSpot ? 'flex' : 'none';
+    if (isSpot) {
+      document.getElementById('rng-xl-angle').value = l.angle;
+      document.getElementById('val-xl-angle').textContent = `${Math.round(l.angle)}°`;
+      document.getElementById('rng-xl-pen').value = l.penumbra;
+      document.getElementById('val-xl-pen').textContent = Number(l.penumbra).toFixed(2);
+    }
+    document.getElementById('chk-xl-shadow').checked = !!l.shadows;
   }
 
   syncLightingControls() {
@@ -1603,6 +1777,13 @@ export class StudioUI {
     document.getElementById('val-light-rim').textContent = s.rim.toFixed(2);
     document.getElementById('clr-light-main').value = s.color;
     document.getElementById('chk-shadows').checked = s.shadows;
+    const keyOn = document.getElementById('chk-key-light');
+    if (keyOn) keyOn.checked = s.keyEnabled !== false;
+    // main-light sliders stay usable but read as inactive while it is off
+    for (const id of ['rng-light-az', 'rng-light-el', 'rng-light-int', 'clr-light-main']) {
+      const row = document.getElementById(id)?.closest('.slider-row, .color-row');
+      if (row) row.style.opacity = s.keyEnabled === false ? '0.45' : '';
+    }
 
     const rimClr = document.getElementById('clr-light-rim');
     if (rimClr) rimClr.value = s.rimColor || '#aad2ff';
@@ -1622,6 +1803,7 @@ export class StudioUI {
     }
     const rimPoint = document.getElementById('chk-rim-point');
     if (rimPoint) rimPoint.checked = !!s.rimPointMode;
+    this.syncExtraLights?.();
   }
 
   _bindMaterialTab() {

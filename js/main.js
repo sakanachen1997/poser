@@ -220,7 +220,7 @@ async function bootstrap() {
       for (let i = 0; i < targetFigs.length; i++) {
         const targetModel = targetFigs[i].pose.modelKey || (targetFigs[i].pose.gender === 'female' ? 'studio_female' : 'studio_male');
         if (i >= mannequinMgr.figures.length) {
-          await mannequinMgr.addFigure(targetModel);
+          await mannequinMgr.addFigure(targetModel, { id: targetFigs[i].id });
         } else if (mannequinMgr.figures[i].modelKey !== targetModel) {
           mannequinMgr.setActiveFigure(mannequinMgr.figures[i].id);
           await mannequinMgr.switchActiveModel(targetModel);
@@ -556,6 +556,10 @@ async function bootstrap() {
       e.preventDefault();
       const s = history.redo();
       if (s) applySnapshot(s);
+    } else if ((e.ctrlKey || e.metaKey) && key === 'd' && !e.shiftKey) {
+      // duplicate the figure being worked on (whole-figure or joint selection, or simply the active one)
+      e.preventDefault();
+      if (joints.selectionMode !== 'prop') ui.duplicateActiveFigure();
     } else if (key === 'h') {
       const chk = document.getElementById('chk-joints');
       chk.checked = !chk.checked;
@@ -668,7 +672,8 @@ async function bootstrap() {
   const sceneSignature = () => {
     if (propMgr.props.length > 0) propMgr.updateAttachedProps(mannequinMgr);
     const cam = studioScene.camera;
-    let n = 32 + 14 + 1 + propMgr.props.length * 18;
+    const extraLights = lighting.state.lights || [];
+    let n = 32 + 14 + 1 + propMgr.props.length * 18 + 3 + extraLights.length * 16;
     for (const f of mannequinMgr.figures) n += 11 + Object.keys(f.bones).length * 7;
     if (sigCur.length !== n) sigCur = new Float32Array(n);
     let i = 0;
@@ -683,7 +688,7 @@ async function bootstrap() {
     sigCur[i++] = L.position.z;
     sigCur[i++] = L.intensity;
     sigCur[i++] = L.color.getHex();
-    sigCur[i++] = L.castShadow ? 1 : 0;
+    sigCur[i++] = (L.castShadow ? 1 : 0) + (L.visible ? 2 : 0);
     sigCur[i++] = R.position.x;
     sigCur[i++] = R.position.y;
     sigCur[i++] = R.position.z;
@@ -716,6 +721,28 @@ async function bootstrap() {
         sigCur[i++] = b.position.y;
         sigCur[i++] = b.position.z;
       }
+    }
+    // extra point / spot lights (v10.4) + their handles (selection, visibility)
+    sigCur[i++] = extraLights.length;
+    sigCur[i++] = lighting.state.gizmoVisible ? 1 : 0;
+    sigCur[i++] = extraLights.findIndex((l) => l.id === lighting.selectedLightId);
+    for (const l of extraLights) {
+      sigCur[i++] = l.type === 'spot' ? 1 : 0;
+      sigCur[i++] = l.enabled !== false ? 1 : 0;
+      sigCur[i++] = l.pos[0];
+      sigCur[i++] = l.pos[1];
+      sigCur[i++] = l.pos[2];
+      sigCur[i++] = l.target ? l.target[0] : 0;
+      sigCur[i++] = l.target ? l.target[1] : 0;
+      sigCur[i++] = l.target ? l.target[2] : 0;
+      sigCur[i++] = Number(l.intensity) || 0;
+      sigCur[i++] = parseInt(String(l.color || '#ffffff').slice(1), 16) || 0;
+      sigCur[i++] = Number(l.range) || 0;
+      sigCur[i++] = Number(l.angle) || 0;
+      sigCur[i++] = Number(l.penumbra) || 0;
+      sigCur[i++] = l.shadows ? 1 : 0;
+      sigCur[i++] = lighting.state.shadows ? 1 : 0;
+      sigCur[i++] = 0;
     }
     for (const p of propMgr.props) {
       sigCur[i++] = p.visible ? 1 : 0;

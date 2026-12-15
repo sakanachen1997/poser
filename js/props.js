@@ -717,6 +717,11 @@ export class PropManager {
     prop.mesh.material.needsUpdate = true;
   }
 
+  static isHoldable(typeKey) {
+    const spec = PROP_CATALOG[typeKey];
+    return !!spec && spec.category !== 'scene';
+  }
+
   attachPropToHand(propId, fig, side) {
     const prop = this.getProp(propId);
     if (!prop) return false;
@@ -725,6 +730,8 @@ export class PropManager {
       prop.figureId = null;
       return true;
     }
+    // furniture / scene props (chairs, tables, ...) stand on the floor; only hand props can be held
+    if (!PropManager.isHoldable(prop.typeKey)) return false;
     const boneName = side === 'l' ? 'hand_l' : 'hand_r';
     if (!fig.bones || !fig.bones[boneName]) return false;
     prop.attachTo = boneName;

@@ -3559,7 +3559,7 @@ export class MannequinManager {
     return fig;
   }
 
-  async addFigure(modelKey = null) {
+  async addFigure(modelKey = null, { id: forcedId = null } = {}) {
     if (this.figures.length >= 4) {
       return this.figures[this.figures.length - 1];
     }
@@ -3580,7 +3580,10 @@ export class MannequinManager {
       [0.85, 0, -0.35],
     ];
     const slot = slots[this.figures.length] || [0.45 * this.figures.length, 0, -0.3];
-    const id = `fig-${this._nextId++}`;
+    // undo / redo recreates figures under their saved id, so props held in their hands find them again
+    const forcedNum = forcedId && !this.getFigure(forcedId) ? /^fig-(\d+)$/.exec(forcedId) : null;
+    const id = forcedNum ? forcedId : `fig-${this._nextId++}`;
+    if (forcedNum) this._nextId = Math.max(this._nextId, Number(forcedNum[1]) + 1);
     let fig = await this._instantiateFigure(modelKey, id);
     if (this.outfitKey !== 'none' && !MODEL_CATALOG[fig.modelKey]?.clothed) {
       const target = resolveClothedModelKey(fig, this.outfitKey);
@@ -3598,6 +3601,63 @@ export class MannequinManager {
     this.figures.push(fig);
     this.scene.add(fig.rootGroup);
     this.activeFigureId = id;
+    this.updateSelectionHighlight(this.wholeSelectedFigureId);
+    return fig;
+  }
+
+  /**
+   * Duplicate a figure with everything that belongs to it: model / outfit, pose (all bone rotations and
+   * the pelvis offset), facing, height scale, head scale, muscle tension. The copy is placed beside the
+   * source (to its right, else left / further out / behind) where no other figure stands.
+   */
+  async duplicateFigure(id = null) {
+    if (this.figures.length >= 4) return null;
+    const src = this.getFigure(id || this.activeFigureId);
+    if (!src) return null;
+    const pose = this.exportFigurePose(src);
+    pose.visible = true;
+    const newId = `fig-${this._nextId++}`;
+    const fig = await this._instantiateFigure(src.modelKey, newId);
+    fig.baseModelKey = src.baseModelKey;
+    fig.outfitKey = src.outfitKey;
+    this._syncPaintedGarment(fig);
+    this.figures.push(fig);
+    this.scene.add(fig.rootGroup);
+    this.applyFigurePose(fig, pose);
+
+    // where does each figure actually stand (pelvis, not root: the pelvis may have been dragged)
+    const standXZ = (f) => {
+      const p = new THREE.Vector3();
+      (f.bones.pelvis || f.rootGroup).getWorldPosition(p);
+      return p;
+    };
+    const srcPos = standXZ(src);
+    const others = this.figures.filter((f) => f !== fig).map(standXZ);
+    const yaw = src.rootGroup.rotation.y;
+    const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+    const back = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+    const gap = 0.6 * Math.max(0.6, src.scale || 1);
+    const candidates = [
+      right.clone().multiplyScalar(gap),
+      right.clone().multiplyScalar(-gap),
+      right.clone().multiplyScalar(2 * gap),
+      right.clone().multiplyScalar(-2 * gap),
+      back.clone().multiplyScalar(gap),
+      right.clone().multiplyScalar(gap).addScaledVector(back, gap),
+    ];
+    const clearance = 0.45 * Math.max(0.6, src.scale || 1);
+    let shift = candidates[0];
+    for (const c of candidates) {
+      const at = srcPos.clone().add(c);
+      if (others.every((o) => Math.hypot(o.x - at.x, o.z - at.z) > clearance)) {
+        shift = c;
+        break;
+      }
+    }
+    fig.rootGroup.position.add(shift);
+    fig.rootGroup.updateMatrixWorld(true);
+    this.updateDynamicMuscles(fig);
+    this.activeFigureId = newId;
     this.updateSelectionHighlight(this.wholeSelectedFigureId);
     return fig;
   }

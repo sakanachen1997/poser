@@ -226,6 +226,7 @@
             <button id="btn-obj-rotate" class="mini-btn" style="display:none;">旋转 (E)</button>
             <button id="btn-obj-scale" class="mini-btn" style="display:none;">缩放</button>
             <button id="btn-obj-ground" class="mini-btn" style="display:none;">贴地</button>
+            <button id="btn-obj-dup" class="mini-btn" style="display:none;" title="复制这个人偶：服装、姿势、朝向、身高/头身比、手持道具都保留 (Ctrl+D)">复制 (Ctrl+D)</button>
             <button id="btn-obj-vis" class="mini-btn" style="display:none;">隐藏</button>
             <button id="btn-obj-delete" class="mini-btn" style="display:none;">删除</button>
             <button id="btn-joint-close" class="mini-btn">完成</button>
@@ -325,6 +326,7 @@
               <button class="mini-btn" id="btn-add-second" style="padding:8px;">+ 添加新人偶</button>
               <button class="mini-btn" id="btn-remove-second" style="padding:8px;">移除当前人偶</button>
             </div>
+            <button class="mini-btn" id="btn-dup-figure" style="padding:8px; width:100%; margin-top:6px;" title="服装、姿势、朝向、身高/头身比、手持道具都保留 (Ctrl+D)">⧉ 复制当前人偶 (Ctrl+D)</button>
             <div id="figure-list-grid" class="grid-2"></div>
             <div id="active-figure-label" class="card-sub">当前选中：1 号人偶</div>
             <div class="slider-row">
@@ -419,6 +421,10 @@
           <div class="drawer-pane" data-pane="lighting">
             <div class="section-label">打光预设</div>
             <div class="grid-2" id="light-preset-grid"></div>
+            <label class="toggle-row" title="关闭后只剩环境天光、辅光和附加光源，适合只用点光源 / 聚光灯打光">
+              <span>主光（平行光）开启</span>
+              <input type="checkbox" id="chk-key-light" checked />
+            </label>
             <div class="slider-row">
               <div class="slider-head"><span>主光水平方位角</span><span id="val-light-az">52°</span></div>
               <input type="range" id="rng-light-az" min="-180" max="180" step="1" value="52" />
@@ -469,6 +475,50 @@
               <span>地面投射阴影</span>
               <input type="checkbox" id="chk-shadows" checked />
             </label>
+
+            <div class="section-label">附加光源（点光源 / 聚光灯，最多 4 个）</div>
+            <div class="grid-2">
+              <button class="mini-btn" id="btn-add-point-light" style="padding:8px;" title="向四周发光的灯泡，适合台灯、烛光、近距补光">+ 点光源</button>
+              <button class="mini-btn" id="btn-add-spot-light" style="padding:8px;" title="圆锥形光束，适合舞台追光、射灯、窗口光斑">+ 聚光灯（圆锥光）</button>
+            </div>
+            <div id="extra-light-list" class="grid-2"></div>
+            <div class="card-sub" id="extra-light-hint">在视口里拖动彩色灯泡移动光源；选中聚光灯后拖动黄色小圆点改变照射方向。</div>
+            <div id="extra-light-insp" style="display:none; flex-direction:column; gap:8px;">
+              <label class="toggle-row">
+                <span id="extra-light-title">光源</span>
+                <input type="checkbox" id="chk-xl-enabled" checked title="开 / 关这盏灯" />
+              </label>
+              <div class="color-row">
+                <span>光源颜色</span>
+                <input type="color" id="clr-xl" value="#ffffff" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-head"><span>亮度</span><span id="val-xl-int">12</span></div>
+                <input type="range" id="rng-xl-int" min="0" max="80" step="0.5" value="12" />
+              </div>
+              <div class="slider-row" title="超过这个距离光线完全衰减为 0；0 = 按平方反比自然衰减、不截断">
+                <div class="slider-head"><span>照射距离</span><span id="val-xl-range">不限</span></div>
+                <input type="range" id="rng-xl-range" min="0" max="12" step="0.1" value="0" />
+              </div>
+              <div id="xl-spot-box" style="display:flex; flex-direction:column; gap:8px;">
+                <div class="slider-row">
+                  <div class="slider-head"><span>圆锥角（光束半角）</span><span id="val-xl-angle">26°</span></div>
+                  <input type="range" id="rng-xl-angle" min="3" max="80" step="1" value="26" />
+                </div>
+                <div class="slider-row">
+                  <div class="slider-head"><span>光斑边缘柔化</span><span id="val-xl-pen">0.35</span></div>
+                  <input type="range" id="rng-xl-pen" min="0" max="1" step="0.01" value="0.35" />
+                </div>
+              </div>
+              <label class="toggle-row">
+                <span>这盏灯投射阴影</span>
+                <input type="checkbox" id="chk-xl-shadow" />
+              </label>
+              <div class="grid-2">
+                <button class="mini-btn" id="btn-xl-aim" style="padding:8px;" title="聚光灯对准当前人偶的胸口；点光源移到当前人偶前上方">对准当前人偶</button>
+                <button class="mini-btn" id="btn-xl-delete" style="padding:8px;">删除这盏灯</button>
+              </div>
+            </div>
           </div>
 
           <!-- Material Tab -->

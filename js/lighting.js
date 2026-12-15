@@ -96,6 +96,12 @@ export const LIGHTING_PRESETS = [
   },
 ];
 
+export const MAX_EXTRA_LIGHTS = 4;
+export const EXTRA_LIGHT_TYPES = {
+  point: { name: '点光源', defaults: { color: '#ffd9a8', intensity: 12, range: 0, shadows: false } },
+  spot: { name: '聚光灯', defaults: { color: '#ffffff', intensity: 24, range: 0, angle: 26, penumbra: 0.35, shadows: true } },
+};
+
 export class StudioLighting {
   constructor(studioScene, onChange) {
     this.studioScene = studioScene;
@@ -103,6 +109,7 @@ export class StudioLighting {
     this.onChange = onChange;
 
     this.state = {
+      keyEnabled: true, // main (directional) light on / off (v10.4)
       azimuth: 78,
       elevation: 34,
       intensity: 3.0,
@@ -116,7 +123,14 @@ export class StudioLighting {
       rimPointMode: false,
       shadows: true,
       gizmoVisible: true,
+      // extra point / spot lights placed in the scene (v10.4): {id, type, enabled, pos, target, color,
+      // intensity (cd), range (m, 0 = unlimited), angle (deg, spot), penumbra (spot), shadows}
+      lights: [],
     };
+    this._extra = new Map(); // id -> { type, light, gizmo, bulbHit, targetHit, ... }
+    this._nextLightId = 1;
+    this.selectedLightId = null;
+    this.onExtraSelect = null;
 
     // Cool sky fill + blue bounce ground gives classic Magic Poser blue core shadows
     // Calibrated against the reference: shadow side ~ sRGB(55,70,100), lit side ~ (210,217,239).
@@ -155,6 +169,7 @@ export class StudioLighting {
     this._buildGoldenTripleArrowGizmo();
     this._applyState();
     this._bindGizmoInteraction();
+    this._bindExtraLightInteraction();
   }
 
   _buildGoldenTripleArrowGizmo() {
@@ -229,7 +244,7 @@ export class StudioLighting {
       return hits.length > 0;
     };
 
-    this.hitTest = (clientX, clientY) => getHit(clientX, clientY);
+    this.hitTest = (clientX, clientY) => getHit(clientX, clientY) || !!this._pickExtraHandle(clientX, clientY);
 
     canvas.addEventListener(
       'pointerdown',
@@ -283,9 +298,17 @@ export class StudioLighting {
 
     const targetCenter = new THREE.Vector3(0, 0.92, 0);
     this.keyLight.position.copy(targetCenter).addScaledVector(dir, 5.5);
-    this.keyLight.intensity = this.state.intensity;
+    const keyOn = this.state.keyEnabled !== false;
+    this.keyLight.visible = keyOn;
+    this.keyLight.intensity = keyOn ? this.state.intensity : 0;
     this.keyLight.color.set(this.state.color);
-    this.keyLight.castShadow = this.state.shadows;
+    this.keyLight.castShadow = keyOn && this.state.shadows;
+    // dim the golden arrows while the main light is off (they still drag its direction)
+    for (const m of this.arrowMeshes || []) {
+      if (m.material.transparent !== !keyOn) m.material.needsUpdate = true;
+      m.material.transparent = !keyOn;
+      m.material.opacity = keyOn ? 1 : 0.3;
+    }
 
     // Fill = image-based light (directional variation keeps the form readable inside the shadow)
     // + a weaker cool hemisphere for the blue shadow tint. A strong flat hemisphere/ambient
@@ -334,6 +357,270 @@ export class StudioLighting {
     this.gizmoGroup.position.copy(gizmoPos);
     this.gizmoGroup.lookAt(anchor);
     this.gizmoGroup.visible = this.state.gizmoVisible;
+    this._syncExtraLights();
+  }
+
+  // ---------------------------------------------------------------- extra point / spot lights
+
+  /** Add a point or spot light around `center` (the figure being lit); returns its id. */
+  addExtraLight(type = 'point', center = [0, 0.95, 0], commit = true) {
+    if (!EXTRA_LIGHT_TYPES[type] || this.state.lights.length >= MAX_EXTRA_LIGHTS) return null;
+    const used = new Set(this.state.lights.map((l) => l.id));
+    let id;
+    do id = `light-${this._nextLightId++}`; while (used.has(id));
+    // spread new lights around the subject: front-left, front-right, back-left, back-right
+    const slot = [-55, 55, -140, 140][this.state.lights.length % 4];
+    const a = THREE.MathUtils.degToRad(slot);
+    const r = type === 'spot' ? 1.6 : 1.2; // close enough to stay in the default framing
+    const light = {
+      id,
+      type,
+      enabled: true,
+      pos: [center[0] + r * Math.sin(a), center[1] + (type === 'spot' ? 0.9 : 0.4), center[2] + r * Math.cos(a)].map((v) => +v.toFixed(3)),
+      target: [center[0], center[1], center[2]].map((v) => +v.toFixed(3)),
+      ...EXTRA_LIGHT_TYPES[type].defaults,
+    };
+    this.selectedLightId = id;
+    this.setState({ lights: [...this.state.lights, light] }, commit);
+    return id;
+  }
+
+  removeExtraLight(id, commit = true) {
+    if (!this.state.lights.some((l) => l.id === id)) return false;
+    if (this.selectedLightId === id) this.selectedLightId = null;
+    this.setState({ lights: this.state.lights.filter((l) => l.id !== id) }, commit);
+    return true;
+  }
+
+  updateExtraLight(id, partial, commit = false) {
+    const lights = this.state.lights.map((l) => (l.id === id ? { ...l, ...partial } : l));
+    this.setState({ lights }, commit);
+  }
+
+  getExtraLight(id) {
+    return this.state.lights.find((l) => l.id === id) || null;
+  }
+
+  selectExtraLight(id) {
+    this.selectedLightId = id && this.getExtraLight(id) ? id : null;
+    this._syncExtraLights();
+    if (this.onExtraSelect) this.onExtraSelect(this.selectedLightId);
+  }
+
+  _makeExtraEntry(cfg) {
+    const e = { type: cfg.type };
+    if (cfg.type === 'spot') {
+      e.light = new THREE.SpotLight(0xffffff, 1, 0, Math.PI / 6, 0.3, 2);
+      e.light.shadow.mapSize.set(1024, 1024);
+      this.scene.add(e.light.target);
+    } else {
+      e.light = new THREE.PointLight(0xffffff, 1, 0, 2);
+      e.light.shadow.mapSize.set(512, 512);
+    }
+    e.light.name = `ExtraLight_${cfg.id}`;
+    e.light.shadow.camera.near = 0.05;
+    e.light.shadow.camera.far = 14;
+    e.light.shadow.bias = -0.0004;
+    e.light.shadow.normalBias = 0.02;
+    this.scene.add(e.light);
+
+    // viewport handle: a bulb in the light colour (+ cone outline, aim line and aim dot for spots)
+    const noPick = (o) => {
+      o.raycast = () => {};
+      return o;
+    };
+    e.gizmo = new THREE.Group();
+    e.gizmo.name = `ExtraLightGizmo_${cfg.id}`;
+    e.bulbMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+    e.bulb = noPick(new THREE.Mesh(new THREE.SphereGeometry(0.045, 16, 12), e.bulbMat));
+    e.halo = noPick(
+      new THREE.Mesh(
+        new THREE.SphereGeometry(0.075, 16, 12),
+        new THREE.MeshBasicMaterial({ color: 0xf4cf3e, wireframe: true, transparent: true, opacity: 0.85 })
+      )
+    );
+    e.bulbHit = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), new THREE.MeshBasicMaterial({ visible: false }));
+    e.bulbHit.userData.extraLight = { id: cfg.id, part: 'pos' };
+    e.head = new THREE.Group();
+    e.head.add(e.bulb, e.halo, e.bulbHit);
+    e.gizmo.add(e.head);
+    if (cfg.type === 'spot') {
+      e.coneMat = new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, transparent: true, opacity: 0.35 });
+      const cone = new THREE.ConeGeometry(1, 1, 20, 1, true);
+      cone.translate(0, -0.5, 0); // apex at origin, opening along -Y
+      cone.rotateX(-Math.PI / 2); // opening along +Z (towards the target after lookAt)
+      e.cone = noPick(new THREE.Mesh(cone, e.coneMat));
+      e.head.add(e.cone);
+      e.lineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+      e.line = noPick(
+        new THREE.LineSegments(e.lineGeo, new THREE.LineDashedMaterial({ color: 0xf4cf3e, dashSize: 0.05, gapSize: 0.035 }))
+      );
+      e.gizmo.add(e.line);
+      e.aim = new THREE.Group();
+      e.aim.add(
+        noPick(new THREE.Mesh(new THREE.SphereGeometry(0.025, 12, 10), new THREE.MeshBasicMaterial({ color: 0xf4cf3e })))
+      );
+      e.targetHit = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), new THREE.MeshBasicMaterial({ visible: false }));
+      e.targetHit.userData.extraLight = { id: cfg.id, part: 'target' };
+      e.aim.add(e.targetHit);
+      e.gizmo.add(e.aim);
+    }
+    this.scene.add(e.gizmo);
+    return e;
+  }
+
+  _disposeExtraEntry(e) {
+    this.scene.remove(e.light);
+    if (e.light.target && e.light.isSpotLight) this.scene.remove(e.light.target);
+    e.light.dispose?.();
+    this.scene.remove(e.gizmo);
+    e.gizmo.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) o.material.dispose();
+    });
+  }
+
+  _syncExtraLights() {
+    if (!this._extra) return;
+    const lights = Array.isArray(this.state.lights) ? this.state.lights : [];
+    const keep = new Set(lights.map((l) => l.id));
+    for (const [id, e] of this._extra) {
+      const cfg = lights.find((l) => l.id === id);
+      if (!keep.has(id) || !cfg || cfg.type !== e.type) {
+        this._disposeExtraEntry(e);
+        this._extra.delete(id);
+      }
+    }
+    if (this.selectedLightId && !keep.has(this.selectedLightId)) this.selectedLightId = null;
+    for (const cfg of lights) {
+      const m = /^light-(\d+)$/.exec(cfg.id || '');
+      if (m) this._nextLightId = Math.max(this._nextLightId, Number(m[1]) + 1);
+      let e = this._extra.get(cfg.id);
+      if (!e) {
+        e = this._makeExtraEntry(cfg);
+        this._extra.set(cfg.id, e);
+      }
+      const L = e.light;
+      const on = cfg.enabled !== false;
+      L.visible = on;
+      L.color.set(cfg.color || '#ffffff');
+      L.intensity = Math.max(0, Number(cfg.intensity) || 0);
+      L.distance = Math.max(0, Number(cfg.range) || 0);
+      L.decay = 2;
+      L.castShadow = on && !!cfg.shadows;
+      L.position.fromArray(cfg.pos);
+      const tgt = new THREE.Vector3().fromArray(cfg.target || [0, 1, 0]);
+      if (L.isSpotLight) {
+        L.angle = THREE.MathUtils.degToRad(Math.max(2, Math.min(85, Number(cfg.angle) || 26)));
+        L.penumbra = Math.max(0, Math.min(1, Number(cfg.penumbra) || 0));
+        L.target.position.copy(tgt);
+        L.target.updateMatrixWorld(true);
+      }
+
+      // handle
+      const sel = this.selectedLightId === cfg.id;
+      e.gizmo.visible = this.state.gizmoVisible;
+      e.head.position.copy(L.position);
+      e.bulbMat.color.set(on ? cfg.color || '#ffffff' : '#555a66');
+      e.halo.visible = sel;
+      if (L.isSpotLight) {
+        e.head.lookAt(tgt);
+        const dist = L.position.distanceTo(tgt);
+        const len = Math.min(0.55, Math.max(0.15, dist * 0.35));
+        e.cone.scale.set(len * Math.tan(L.angle), len * Math.tan(L.angle), len);
+        e.coneMat.color.set(on ? cfg.color || '#ffffff' : '#555a66');
+        e.coneMat.opacity = sel ? 0.6 : 0.3;
+        e.aim.position.copy(tgt);
+        e.aim.visible = sel;
+        e.line.visible = sel;
+        const pa = e.lineGeo.attributes.position;
+        pa.setXYZ(0, L.position.x, L.position.y, L.position.z);
+        pa.setXYZ(1, tgt.x, tgt.y, tgt.z);
+        pa.needsUpdate = true;
+        e.lineGeo.computeBoundingSphere();
+        e.line.computeLineDistances();
+      }
+    }
+  }
+
+  /** {id, part: 'pos'|'target'} of the extra-light handle under the pointer, or null. */
+  _pickExtraHandle(clientX, clientY) {
+    if (!this._extra || !this._extra.size || !this.state.gizmoVisible) return null;
+    const canvas = this.studioScene.canvas;
+    const rect = canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    const rc = new THREE.Raycaster();
+    rc.setFromCamera(ndc, this.studioScene.camera);
+    const targets = [];
+    for (const e of this._extra.values()) {
+      if (!e.gizmo.visible) continue;
+      targets.push(e.bulbHit);
+      if (e.targetHit && e.aim.visible) targets.push(e.targetHit);
+    }
+    const hits = rc.intersectObjects(targets, false);
+    if (!hits.length) return null;
+    // the aim dot wins when it overlaps the bulb of the selected spot
+    const tHit = hits.find((h) => h.object.userData.extraLight.part === 'target');
+    return { ...(tHit || hits[0]).object.userData.extraLight };
+  }
+
+  _bindExtraLightInteraction() {
+    const canvas = this.studioScene.canvas;
+    const rc = new THREE.Raycaster();
+    const plane = new THREE.Plane();
+    const hit = new THREE.Vector3();
+    let drag = null;
+
+    const rayAt = (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+      rc.setFromCamera(ndc, this.studioScene.camera);
+      return rc.ray;
+    };
+
+    canvas.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (e.button !== 0 || this.draggingGizmo) return;
+        const h = this._pickExtraHandle(e.clientX, e.clientY);
+        if (!h) return;
+        const cfg = this.getExtraLight(h.id);
+        if (!cfg) return;
+        const start = new THREE.Vector3().fromArray(h.part === 'target' ? cfg.target : cfg.pos);
+        // drag in the plane through the handle facing the camera
+        const camDir = this.studioScene.camera.getWorldDirection(new THREE.Vector3());
+        plane.setFromNormalAndCoplanarPoint(camDir, start);
+        const ray = rayAt(e);
+        if (!ray.intersectPlane(plane, hit)) return;
+        drag = { id: h.id, part: h.part, offset: start.clone().sub(hit), moved: false };
+        this.studioScene.controls.enabled = false;
+        canvas.setPointerCapture(e.pointerId);
+        e.stopPropagation();
+        e.preventDefault();
+        if (this.selectedLightId !== h.id) this.selectExtraLight(h.id);
+      },
+      true
+    );
+
+    canvas.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const ray = rayAt(e);
+      if (!ray.intersectPlane(plane, hit)) return;
+      const p = hit.clone().add(drag.offset);
+      p.y = Math.max(drag.part === 'target' ? 0 : 0.05, p.y);
+      drag.moved = true;
+      this.updateExtraLight(drag.id, { [drag.part]: p.toArray().map((v) => +v.toFixed(3)) }, false);
+    });
+
+    const end = () => {
+      if (!drag) return;
+      const moved = drag.moved;
+      drag = null;
+      this.studioScene.controls.enabled = true;
+      if (moved && this.onChange) this.onChange(this.getState(), true);
+    };
+    canvas.addEventListener('pointerup', end);
+    canvas.addEventListener('pointercancel', end);
   }
 
   setState(partial, commit = true) {
@@ -359,6 +646,7 @@ export class StudioLighting {
         rimElevation: p.rimElevation !== undefined ? p.rimElevation : 24,
         rimPointMode: !!p.rimPointMode,
         shadows: p.shadows,
+        keyEnabled: true, // a preset is built around its main light
       },
       true
     );
@@ -366,6 +654,7 @@ export class StudioLighting {
 
   getState() {
     return {
+      keyEnabled: this.state.keyEnabled !== false,
       azimuth: this.state.azimuth,
       elevation: this.state.elevation,
       intensity: this.state.intensity,
@@ -378,11 +667,17 @@ export class StudioLighting {
       rimElevation: this.state.rimElevation,
       rimPointMode: this.state.rimPointMode,
       shadows: this.state.shadows,
+      lights: (this.state.lights || []).map((l) => ({
+        ...l,
+        pos: [...l.pos],
+        target: [...(l.target || [0, 1, 0])],
+      })),
     };
   }
 
   setGizmoVisible(visible) {
     this.state.gizmoVisible = visible;
     this.gizmoGroup.visible = visible;
+    for (const e of this._extra.values()) e.gizmo.visible = visible;
   }
 }

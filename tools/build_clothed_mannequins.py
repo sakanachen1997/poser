@@ -580,10 +580,17 @@ def cut_by_field(obj, field_fn_gltf):
     cut_verts = {}
     edge_map = {}
     new_bm = bmesh.new()
+    # float point attributes (seam distance, ...) are carried over and interpolated on cut edges
+    fl_names = [ly.name for ly in bm.verts.layers.float.values()]
+    src_l = [bm.verts.layers.float.get(n) for n in fl_names]
+    dst_l = [new_bm.verts.layers.float.new(n) for n in fl_names]
 
     def get_v(idx):
         if idx not in cut_verts:
-            cut_verts[idx] = new_bm.verts.new(bm.verts[idx].co)
+            nv = new_bm.verts.new(bm.verts[idx].co)
+            for sl_, dl_ in zip(src_l, dst_l):
+                nv[dl_] = bm.verts[idx][sl_]
+            cut_verts[idx] = nv
         return cut_verts[idx]
 
     def get_edge_v(i0, i1):
@@ -592,7 +599,10 @@ def cut_by_field(obj, field_fn_gltf):
             denom = float(f[i0] - f[i1])
             t = float(np.clip(f[i0] / denom, 0.0, 1.0)) if abs(denom) > 1e-12 else 0.5
             co = bm.verts[i0].co.lerp(bm.verts[i1].co, t)
-            edge_map[key] = new_bm.verts.new(co)
+            nv = new_bm.verts.new(co)
+            for sl_, dl_ in zip(src_l, dst_l):
+                nv[dl_] = (1.0 - t) * bm.verts[i0][sl_] + t * bm.verts[i1][sl_]
+            edge_map[key] = nv
         return edge_map[key]
 
     for face in bm.faces:
@@ -680,7 +690,30 @@ def apply_subsurf(obj, levels: int = 1):
     bpy.ops.object.modifier_apply(modifier=sub.name)
 
 
-def apply_solidify(obj, thickness: float, offset: float = -0.35, thickness_clamp: float = 0.0):
+def round_hard_edges(obj, width: float, angle_deg: float = 55.0, segments: int = 2):
+    """Round every hard fold (solidify rims, folded lapel edges) into a small rolled edge.
+
+    Real cloth edges are a fold of fabric, never a 90-degree cut: a 2-segment bevel catches a highlight along the
+    edge and a soft shadow under it, which is what makes hems, lapels and flaps read as thick fabric (v10.3).
+    """
+    import bpy
+
+    if width <= 0.0:
+        return
+    bev = obj.modifiers.new("RoundEdge", "BEVEL")
+    bev.width = width
+    bev.segments = segments
+    bev.limit_method = "ANGLE"
+    bev.angle_limit = math.radians(angle_deg)
+    bev.use_clamp_overlap = True
+    bev.profile = 0.5
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.modifier_apply(modifier=bev.name)
+
+
+def apply_solidify(obj, thickness: float, offset: float = -0.35, thickness_clamp: float = 0.0, round_rim: float | None = None):
     import bpy
 
     sol = obj.modifiers.new("Solidify", "SOLIDIFY")
@@ -693,6 +726,8 @@ def apply_solidify(obj, thickness: float, offset: float = -0.35, thickness_clamp
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
     bpy.ops.object.modifier_apply(modifier=sol.name)
+    # rolled edge on the rim: 45 % of the thickness on each side of the rim leaves a near-semicircular edge
+    round_hard_edges(obj, 0.45 * thickness if round_rim is None else round_rim)
 
 
 _BODY_KDTREE_CACHE: dict[int, tuple] = {}
@@ -1114,6 +1149,7 @@ def drape_envelope(base: dict, V_out: np.ndarray, drape: dict) -> np.ndarray:
         np.add.at(acc, src, D[dst])
         D = 0.5 * D + 0.5 * acc * inv_deg[:, None]
     P = V_out + D
+    P = _fabric_tension(base, P, drape.get("tension"))
     # Relax positions where the fabric moved: the crevice bridging upstream leaves folded triangles inside grooves
     # (spine, scapula edge) that were hidden under the surface; once that surface is lifted they show as shards.
     w = smoothstep(0.0005, 0.004, np.linalg.norm(D, axis=1))[:, None]
@@ -1121,7 +1157,225 @@ def drape_envelope(base: dict, V_out: np.ndarray, drape: dict) -> np.ndarray:
         acc = np.zeros_like(P)
         np.add.at(acc, src, P[dst])
         P = P + 0.5 * w * (acc * inv_deg[:, None] - P)
+    return _seam_grooves(base, P, drape.get("seams"), store=drape)
+
+
+def _fabric_tension(base, P: np.ndarray, cfg):
+    """Woven cloth spans the grooves of the body instead of sinking into them (v10.3).
+
+    Local, normal-only Laplacian relaxation: each step moves a vertex along the body normal toward its neighbours'
+    mean. Outward moves are free (the fabric bridges the pec underline, sternum, abs, spine and knee grooves);
+    inward moves are capped at `max_in` below where the garment started, so convex shapes keep their ease and the
+    silhouette does not grow (unlike the drape envelope, this never adds volume over a whole region).
+    """
+    if not cfg:
+        return P
+    V_body = base["V_body"]
+    N, src, dst, inv_deg = _get_body_topo(base)
+    s0 = np.sum((P - V_body) * N, axis=1)
+    s_min = np.maximum(float(cfg.get("min_clear", 0.0025)), s0 - float(cfg.get("max_in", 0.0015)))
+    w = np.ones(len(P))
+    if "mask_fn" in cfg:
+        w = np.clip(cfg["mask_fn"](V_body), 0.0, 1.0)
+    rate = float(cfg.get("rate", 0.5))
+    for _ in range(int(cfg.get("iters", 30))):
+        acc = np.zeros_like(P)
+        np.add.at(acc, src, P[dst])
+        L = acc * inv_deg[:, None] - P
+        dn = np.sum(L * N, axis=1) * rate * w
+        P = P + dn[:, None] * N
+        s = np.sum((P - V_body) * N, axis=1)
+        P = P + np.maximum(0.0, s_min - s)[:, None] * N
     return P
+
+
+def _shoulder_landmarks(base, side: str):
+    """Shoulder point (where the top of the shoulder starts to drop into the arm) and armpit point, measured on the body."""
+    key = f"_shoulder_lm_{side}"
+    if key in base:
+        return base[key]
+    V = base["V_body"]
+    B = base["bone_heads"]
+    ua = np.array(B[f"upperarm_{side}"], dtype=np.float64)
+    nk = np.array(B["neck_01"], dtype=np.float64)
+    xc = float(B["pelvis"][0])
+    sx = 1.0 if side == "l" else -1.0
+    xs = np.arange(0.08, abs(ua[0] - xc) + 0.08, 0.005)
+    tops = []
+    for x in xs:
+        m = (np.abs(V[:, 0] - (xc + sx * x)) < 0.004) & (np.abs(V[:, 2] - ua[2]) < 0.03) & (V[:, 1] > ua[1] - 0.15) & (V[:, 1] < nk[1] + 0.05)
+        if not m.any():
+            tops.append(None)
+            continue
+        i = int(np.argmax(V[m, 1]))
+        tops.append(V[m][i])
+    ap = None
+    for k in range(len(xs) - 2):
+        if tops[k] is None or tops[k + 2] is None:
+            continue
+        if (tops[k][1] - tops[k + 2][1]) / 0.010 > 1.0:  # the profile turns steeply down into the arm
+            ap = tops[k].copy()
+            break
+    if ap is None:
+        ap = np.array([ua[0] + sx * 0.01, ua[1] + 0.06, ua[2]])
+    w = base[f"w_arm_{side}"]
+    m = (w > 0.3) & (w < 0.7) & (np.abs(V[:, 2] - ua[2]) < 0.02)
+    ax_pt = V[m][int(np.argmin(V[m, 1]))].copy() if m.any() else np.array([ua[0] - sx * 0.045, ua[1] - 0.12, ua[2]])
+    base[key] = (ap, ax_pt)
+    return base[key]
+
+
+def _seam_grooves(base, P: np.ndarray, seams, store: dict | None = None):
+    """Sink soft seam lines into the shell (centre back, shoulder, armhole, side / leg seams) (v10.3).
+
+    Each seam is a signed distance field on the BODY surface; vertices near its zero line are pushed in along the
+    body normal by a Gaussian. The baked cavity AO then draws the seam as a soft dark line, like a pressed seam.
+    """
+    if not seams:
+        return P
+    V = base["V_body"]
+    B = base["bone_heads"]
+    N = _get_body_topo(base)[0]
+    sd = np.ones(len(P))
+    sdepth = np.zeros(len(P))
+    xc = float(B["pelvis"][0])
+    for sm in seams:
+        kind = sm["kind"]
+        depth = float(sm.get("depth", 0.0014))
+        # never narrower than ~0.6 body edge lengths, or the line breaks into dashes between vertices
+        sig = max(0.0060, float(sm.get("sigma", 0.0060)))
+        y0, y1 = float(sm.get("y0", -9.0)), float(sm.get("y1", 9.0))
+        band = smoothstep(y0 - 0.01, y0 + 0.02, V[:, 1]) * (1.0 - smoothstep(y1 - 0.02, y1 + 0.01, V[:, 1]))
+        if kind == "center_back":
+            d = V[:, 0] - xc
+            m = (V[:, 2] < float(B["spine_02"][2]) - 0.01) & (base["w_arm"] < 0.2)
+            m &= (base["w_leg_l"] < 0.5) & (base["w_leg_r"] < 0.5) if sm.get("torso_only", True) else m
+        elif kind == "center_front":
+            d = V[:, 0] - xc
+            m = (V[:, 2] > float(B["spine_02"][2]) + 0.02) & (base["w_arm"] < 0.2)
+        elif kind == "side":
+            # torso side seam: a vertical line under the armpit, slightly behind the body's mid-depth
+            zc = float(sm.get("z", float(B["spine_02"][2]) - 0.012))
+            d = V[:, 2] - zc
+            m = (np.abs(V[:, 0] - xc) > 0.06) & (base["w_arm"] < 0.15) & (base["w_leg_l"] < 0.5) & (base["w_leg_r"] < 0.5)
+            # only below the armpit: above it the plane z = zc also crosses the shoulder top and the neck
+            y_ax = min(_shoulder_landmarks(base, "l")[1][1], _shoulder_landmarks(base, "r")[1][1])
+            m &= V[:, 1] < y_ax - 0.005
+        elif kind == "armhole":
+            # set-in sleeve seam: a ring around the arm root through the shoulder point and the armpit (a plane
+            # containing both, tilted inward at the bottom), NOT a skin-weight contour (that sits on mid-deltoid)
+            d = np.zeros(len(V)); m = np.zeros(len(V), dtype=bool)
+            for s in ("l", "r"):
+                ap, ax_pt = _shoulder_landmarks(base, s)
+                sx = 1.0 if s == "l" else -1.0
+                tvec = ax_pt - ap
+                n = np.array([sx * abs(tvec[1]), -abs(tvec[0]), 0.0])
+                n /= np.linalg.norm(n)
+                ctr = 0.5 * (ap + ax_pt)
+                rad = 0.55 * float(np.linalg.norm(tvec)) + 0.025
+                # the bottom 2.5 cm of the ring is hidden under the arm; there it would only cut into the bust side
+                ms = (np.sign(V[:, 0] - xc) == sx) & (np.linalg.norm(V - ctr, axis=1) < rad) & (V[:, 1] > ax_pt[1] + 0.025)
+                ms &= N[:, 1] > -0.5  # never on the underside of the chest / bust
+                d = np.where(ms, (V - ap) @ n, d); m |= ms
+        elif kind == "shoulder":
+            # from the side of the neck base to the shoulder point, along (just behind) the top ridge of the shoulder;
+            # only on upward-facing skin so the line cannot run up the neck or double back
+            Nb = _get_body_topo(base)[0]
+            d = np.zeros(len(V)); m = np.zeros(len(V), dtype=bool)
+            for s in ("l", "r"):
+                ap, _ = _shoulder_landmarks(base, s)
+                sx = 1.0 if s == "l" else -1.0
+                nk = np.array(B["neck_01"])
+                x_nk = xc + sx * float(sm.get("neck_x", 0.066 if base["gender"] == "male" else 0.060))
+                ax_ = np.abs(V[:, 0] - xc)
+                t = np.clip((ax_ - abs(x_nk - xc)) / max(1e-4, abs(ap[0] - xc) - abs(x_nk - xc)), 0.0, 1.0)
+                z_line = (nk[2] - 0.004) * (1.0 - t) + (ap[2] - 0.006) * t
+                ms = (np.sign(V[:, 0] - xc) == sx) & (ax_ > abs(x_nk - xc) - 0.004) & (ax_ < abs(ap[0] - xc) + 0.002)
+                ms &= (Nb[:, 1] > 0.25) & (V[:, 1] > ap[1] - 0.05) & (V[:, 1] < nk[1] + 0.08)
+                d = np.where(ms, V[:, 2] - z_line, d); m |= ms
+        elif kind in ("leg_out", "leg_in"):
+            d = np.zeros(len(V)); m = np.zeros(len(V), dtype=bool)
+            for s in ("l", "r"):
+                th = np.array(B[f"thigh_{s}"]); ca = np.array(B[f"calf_{s}"])
+                wl = base[f"w_leg_{s}"]
+                ms = wl > 0.6
+                # lateral (out) or medial (in) line of each leg = the leg's x-extreme at the axis' depth
+                ax_t = np.clip((th[1] - V[:, 1]) / max(1e-4, th[1] - ca[1]), 0.0, 2.2)
+                zc = th[2] + (ca[2] - th[2]) * np.minimum(ax_t, 1.0)
+                outward = np.sign(V[:, 0] - xc) * (V[:, 0] - (th[0] + (ca[0] - th[0]) * np.minimum(ax_t, 1.0)))
+                ms &= (outward > 0.0) if kind == "leg_out" else (outward < 0.0)
+                d = np.where(ms, V[:, 2] - zc, d); m |= ms
+        else:
+            continue
+        take = m & (band > 0.5) & (np.abs(d) < np.abs(sd))
+        sd = np.where(take, d, sd)
+        sdepth = np.where(take, depth, sdepth)
+    if store is not None:
+        # signed distance (m) to the nearest seam line per BODY vertex, 1.0 = no seam nearby. The groove and the
+        # dark line are cut later on a locally subdivided mesh (_cut_seam_lines): a per-vertex Gaussian on the
+        # ~1 cm body mesh only ever reads as a blurry shadow, never as a line (v10.3 user feedback)
+        store["_seam_d"] = sd
+        store["_seam_depth"] = sdepth
+    return P
+
+
+def _cut_seam_lines(obj, half_w: float = 0.0017):
+    """Cut seam lines into a garment shell from its `seam_d` (signed distance to the seam) point attribute (v10.3).
+
+    A per-vertex Gaussian on the ~1 cm body mesh only reads as a blurry shadow, and plain subdivision gives a
+    beaded line whose width depends on where vertices happen to fall. Instead the mesh is split exactly along the
+    iso-lines d = -w, 0, +w: every seam gets a vertex chain on its centre line and on both edges of a 2w strip, so
+    the dark line (`seam_ao`, 0 at the centre, 1 at |d| >= w) and the V groove have the same width everywhere.
+    """
+    import bmesh
+
+    me = obj.data
+    if me.attributes.get("seam_d") is None:
+        return
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    ld = bm.verts.layers.float.get("seam_d")
+    lk = bm.verts.layers.float.get("seam_depth")
+    for level in (-half_w, 0.0, half_w):
+        for v in bm.verts:  # nothing exactly on the level: every crossing is then strictly inside an edge
+            if abs(v[ld] - level) < 1e-7:
+                v[ld] = level + 2e-7
+        cross = [e for e in bm.edges
+                 if (e.verts[0][ld] - level) * (e.verts[1][ld] - level) < 0.0
+                 and e.verts[0][lk] > 0.0 and e.verts[1][lk] > 0.0
+                 and abs(e.verts[0][ld]) < 0.03 and abs(e.verts[1][ld]) < 0.03]
+        new_vs = set()
+        for e in cross:
+            v0, v1 = e.verts
+            d0, d1 = v0[ld], v1[ld]
+            t = (level - d0) / (d1 - d0)
+            k0, k1 = v0[lk], v1[lk]
+            co = v0.co.lerp(v1.co, t)
+            _, nv = bmesh.utils.edge_split(e, v0, t)
+            nv.co = co
+            nv[ld] = level
+            nv[lk] = (1.0 - t) * k0 + t * k1
+            new_vs.add(nv)
+        faces = {f for nv in new_vs for f in nv.link_faces}
+        for f in faces:
+            on = [v for v in f.verts if v in new_vs]
+            if len(on) == 2 and not any(e.other_vert(on[0]) is on[1] for e in on[0].link_edges):
+                bmesh.ops.connect_verts(bm, verts=on)
+    bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    bm.normal_update()
+    la = bm.verts.layers.float.new("seam_ao")
+    for v in bm.verts:
+        d = abs(float(v[ld]))
+        k = float(v[lk])
+        if k <= 0.0 or d >= half_w * 0.999:
+            v[la] = 1.0
+            continue
+        u = d / half_w
+        v.co -= v.normal * (k * (1.0 - u))
+        v[la] = u
+    bm.to_mesh(me)
+    bm.free()
+    me.update()
 
 
 def extract_body_shell_garment(
@@ -1223,6 +1477,10 @@ def extract_body_shell_garment(
 
     # 5. Cut exact garment silhouette on the high-resolution tailored surface
     obj = create_blender_obj(name, gltf_to_bl(V_out), tris_body.tolist())
+    if drape and "_seam_d" in drape:
+        for a_name, a_val in (("seam_d", drape["_seam_d"]), ("seam_depth", drape["_seam_depth"])):
+            a_at = obj.data.attributes.new(name=a_name, type="FLOAT", domain="POINT")
+            a_at.data.foreach_set("value", np.asarray(a_val, dtype=np.float32))
     # Evaluate cut field on original V_body coordinates (so anatomical bounds/bone masks align 100%!)
     cut_by_field(obj, field_fn_gltf)
     prune_small_islands(obj, 0.10)
@@ -1262,6 +1520,8 @@ def extract_body_shell_garment(
         obj.select_set(True)
         bpy.context.view_layer.objects.active = obj
         bpy.ops.object.modifier_apply(modifier=sm.name)
+
+    _cut_seam_lines(obj)
 
     if pre_solidify_cb is not None:
         pre_solidify_cb(obj)
@@ -2279,24 +2539,47 @@ def build_suit_lapels_and_buttons(base, jacket_obj, v_bottom_y: float, v_width: 
     unified_obj = create_blender_obj("SuitCollarAndLapels", gltf_to_bl(np.array(all_verts)), all_faces)
     ao_attr = unified_obj.data.attributes.new(name="edge_ao", type="FLOAT", domain="POINT")
     ao_attr.data.foreach_set("value", np.array(all_ao, dtype=np.float32))
+    # rolled lapel / collar edges like a pressed wool edge instead of a 90-degree cut (v10.3)
+    round_hard_edges(unified_obj, 0.0013, angle_deg=50.0)
     lapel_objs.append(unified_obj)
 
-    # 3. Subtle tailored front overlap placket strip running down from top button to front cutaway
-    pl_rows, pl_cols = 14, 4
-    pl_ys = np.linspace(j_hem + 0.024, v_bottom_y - 0.002, pl_rows)
-    pl_xs = np.linspace(cx - 0.007, cx + 0.011, pl_cols)
-    pl_grid = np.zeros((pl_rows, pl_cols, 3), dtype=np.float64)
-    for ir, yy in enumerate(pl_ys):
-        for ic, xx in enumerate(pl_xs):
-            push = 0.0024 if ic in (1, 2) else 0.0008
-            pl_grid[ir, ic] = project_outer_jacket(xx, yy, cz_p + 0.11, push_n=push)
+    # 3. Front overlap edge (v10.3): the buttonhole front laps over the button front, so a jacket closes with one
+    #    raised, rolled front edge running from the lapel break down to the hem and swinging out into the cutaway
+    #    (men: wearer's left over right; women: right over left). Cross-section from the edge inward: the edge
+    #    sits on the under-front, rises over ~2.5 mm to the full thickness and fades back into the jacket.
+    so = -1.0 if is_f else 1.0  # +1: the overlapping front is the +X (wearer's left) half
+    fr_rows = 26
+    fr_ys = np.linspace(v_bottom_y - 0.004, j_hem + 0.003, fr_rows)
+    front_v = Vj[Vj[:, 2] > cz_p]
+    edge_x = np.zeros(fr_rows)
+    for ir, yy in enumerate(fr_ys):
+        row = front_v[np.abs(front_v[:, 1] - yy) < 0.006]
+        side = row[(row[:, 0] - cx) * so > -0.02] if len(row) else row
+        # the jacket's own opening on the overlapping side (V above the break, cutaway near the hem)
+        open_hw = float(np.min((side[:, 0] - cx) * so)) if len(side) else 0.0
+        edge_x[ir] = cx + so * (open_hw - 0.0015 if open_hw > 0.004 else -0.010)
+    for _ in range(3):
+        edge_x[1:-1] = 0.25 * edge_x[:-2] + 0.5 * edge_x[1:-1] + 0.25 * edge_x[2:]
+    fr_d = np.array([0.0, 0.0022, 0.0060, 0.0140, 0.0260, 0.0400])
+    fr_h = np.array([0.0006, 0.0024, 0.0030, 0.0027, 0.0015, 0.0003])
+    fr_grid = np.zeros((fr_rows, len(fr_d), 3), dtype=np.float64)
+    for ir, yy in enumerate(fr_ys):
+        # blend in under the lapel at the top
+        top_fade = smoothstep(0.0, 0.025, v_bottom_y - 0.004 - yy)
+        for ic, dd in enumerate(fr_d):
+            fr_grid[ir, ic] = project_outer_jacket(edge_x[ir] + so * dd, yy, cz_p + 0.11, push_n=fr_h[ic] * (0.35 + 0.65 * top_fade))
     for _ in range(2):
-        pl_grid[1:-1, :, :] = 0.25 * pl_grid[:-2, :, :] + 0.5 * pl_grid[1:-1, :, :] + 0.25 * pl_grid[2:, :, :]
-    f_pl = [(ir * pl_cols + ic, ir * pl_cols + ic + 1, (ir + 1) * pl_cols + ic + 1, (ir + 1) * pl_cols + ic)
-            for ir in range(pl_rows - 1) for ic in range(pl_cols - 1)]
-    pl_obj = create_blender_obj("FrontPlacket", gltf_to_bl(pl_grid.reshape(-1, 3)), f_pl)
-    apply_solidify(pl_obj, 0.0018, offset=-0.25, thickness_clamp=0.5)
-    lapel_objs.append(pl_obj)
+        fr_grid[1:-1, :, :] = 0.25 * fr_grid[:-2, :, :] + 0.5 * fr_grid[1:-1, :, :] + 0.25 * fr_grid[2:, :, :]
+    nc = len(fr_d)
+    f_fr = []
+    for ir in range(fr_rows - 1):
+        for ic in range(nc - 1):
+            a = ir * nc + ic
+            q = (a, a + 1, a + 1 + nc, a + nc)
+            f_fr.append(q if so < 0 else q[::-1])
+    fr_obj = create_blender_obj("FrontOverlapEdge", gltf_to_bl(fr_grid.reshape(-1, 3)), f_fr)
+    apply_solidify(fr_obj, 0.0016, offset=-0.25, thickness_clamp=0.5)
+    lapel_objs.append(fr_obj)
 
     # 4. Left chest welt pocket (wearer's left = +X)
     cw_x0, cw_x1 = (cx + 0.056, cx + 0.110) if is_f else (cx + 0.064, cx + 0.130)
@@ -2325,10 +2608,15 @@ def build_suit_lapels_and_buttons(base, jacket_obj, v_bottom_y: float, v_width: 
     hp_rows, hp_cols = 4, 9
     for sx in (-1.0, 1.0):
         hp_grid = np.zeros((hp_rows, hp_cols, 3), dtype=np.float64)
+        # flap section (v10.3): sewn flat along the top, full thickness over the body, rolled lower edge standing
+        # ~3 mm off the jacket (casts the shadow line under the flap); lower corners rounded off
+        hp_push = np.array([0.0030, 0.0040, 0.0036, 0.0012])
         for ic, u in enumerate(np.linspace(0.0, 1.0, hp_cols)):
-            xx = cx + sx * (hp_x0 + (hp_x1 - hp_x0) * u)
             for ir, v in enumerate(np.linspace(-0.5, 0.5, hp_rows)):
-                hp_grid[ir, ic] = project_outer_jacket(xx, hp_y + v * hp_h, cz_p + 0.10, push_n=0.0034)
+                corner = (1.0 - (v + 0.5)) ** 2 * (np.exp(-((u - 0.0) / 0.10) ** 2) + np.exp(-((u - 1.0) / 0.10) ** 2))
+                uu = u + 0.030 * corner * (1.0 if u < 0.5 else -1.0)
+                xx = cx + sx * (hp_x0 + (hp_x1 - hp_x0) * uu)
+                hp_grid[ir, ic] = project_outer_jacket(xx, hp_y + v * hp_h + 0.004 * corner, cz_p + 0.10, push_n=float(hp_push[ir]))
         f_hp = []
         for ir in range(hp_rows - 1):
             for ic in range(hp_cols - 1):
@@ -2341,23 +2629,34 @@ def build_suit_lapels_and_buttons(base, jacket_obj, v_bottom_y: float, v_width: 
         apply_solidify(hp_obj, 0.0024, offset=-0.25, thickness_clamp=0.5)
         lapel_objs.append(hp_obj)
 
-    # 6. Center back vent tailored overlap panel
-    bv_rows, bv_cols = 10, 4
-    bv_ys = np.linspace(j_hem + 0.003, j_hem + 0.125, bv_rows)
-    bv_xs = np.linspace(cx - 0.009, cx + 0.009, bv_cols)
-    bv_grid = np.zeros((bv_rows, bv_cols, 3), dtype=np.float64)
+    # 6. Centre back vent (v10.3): the right back panel laps over the left; a rolled edge runs up from the hem and
+    #    turns diagonally into the centre back seam at the top of the vent (like the reference's inverted V).
+    sv = -1.0
+    bv_rows = 16
+    bv_top = j_hem + (0.130 if is_f else 0.150)
+    bv_ys = np.linspace(j_hem + 0.003, bv_top, bv_rows)
+    bv_d = np.array([0.0, 0.0022, 0.0060, 0.0140, 0.0240])
+    bv_h = np.array([0.0005, 0.0022, 0.0026, 0.0018, 0.0003])
+    bv_grid = np.zeros((bv_rows, len(bv_d), 3), dtype=np.float64)
     for ir, yy in enumerate(bv_ys):
-        for ic, xx in enumerate(bv_xs):
-            sl = (np.abs(Vj[:, 1] - yy) < 0.018) & (np.abs(Vj[:, 0] - xx) < 0.018) & (Vj[:, 2] < cz_p)
-            zb = float(np.percentile(Vj[sl, 2], 8)) if np.any(sl) else (cz_p - 0.11)
-            push = -0.0022 if ic in (1, 2) else -0.0006
-            bv_grid[ir, ic] = [xx, yy, zb + push]
+        tt = smoothstep(bv_top - 0.030, bv_top, yy)
+        ex = cx + 0.004 * (-sv) + sv * (-0.020) * tt
+        for ic, dd in enumerate(bv_d):
+            xx = ex + sv * dd
+            sl = (np.abs(Vj[:, 1] - yy) < 0.012) & (np.abs(Vj[:, 0] - xx) < 0.012) & (Vj[:, 2] < cz_p)
+            zb = float(np.percentile(Vj[sl, 2], 6)) if np.any(sl) else (cz_p - 0.11)
+            bv_grid[ir, ic] = [xx, yy, zb - bv_h[ic] * (1.0 - 0.8 * tt)]
     for _ in range(2):
         bv_grid[1:-1, :, 2] = 0.25 * bv_grid[:-2, :, 2] + 0.5 * bv_grid[1:-1, :, 2] + 0.25 * bv_grid[2:, :, 2]
-    f_bv = [(ir * bv_cols + ic, (ir + 1) * bv_cols + ic, (ir + 1) * bv_cols + ic + 1, ir * bv_cols + ic + 1)
-            for ir in range(bv_rows - 1) for ic in range(bv_cols - 1)]
+    nb_c = len(bv_d)
+    f_bv = []
+    for ir in range(bv_rows - 1):
+        for ic in range(nb_c - 1):
+            a = ir * nb_c + ic
+            q = (a, a + nb_c, a + nb_c + 1, a + 1)
+            f_bv.append(q if sv < 0 else q[::-1])
     bv_obj = create_blender_obj("BackVentOverlap", gltf_to_bl(bv_grid.reshape(-1, 3)), f_bv)
-    apply_solidify(bv_obj, 0.0020, offset=-0.25, thickness_clamp=0.5)
+    apply_solidify(bv_obj, 0.0016, offset=-0.25, thickness_clamp=0.5)
     lapel_objs.append(bv_obj)
 
     # 7. 3 rimmed front buttons + 2 small cuff buttons per sleeve wrist
@@ -2566,7 +2865,9 @@ def build_pleated_skirt(base, y_top: float, y_hem: float, n_pleats: int = 16, fl
     ridge_rows = []
     for iy, yy in enumerate(ys):
         s = float(np.clip((y_top - yy) / max(1e-4, y_top - y_hem), 0.0, 1.0))
-        depth_p = 0.22 + 0.78 * float(smoothstep(0.05, 0.72, s))
+        # stitched down flat over the hip, opening below it (tiny Z-folds thinner than the cloth self-intersected
+        # into shards at the waist, v10.3)
+        depth_p = float(smoothstep(0.04, 0.46, s))
         u_local = u_unif[st_idx] + (u_fold[st_idx] - u_unif[st_idx]) * depth_p
         th = th_offset + (pleat_idx + u_local) * dth
         th_mod = np.mod(th, 2.0 * math.pi)
@@ -2581,7 +2882,7 @@ def build_pleated_skirt(base, y_top: float, y_hem: float, n_pleats: int = 16, fl
             r_base = np.maximum(r_base, np.where(r_s > 0.02, r_s + extra_min_clear + 0.0038, 0.0))
 
         r_wave = 0.0018 * (s ** 1.35) * (0.62 * np.cos(2.0 * th - 0.35) + 0.38 * np.sin(3.0 * th + 0.7))
-        y_wave = 0.0014 * (s ** 1.6) * np.sin(4.0 * th + 0.45)
+        y_wave = 0.0008 * (s ** 1.6) * np.sin(4.0 * th + 0.45)
 
         r = r_base + flare * (s ** 1.28) + dr_fold[st_idx] * depth_p + r_wave
         ring = np.column_stack([cx + np.cos(th) * r, np.full(n_a, yy) + y_wave, cz + np.sin(th) * r])
@@ -2593,7 +2894,7 @@ def build_pleated_skirt(base, y_top: float, y_hem: float, n_pleats: int = 16, fl
     ridge_all = np.concatenate(ridge_rows).astype(np.float32)
     attr = skirt_obj.data.attributes.new(name="ridge_mask", type="FLOAT", domain="POINT")
     attr.data.foreach_set("value", ridge_all)
-    apply_solidify(skirt_obj, 0.0022, offset=-0.20, thickness_clamp=0.5)
+    apply_solidify(skirt_obj, 0.0022, offset=-0.20, thickness_clamp=0.5, round_rim=0.0)
     return skirt_obj
 
 
@@ -3527,8 +3828,19 @@ def build_outfit_character(base: dict, outfit_spec: dict):
     sole_h = outfit_spec["sole_h"]
     parts_data = []  # list of (V_gltf, tris, wdicts, rgb, cloth_kind)
 
-    def add_mesh_part(obj, hex_col: int, cloth_kind: float, w_override=None, smooth_w: int = 8, split_angle_deg: float = 0.0, shade_attr: str | None = None, valley_darken: float = 0.22):
+    def add_mesh_part(obj, hex_col: int, cloth_kind: float, w_override=None, smooth_w: int = 8, split_angle_deg: float = 0.0, shade_attr: str | None = None, valley_darken: float = 0.22, body_shade=None):
         V_gl, tris, attr_vals = extract_obj_arrays_with_attr(obj, split_angle_deg=split_angle_deg, attr_name=shade_attr)
+        if body_shade is not None:
+            # (per-body-vertex mask, darken): seam lines etc. computed on the body, looked up by nearest body vertex
+            from mathutils.kdtree import KDTree
+            mask_b, dark_b = body_shade
+            kd_b = KDTree(len(base["V_body"]))
+            for i_b, co_b in enumerate(base["V_body"]):
+                kd_b.insert(co_b, i_b)
+            kd_b.balance()
+            nb_idx = np.array([kd_b.find(tuple(p_b))[1] for p_b in V_gl], dtype=np.int64)
+            attr_vals = np.clip(1.0 - mask_b[nb_idx], 0.0, 1.0).astype(np.float32) * (attr_vals if attr_vals is not None else 1.0)
+            valley_darken = dark_b
         V_gl[:, 1] += sole_h
         if w_override is not None:
             wd = w_override(V_gl)
@@ -3562,6 +3874,13 @@ def build_outfit_character(base: dict, outfit_spec: dict):
             collar_holder.append(build_collar_band_from_top(sim_obj, base, band_w=0.011, thick=0.0026))
 
         shorts_leg_end = 0.45
+        # v10.3: woven cloth spans muscle grooves; outseam + back rise seams like the reference trousers
+        bot_drape = {"tension": {"iters": 20, "max_in": 0.0010},
+                     "seams": [{"kind": "leg_out", "y1": top_hem, "depth": 0.0016, "sigma": 0.0045},
+                               {"kind": "center_back", "torso_only": False, "y0": B["pelvis"][1] - 0.10, "depth": 0.0016, "sigma": 0.0045}]}
+        top_drape = {"tension": {"iters": 20, "max_in": 0.0010},
+                     "seams": [{"kind": "shoulder", "depth": 0.0014, "sigma": 0.0045}, {"kind": "armhole", "depth": 0.0016, "sigma": 0.0045},
+                               {"kind": "side", "y1": B["upperarm_l"][1] - 0.08, "depth": 0.0014, "sigma": 0.0045}]}
         # Trim buried waistband cleanly 1.6 cm under top_hem so inner shorts/pants NEVER poke through the shirt!
         bot_obj = build_bottom_garment(
             base,
@@ -3571,8 +3890,9 @@ def build_outfit_character(base: dict, outfit_spec: dict):
             min_cuff_r=0.048 if is_f else 0.052,
             solidify_t=0.0018,
             bridge_iters=36,
+            drape=bot_drape,
         )
-        add_mesh_part(bot_obj, bot_col, 1.0)
+        add_mesh_part(bot_obj, bot_col, 1.0, shade_attr="seam_ao", valley_darken=0.40)
         V_bot_gl, _ = extract_obj_arrays(bot_obj)
 
         top_obj = build_top_garment(
@@ -3589,11 +3909,12 @@ def build_outfit_character(base: dict, outfit_spec: dict):
             pre_solidify_cb=_capture_crew_collar,
             extra_clearance_gl=V_bot_gl,
             extra_min_clear=0.0030,
+            drape=top_drape,
         )
 
         if collar_holder:
             add_mesh_part(collar_holder[0], top_col, 0.95)
-        add_mesh_part(top_obj, top_col, 0.95)
+        add_mesh_part(top_obj, top_col, 0.95, shade_attr="seam_ao", valley_darken=0.40)
 
         # Anatomical Sneakers + polar-fitted ankle socks
         for s in ("l", "r"):
@@ -3719,16 +4040,34 @@ def build_outfit_character(base: dict, outfit_spec: dict):
             add_mesh_part(cuff_o, 0xe0ded8, 0.95)
 
         # 2. Tailored straight suit trousers trimmed cleanly 1.8 cm under blazer hem (zero buried waist poke-through!)
+        # v10.3: mid grey (male) / warm brown (female) instead of near-black navy, so seams, rolled edges and the
+        # front overlap read in the shading (user request); trousers a touch darker than the jacket
+        suit_col, suit_trim_col, suit_trouser_col, suit_btn_col = (
+            (0x6e5646, 0x67503f, 0x624c3e, 0x3a2b22) if is_f else (0x5c626d, 0x565c67, 0x545964, 0x24272d))
+        tr_drape = {"legs": {"round": 0.30, "taper": 0.14, "t0": 0.10, "t1": 1.89},
+                    "tension": {"iters": 24, "max_in": 0.0012},
+                    "seams": [{"kind": "leg_out", "y1": j_hem + 0.10, "depth": 0.0018, "sigma": 0.0045},
+                              {"kind": "center_back", "torso_only": False, "y0": B["pelvis"][1] - 0.10, "depth": 0.0018, "sigma": 0.0045}]}
         trousers = build_bottom_garment(
             base, leg_end=1.89, waist_y=j_hem + 0.018, off_base=0.0036,
             min_cuff_r=0.049 if is_f else 0.053, solidify_t=0.0018, bridge_iters=38,
-            drape={"legs": {"round": 0.30, "taper": 0.14, "t0": 0.10, "t1": 1.89}},
+            drape=tr_drape,
         )
-        add_mesh_part(trousers, 0x262b35, 1.0)
+        add_mesh_part(trousers, suit_trouser_col, 1.0, shade_attr="seam_ao", valley_darken=0.45)
         V_trousers_gl, _ = extract_obj_arrays(trousers)
 
         # 3. Structured tailored blazer jacket (neck_r cleanly outside white shirt collar -> ZERO dark rim inside collar!)
         sh_y_s = 0.5 * (B["upperarm_l"][1] + B["upperarm_r"][1])
+        j_drape = {
+                "torso": {"k": 0.45 if is_f else 0.55, "slope": 0.80 if is_f else 0.60, "k_back": 0.30,
+                          "slope_back": 1.00, "y_top": sh_y_s + 0.02, "y_bot": j_hem - 0.01},
+                "arms": {"round": 0.28, "taper": 0.16, "t0": 0.22, "t1": 1.78},
+                # chest canvas / wool: span pec underline, sternum, abs and spine grooves without adding bulk
+                "tension": {"iters": 40, "max_in": 0.0015},
+                "seams": [{"kind": "center_back", "y1": sh_y_s + 0.04, "depth": 0.0020, "sigma": 0.0045},
+                          {"kind": "shoulder", "depth": 0.0016, "sigma": 0.0045}, {"kind": "armhole", "depth": 0.0018, "sigma": 0.0045},
+                          {"kind": "side", "y1": sh_y_s - 0.06, "depth": 0.0016, "sigma": 0.0045}],
+            }
         j_obj = build_top_garment(
             base,
             sleeve_end=1.78,
@@ -3745,24 +4084,20 @@ def build_outfit_character(base: dict, outfit_spec: dict):
             shoulder_pad=0.0034,
             extra_clearance_gl=V_trousers_gl,
             extra_min_clear=0.0020,
-            drape={
-                "torso": {"k": 0.45 if is_f else 0.55, "slope": 0.80 if is_f else 0.60, "k_back": 0.30,
-                          "slope_back": 1.00, "y_top": sh_y_s + 0.02, "y_bot": j_hem - 0.01},
-                "arms": {"round": 0.28, "taper": 0.16, "t0": 0.22, "t1": 1.78},
-            },
+            drape=j_drape,
         )
-        add_mesh_part(j_obj, 0x2d3340, 0.95)
+        add_mesh_part(j_obj, suit_col, 0.95, shade_attr="seam_ao", valley_darken=0.50)
         lapels, front_btns, cuff_btns = build_suit_lapels_and_buttons(base, j_obj, v_bot_y, v_width, j_hem, collar_obj=collar)
         for lp in lapels:
             if lp.name == "SuitCollarAndLapels":
                 # Same bespoke wool hue with crisp 3D edge & gorge seam AO (0.95 -> identical weights to j_obj!)
-                add_mesh_part(lp, 0x2d3340, 0.95, split_angle_deg=38.0, shade_attr="edge_ao", valley_darken=0.34)
+                add_mesh_part(lp, suit_col, 0.95, split_angle_deg=38.0, shade_attr="edge_ao", valley_darken=0.34)
             else:
-                add_mesh_part(lp, 0x292f3b, 0.95, split_angle_deg=36.0)
+                add_mesh_part(lp, suit_trim_col, 0.95, split_angle_deg=36.0)
         for bt in front_btns:
-            add_mesh_part(bt, 0x1a1d24, 0.62, split_angle_deg=42.0)
+            add_mesh_part(bt, suit_btn_col, 0.62, split_angle_deg=42.0)
         for cb in cuff_btns:
-            add_mesh_part(cb, 0x1a1d24, 0.55, split_angle_deg=42.0)
+            add_mesh_part(cb, suit_btn_col, 0.55, split_angle_deg=42.0)
 
         # 4. Anatomical Dress Oxford shoes + dark socks
         for s in ("l", "r"):
@@ -3815,6 +4150,11 @@ def build_outfit_character(base: dict, outfit_spec: dict):
         v_width = 0.066
         v_bot_y_u = neck_y - v_depth * torso_len
         blouse_hem = min(sh_y - 0.14, v_bot_y_u - 0.045)
+        # v10.3: the blouse read as bare skin (2 mm ease, cool white): round the sleeves into tubes, add sleeve /
+        # armhole seams and use a warmer cotton white than the cool studio skin
+        bl_drape = {"arms": {"round": 0.40, "taper": 0.12, "t0": 0.20, "t1": 1.84},
+                    "tension": {"iters": 20, "max_in": 0.0008},
+                    "seams": [{"kind": "armhole", "depth": 0.0014, "sigma": 0.0045}, {"kind": "shoulder", "depth": 0.0012, "sigma": 0.0045}]}
         # 1. White blouse: keep ONLY visible sleeves, shoulders & V-neck front (tucked deeply under vest armhole for zero gap!)
         blouse = build_top_garment(
             base,
@@ -3826,6 +4166,7 @@ def build_outfit_character(base: dict, outfit_spec: dict):
             solidify_t=0.0015,
             bridge_iters=22,
             post_smooth_iters=2,
+            drape=bl_drape,
         )
         # Cut away hidden blouse torso buried strictly underneath the opaque navy vest so it can NEVER poke through!
         cx_u, cz_u = B["pelvis"][0], B["pelvis"][2]
@@ -3840,7 +4181,7 @@ def build_outfit_character(base: dict, outfit_spec: dict):
             return np.where(in_v_front | on_sh_arm, 1.0, -1.0)
 
         cut_by_field(blouse, keep_visible_blouse)
-        add_mesh_part(blouse, 0xe3e5ec, 0.95)
+        add_mesh_part(blouse, 0xf1ede4, 0.95, shade_attr="seam_ao", valley_darken=0.30)
         V_blouse_gl, _ = extract_obj_arrays(blouse)
 
         # 3. Slim modest dark safety shorts trimmed cleanly below skirt waistband & overlapping upper thigh skin with zero gap!
@@ -3865,12 +4206,16 @@ def build_outfit_character(base: dict, outfit_spec: dict):
         )
         V_skirt_gl, _ = extract_obj_arrays(skirt)
 
+        vest_drape = {"tension": {"iters": 30, "max_in": 0.0012},
+                      "seams": [{"kind": "center_back", "y1": sh_y + 0.02, "depth": 0.0016, "sigma": 0.0045}, {"kind": "shoulder", "depth": 0.0014, "sigma": 0.0045},
+                                {"kind": "side", "y1": sh_y - 0.08, "depth": 0.0014, "sigma": 0.0045}]}
         # 5b. Body-hugging navy V-neck sweater vest (built BEFORE collar so collar leaf drapes 100% FLUSH onto vest & chest!)
         vest = build_top_garment(
             base, sleeve_end=0.0, hem_y=vest_hem, off_base=0.0072,
             neck_r=0.064, neck_dip=0.012, sleeveless=True, v_depth=v_depth, v_width=v_width,
             solidify_t=0.0020, hip_flare=0.0065, bridge_iters=28, post_smooth_iters=3,
             extra_clearance_gl=V_skirt_gl, extra_min_clear=0.0032,
+            drape=vest_drape,
         )
         blouse_torso = V_blouse_gl[
             (np.abs(V_blouse_gl[:, 0] - B["pelvis"][0]) < 0.195)
@@ -3878,7 +4223,7 @@ def build_outfit_character(base: dict, outfit_spec: dict):
         ]
         if len(blouse_torso) > 50:
             enforce_body_clearance(vest, blouse_torso, 0.0036)
-        add_mesh_part(vest, 0x2b3852, 0.72)
+        add_mesh_part(vest, 0x2b3852, 0.72, shade_attr="seam_ao", valley_darken=0.40)
         for vt in build_vest_v_trim(base, vest, v_bot_y_u, v_width):
             add_mesh_part(vt, 0x26324a, 0.72)
 
@@ -3894,7 +4239,7 @@ def build_outfit_character(base: dict, outfit_spec: dict):
             support_objs=[blouse, vest],
         )
         add_mesh_part(
-            collar, 0xe3e5ec, 0.78,
+            collar, 0xf1ede4, 0.78,
             w_override=lambda Vg: compute_collar_weights(Vg - np.array([0.0, sole_h, 0.0]), base, collar),
             split_angle_deg=40.0,
         )
