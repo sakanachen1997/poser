@@ -20,6 +20,12 @@ export class StudioScene {
     // AO frame, 45 ms at DPR 1.25). The live view is capped at 1.5x; exports still render at the
     // native device ratio (or 2x/3x), so saved references stay sharp. See setQuality().
     this.maxPixelRatio = 1.5;
+    // v10.12: interactive frames (dragging, orbiting) may render at a lower ratio than the settled frame,
+    // which always uses maxPixelRatio: the automatic slowdown drop and the touch-device default only blur
+    // the image while it moves. Touch tablets (iPad) start at 1x while moving.
+    this.touchDevice = StudioScene.isTouchDevice();
+    this.liveRatioCap = this.touchDevice ? 1.0 : Infinity;
+    this._ratioLock = null; // export resolution, held while capturePNG renders
     this.renderer.setPixelRatio(this._livePixelRatio());
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.shadowMap.enabled = true;
@@ -261,8 +267,36 @@ export class StudioScene {
     this.composer.setSize(w, h);
   }
 
+  /**
+   * Tablet / phone: iPad / iPhone (iPadOS Safari reports itself as a Mac with touch points; a paired
+   * trackpad or Pencil may add a fine pointer), or a coarse primary pointer with no fine one. A touchscreen
+   * laptop keeps the desktop defaults.
+   */
+  static isTouchDevice() {
+    const nav = typeof navigator !== 'undefined' ? navigator : {};
+    const ua = nav.userAgent || '';
+    if (/iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && (nav.maxTouchPoints || 0) > 1)) return true;
+    const mm = (q) => typeof window.matchMedia === 'function' && window.matchMedia(q).matches;
+    return mm('(pointer: coarse)') && !mm('(any-pointer: fine)');
+  }
+
+  /** Pixel ratio of settled (full-quality) frames. */
   _livePixelRatio() {
     return Math.max(0.75, Math.min(window.devicePixelRatio || 1, this.maxPixelRatio));
+  }
+
+  /** Pixel ratio of interactive frames: the settled ratio, capped while moving (never below 1x by the cap). */
+  interactivePixelRatio() {
+    return Math.min(this._livePixelRatio(), Math.max(1.0, this.liveRatioCap));
+  }
+
+  /** Resize only the canvas' drawing buffer (the composer's targets stay at the settled ratio). */
+  _useCanvasRatio(pr) {
+    if (this._ratioLock != null) return;
+    const r = this.renderer;
+    if (Math.abs(r.getPixelRatio() - pr) < 1e-6) return;
+    r.setPixelRatio(pr);
+    r.setSize(window.innerWidth, Math.max(window.innerHeight, 1), false);
   }
 
   /** Quality presets: 'smooth' (1x, half-res AO), 'balanced' (1.5x, half-res AO), 'high' (2x, full AO). */
@@ -275,17 +309,20 @@ export class StudioScene {
     const q = presets[level] || presets.balanced;
     this.quality = presets[level] ? level : 'balanced';
     this.maxPixelRatio = q.pr;
+    this.liveRatioCap = this.touchDevice ? 1.0 : Infinity;
     this.aoResolutionScale = q.ao;
     this.resize();
   }
 
-  /** Automatic one-step resolution drop when interaction is too slow (never below 1x). */
+  /**
+   * Automatic one-step resolution drop when interaction is too slow (never below 1x). Since v10.12 it only
+   * lowers the interactive ratio: the frame drawn once the view settles keeps the chosen quality.
+   */
   degradeResolution() {
     if (this.quality === 'high') return false;
-    const cur = this.renderer.getPixelRatio();
+    const cur = this.interactivePixelRatio();
     if (cur <= 1.0) return false;
-    this.maxPixelRatio = Math.max(1.0, cur - 0.25);
-    this.resize();
+    this.liveRatioCap = Math.max(1.0, cur - 0.25);
     return true;
   }
 
@@ -520,8 +557,9 @@ export class StudioScene {
       this.renderer.shadowMap.needsUpdate = true;
       this.shadowDirty = false;
     }
+    this._useCanvasRatio(this._livePixelRatio());
     if (!this.aoEnabled) {
-      this.renderFast();
+      this._drawDirect();
       return;
     }
     if (this.renderPass.camera !== this.camera) this._syncPassCameras();
@@ -538,6 +576,11 @@ export class StudioScene {
    * pipeline uses linear output (no tone mapping) either way.
    */
   renderFast() {
+    this._useCanvasRatio(this.interactivePixelRatio());
+    this._drawDirect();
+  }
+
+  _drawDirect() {
     const r = this.renderer;
     r.setRenderTarget(null);
     r.clear(true, true, true);
@@ -586,9 +629,11 @@ export class StudioScene {
       this.composer.setPixelRatio(pr);
       this.composer.setSize(w, h);
     }
+    this._ratioLock = pr;
     try {
       return this._capturePNG({ transparent, includeSky, includeGround, shadowCatcher, hideHelpers, restoreHelpers });
     } finally {
+      this._ratioLock = null;
       if (pr !== basePR) {
         r.setPixelRatio(basePR);
         this.resize();

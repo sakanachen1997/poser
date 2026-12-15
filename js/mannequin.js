@@ -151,6 +151,10 @@ const STUDY_FRAGMENT = /* glsl */ `
   }
 `;
 
+/** Bone texture layout with per-bone dual quaternions (v10.12): matrices from texel 0, DQs from texel DQ_BASE. */
+const DQ_TEX_SIZE = 32;
+const DQ_BASE = 512; // 4 texels per matrix -> room for 128 bones; 3 texels per DQ up to texel 896
+
 const DQS_PARS = /* glsl */ `
 #ifdef USE_SKINNING
   uniform float uDQSBlend;
@@ -180,6 +184,19 @@ const DQS_PARS = /* glsl */ `
     vec3 t = M[3].xyz / sc;
     qd = 0.5 * vec4( t * qr.w + cross( t, qr.xyz ), -dot( t, qr.xyz ) );
   }
+  // v10.12: the same dual quaternion, converted once per bone on the CPU (writeBoneDQs) and stored in the
+  // bone texture after the matrices; a skeleton without that block (texture narrower than 32) converts here.
+  void dqsBone( const in float i, const in mat4 boneMat, out vec4 qr, out vec4 qd, out float sc ) {
+    int size = textureSize( boneTexture, 0 ).x;
+    if ( size >= ${DQ_TEX_SIZE} ) {
+      int j = ${DQ_BASE} + int( i ) * 3;
+      qr = texelFetch( boneTexture, ivec2( j % size, j / size ), 0 );
+      qd = texelFetch( boneTexture, ivec2( ( j + 1 ) % size, ( j + 1 ) / size ), 0 );
+      sc = texelFetch( boneTexture, ivec2( ( j + 2 ) % size, ( j + 2 ) / size ), 0 ).x;
+    } else {
+      dqsFromMatrix( bindMatrixInverse * boneMat * bindMatrix, qr, qd, sc );
+    }
+  }
 #endif
 `;
 
@@ -195,10 +212,10 @@ const DQS_SKINBASE = /* glsl */ `
     vec4 r1; vec4 d1; float s1;
     vec4 r2; vec4 d2; float s2;
     vec4 r3; vec4 d3; float s3;
-    dqsFromMatrix( bindMatrixInverse * boneMatX * bindMatrix, r0, d0, s0 );
-    dqsFromMatrix( bindMatrixInverse * boneMatY * bindMatrix, r1, d1, s1 );
-    dqsFromMatrix( bindMatrixInverse * boneMatZ * bindMatrix, r2, d2, s2 );
-    dqsFromMatrix( bindMatrixInverse * boneMatW * bindMatrix, r3, d3, s3 );
+    dqsBone( skinIndex.x, boneMatX, r0, d0, s0 );
+    dqsBone( skinIndex.y, boneMatY, r1, d1, s1 );
+    dqsBone( skinIndex.z, boneMatZ, r2, d2, s2 );
+    dqsBone( skinIndex.w, boneMatW, r3, d3, s3 );
     // Sequential hemisphere alignment against running weighted sum eliminates 3-bone equal-weight tears
     dqR = skinWeight.x * r0;
     dqD = skinWeight.x * d0;
@@ -262,7 +279,257 @@ export function patchShaderForDQS(shader) {
     .replace('#include <skinning_pars_vertex>', `#include <skinning_pars_vertex>\n${DQS_PARS}`)
     .replace('#include <skinbase_vertex>', DQS_SKINBASE)
     .replace('#include <skinnormal_vertex>', DQS_SKINNORMAL)
-    .replace('#include <skinning_vertex>', DQS_SKINNING);
+    .replace('#include <skinning_vertex>', DQS_SKINNING)
+    .replace('#include <morphtarget_vertex>', MORPH_DELTA_POS)
+    .replace('#include <morphnormal_vertex>', MORPH_DELTA_NRM);
+  shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>\n${MORPH_DELTA_PARS}`);
+}
+
+/*
+ * Corrective morphs mixed on the CPU (v10.12).
+ * Every corrective is pose-driven, about 14 of the 32 are non-zero in an ordinary pose, and three.js fetches
+ * each non-zero target for every vertex (position + normal, two texelFetch each) although a target moves only
+ * 0.2k-5k of the 47k vertices. The proxy sums influence x delta over each target's own vertices once per pose
+ * change and hands the GPU two plain vec3 attributes instead. Only the renderer sees it: while
+ * renderer.render runs, the body mesh and its outline borrow a geometry that shares every attribute buffer but
+ * carries no morph targets; everywhere else (CPU skinning, contact, raycasts, selftest) mesh.geometry and
+ * morphTargetInfluences are unchanged. A mesh rendered without the swap still gets three.js's own morphs.
+ */
+const MORPH_DELTA_PARS = /* glsl */ `
+#ifdef USE_SKINNING
+  attribute vec3 morphDeltaPos;
+  attribute vec3 morphDeltaNrm;
+#endif
+`;
+const MORPH_DELTA_POS = /* glsl */ `
+#include <morphtarget_vertex>
+#ifdef USE_SKINNING
+  transformed += morphDeltaPos;
+#endif
+`;
+const MORPH_DELTA_NRM = /* glsl */ `
+#include <morphnormal_vertex>
+#ifdef USE_SKINNING
+  objectNormal += morphDeltaNrm;
+#endif
+`;
+
+const _dqM = new THREE.Matrix4();
+
+/**
+ * Give `skeleton` a 32x32 bone texture whose texels DQ_BASE.. hold, per bone, the dual quaternion of
+ * bindMatrixInverse x boneMatrix x bindMatrix (qr, qd, scale), refreshed whenever three.js refreshes the matrices.
+ * Same arithmetic as the shader's dqsFromMatrix, in double precision.
+ */
+export function installBoneDQs(skeleton, mesh) {
+  if (skeleton._dqMesh) {
+    skeleton._dqMesh = mesh;
+    return true;
+  }
+  const nb = skeleton.bones.length;
+  if (nb * 4 > DQ_BASE || DQ_BASE + nb * 3 > DQ_TEX_SIZE * DQ_TEX_SIZE) return false;
+  const arr = new Float32Array(DQ_TEX_SIZE * DQ_TEX_SIZE * 4);
+  arr.set(skeleton.boneMatrices.subarray(0, nb * 16));
+  const old = skeleton.boneTexture;
+  const tex = new THREE.DataTexture(arr, DQ_TEX_SIZE, DQ_TEX_SIZE, THREE.RGBAFormat, THREE.FloatType);
+  tex.needsUpdate = true;
+  skeleton.boneMatrices = arr;
+  skeleton.boneTexture = tex;
+  if (old) old.dispose();
+  skeleton._dqMesh = mesh;
+  const update = skeleton.update;
+  skeleton.update = function updateWithDQs() {
+    update.call(this);
+    writeBoneDQs(this);
+  };
+  writeBoneDQs(skeleton);
+  return true;
+}
+
+export function writeBoneDQs(skeleton) {
+  const mesh = skeleton._dqMesh;
+  const arr = skeleton.boneMatrices;
+  const nb = skeleton.bones.length;
+  for (let i = 0; i < nb; i++) {
+    _dqM.fromArray(arr, i * 16);
+    _dqM.premultiply(mesh.bindMatrixInverse).multiply(mesh.bindMatrix);
+    const e = _dqM.elements; // column-major: m[c][r] = e[c * 4 + r]
+    const sc = Math.hypot(e[0], e[1], e[2]);
+    const m00 = e[0] / sc, m01 = e[1] / sc, m02 = e[2] / sc;
+    const m10 = e[4] / sc, m11 = e[5] / sc, m12 = e[6] / sc;
+    const m20 = e[8] / sc, m21 = e[9] / sc, m22 = e[10] / sc;
+    let x, y, z, w;
+    const tr = m00 + m11 + m22;
+    if (tr > 0) {
+      const s = Math.sqrt(tr + 1) * 2;
+      x = (m12 - m21) / s; y = (m20 - m02) / s; z = (m01 - m10) / s; w = 0.25 * s;
+    } else if (m00 > m11 && m00 > m22) {
+      const s = Math.sqrt(1 + m00 - m11 - m22) * 2;
+      x = 0.25 * s; y = (m10 + m01) / s; z = (m20 + m02) / s; w = (m12 - m21) / s;
+    } else if (m11 > m22) {
+      const s = Math.sqrt(1 + m11 - m00 - m22) * 2;
+      x = (m10 + m01) / s; y = 0.25 * s; z = (m21 + m12) / s; w = (m20 - m02) / s;
+    } else {
+      const s = Math.sqrt(1 + m22 - m00 - m11) * 2;
+      x = (m20 + m02) / s; y = (m21 + m12) / s; z = 0.25 * s; w = (m01 - m10) / s;
+    }
+    const ql = Math.hypot(x, y, z, w);
+    x /= ql; y /= ql; z /= ql; w /= ql;
+    const tx = e[12] / sc, ty = e[13] / sc, tz = e[14] / sc;
+    const o = (DQ_BASE + i * 3) * 4;
+    arr[o] = x; arr[o + 1] = y; arr[o + 2] = z; arr[o + 3] = w;
+    // qd = 0.5 * ( t * qr.w + cross( t, qr.xyz ), -dot( t, qr.xyz ) )
+    arr[o + 4] = 0.5 * (tx * w + (ty * z - tz * y));
+    arr[o + 5] = 0.5 * (ty * w + (tz * x - tx * z));
+    arr[o + 6] = 0.5 * (tz * w + (tx * y - ty * x));
+    arr[o + 7] = -0.5 * (tx * x + ty * y + tz * z);
+    arr[o + 8] = sc;
+    arr[o + 9] = arr[o + 10] = arr[o + 11] = 0;
+  }
+}
+
+export class MorphProxy {
+  constructor() {
+    this.geometry = null; // source geometry the sparse lists were built from
+    this.renderGeo = null;
+    this.sig = '';
+    this.last = null; // influences the deltas were mixed for
+    this.updates = 0;
+  }
+
+  static _sig(g) {
+    const P = g.morphAttributes.position || [];
+    const N = g.morphAttributes.normal || [];
+    let v = `${P.length}/${N.length}`;
+    for (const a of P) v += `,${a.version}`;
+    for (const a of N) v += `,${a.version}`;
+    return v;
+  }
+
+  /** Render geometry for `mesh`, with deltas mixed for its current influences; null = leave it to three.js. */
+  sync(mesh) {
+    const g = mesh.geometry;
+    const P = g.morphAttributes.position;
+    const infl = mesh.morphTargetInfluences;
+    if (!P || !P.length || g.morphTargetsRelative === false || !infl || infl.length !== P.length) return null;
+    const sig = MorphProxy._sig(g);
+    if (this.geometry !== g || this.sig !== sig) this._build(g, sig);
+    const rg = this.renderGeo;
+    for (const name in g.attributes) {
+      if (rg.attributes[name] !== g.attributes[name]) rg.setAttribute(name, g.attributes[name]);
+    }
+    if (rg.index !== g.index) rg.setIndex(g.index);
+    let changed = false;
+    for (let i = 0; i < infl.length; i++) {
+      if (infl[i] !== this.last[i]) { changed = true; break; }
+    }
+    if (changed) this._mix(infl);
+    return rg;
+  }
+
+  _build(g, sig) {
+    const n = g.attributes.position.count;
+    const P = g.morphAttributes.position;
+    const N = g.morphAttributes.normal || [];
+    this.targets = P.map((pa, t) => {
+      const pArr = pa.array;
+      const nArr = N[t] ? N[t].array : null;
+      const idx = [];
+      for (let v = 0; v < n; v++) {
+        const k = v * 3;
+        if (pArr[k] || pArr[k + 1] || pArr[k + 2] || (nArr && (nArr[k] || nArr[k + 1] || nArr[k + 2]))) idx.push(v);
+      }
+      const vals = new Float32Array(idx.length * 6);
+      idx.forEach((v, j) => {
+        for (let c = 0; c < 3; c++) {
+          vals[j * 6 + c] = pArr[v * 3 + c];
+          vals[j * 6 + 3 + c] = nArr ? nArr[v * 3 + c] : 0;
+        }
+      });
+      return { idx: Int32Array.from(idx), vals };
+    });
+    const touched = new Uint8Array(n);
+    for (const t of this.targets) for (const v of t.idx) touched[v] = 1;
+    const union = [];
+    for (let v = 0; v < n; v++) if (touched[v]) union.push(v);
+    this.union = Int32Array.from(union);
+    this.range = union.length ? [union[0], union[union.length - 1] + 1] : [0, 0];
+    this.mixP = new Float64Array(n * 3);
+    this.mixN = new Float64Array(n * 3);
+    this.dispose();
+    const rg = new THREE.BufferGeometry();
+    rg.setIndex(g.index);
+    for (const name in g.attributes) rg.setAttribute(name, g.attributes[name]);
+    for (const grp of g.groups) rg.addGroup(grp.start, grp.count, grp.materialIndex);
+    rg.setDrawRange(g.drawRange.start, g.drawRange.count);
+    this.dPos = new THREE.BufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    this.dNrm = new THREE.BufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    rg.setAttribute('morphDeltaPos', this.dPos);
+    rg.setAttribute('morphDeltaNrm', this.dNrm);
+    this.renderGeo = rg;
+    this.geometry = g;
+    this.sig = sig;
+    this.last = new Float32Array(P.length).fill(NaN);
+  }
+
+  /**
+   * Free the proxy's own GPU buffers. The shared attributes are detached first: disposing a geometry makes
+   * three.js delete the GPU buffers of every attribute on it, and the body geometry still draws with them.
+   */
+  dispose() {
+    const rg = this.renderGeo;
+    if (!rg) return;
+    for (const name of Object.keys(rg.attributes)) {
+      if (name !== 'morphDeltaPos' && name !== 'morphDeltaNrm') rg.deleteAttribute(name);
+    }
+    rg.setIndex(null);
+    rg.dispose();
+    this.renderGeo = null;
+  }
+
+  /** Same sum three.js does per vertex (relative targets): sum_i influence_i x delta_i, in double precision. */
+  _mix(infl) {
+    const { mixP, mixN, union } = this;
+    for (let j = 0; j < union.length; j++) {
+      const k = union[j] * 3;
+      mixP[k] = mixP[k + 1] = mixP[k + 2] = 0;
+      mixN[k] = mixN[k + 1] = mixN[k + 2] = 0;
+    }
+    for (let t = 0; t < this.targets.length; t++) {
+      const w = infl[t];
+      if (!w) continue;
+      const { idx, vals } = this.targets[t];
+      for (let j = 0; j < idx.length; j++) {
+        const k = idx[j] * 3;
+        const o = j * 6;
+        mixP[k] += w * vals[o];
+        mixP[k + 1] += w * vals[o + 1];
+        mixP[k + 2] += w * vals[o + 2];
+        mixN[k] += w * vals[o + 3];
+        mixN[k + 1] += w * vals[o + 4];
+        mixN[k + 2] += w * vals[o + 5];
+      }
+    }
+    const dp = this.dPos.array;
+    const dn = this.dNrm.array;
+    for (let j = 0; j < union.length; j++) {
+      const k = union[j] * 3;
+      dp[k] = mixP[k]; dp[k + 1] = mixP[k + 1]; dp[k + 2] = mixP[k + 2];
+      dn[k] = mixN[k]; dn[k + 1] = mixN[k + 1]; dn[k + 2] = mixN[k + 2];
+    }
+    const [a, b] = this.range;
+    if (b <= a) {
+      this.last.set(infl);
+      return;
+    }
+    for (const attr of [this.dPos, this.dNrm]) {
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(a * 3, (b - a) * 3);
+      attr.needsUpdate = true;
+    }
+    this.last.set(infl);
+    this.updates++;
+  }
 }
 
 /** k-th largest value of a Map<bone, weight> (0 if it has fewer entries). */
@@ -294,6 +561,9 @@ export class MannequinManager {
   constructor(studioScene) {
     this.studioScene = studioScene;
     this.scene = studioScene.scene;
+    this.morphProxyEnabled = true;
+    this.boneDQEnabled = true;
+    this._installMorphProxy(studioScene.renderer);
     this.loader = new GLTFLoader();
     this.bufferCache = new Map();
     this.figures = [];
@@ -313,6 +583,42 @@ export class MannequinManager {
     this._elbowCache = new Map(); // modelKey -> [{ idx, pos, nrm }]
     this._overheadCache = new Map(); // modelKey -> { targets: [{ name, disp }], meta }
     this._atlasPromise = null;
+  }
+
+  /**
+   * Wrap renderer.render so every pass (main, shadow map, AO normals, outline, export) draws the figures with
+   * CPU-mixed correctives (MorphProxy). The swap lasts exactly one render call.
+   */
+  _installMorphProxy(renderer) {
+    if (!renderer || renderer._morphProxyInstalled) return;
+    renderer._morphProxyInstalled = true;
+    const render = renderer.render.bind(renderer);
+    let depth = 0;
+    renderer.render = (scene, camera) => {
+      if (depth > 0) return render(scene, camera);
+      const swapped = [];
+      for (const fig of this.figures) {
+        const mesh = fig.skinnedMesh;
+        if (!mesh) continue;
+        if (this.boneDQEnabled && mesh.skeleton) installBoneDQs(mesh.skeleton, mesh);
+        if (!fig.morphProxy) fig.morphProxy = new MorphProxy();
+        const rg = this.morphProxyEnabled ? fig.morphProxy.sync(mesh) : null;
+        if (!rg) continue;
+        for (const m of [mesh, fig.outline]) {
+          if (m && m.geometry === fig.morphProxy.geometry) {
+            swapped.push([m, m.geometry]);
+            m.geometry = rg;
+          }
+        }
+      }
+      depth++;
+      try {
+        return render(scene, camera);
+      } finally {
+        depth--;
+        for (const [m, g] of swapped) m.geometry = g;
+      }
+    };
   }
 
   _loadDetailAtlas() {
@@ -3592,6 +3898,7 @@ export class MannequinManager {
         disposeFigureOutfits(fig);
         fig.material.dispose();
         if (fig.outline && fig.outline.material) fig.outline.material.dispose();
+        if (fig.morphProxy) fig.morphProxy.dispose();
         this.figures.push(clothedFig);
         this.scene.add(clothedFig.rootGroup);
         this.activeFigureId = id;
@@ -3639,6 +3946,7 @@ export class MannequinManager {
         disposeFigureOutfits(fig);
         fig.material.dispose();
         if (fig.outline && fig.outline.material) fig.outline.material.dispose();
+        if (fig.morphProxy) fig.morphProxy.dispose();
         fig = clothedFig;
       }
     }
@@ -3724,6 +4032,7 @@ export class MannequinManager {
     disposeFigureOutfits(fig);
     fig.material.dispose();
     if (fig.outline && fig.outline.material) fig.outline.material.dispose();
+    if (fig.morphProxy) fig.morphProxy.dispose();
     if (this.activeFigureId === targetId) {
       this.activeFigureId = this.figures[0].id;
     }
@@ -3742,6 +4051,7 @@ export class MannequinManager {
       disposeFigureOutfits(fig);
       fig.material.dispose();
       if (fig.outline && fig.outline.material) fig.outline.material.dispose();
+      if (fig.morphProxy) fig.morphProxy.dispose();
     }
     this.figures[0].rootGroup.position.x = 0;
     this.activeFigureId = this.figures[0].id;
@@ -3830,6 +4140,7 @@ export class MannequinManager {
     disposeFigureOutfits(cur);
     cur.material.dispose();
     if (cur.outline && cur.outline.material) cur.outline.material.dispose();
+    if (cur.morphProxy) cur.morphProxy.dispose();
 
     this.figures[idx] = nextFig;
     this.scene.add(nextFig.rootGroup);
