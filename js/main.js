@@ -9,6 +9,9 @@ import { HistoryManager } from './history.js';
 import { StudioUI } from './ui.js';
 import { POSE_PRESETS, HAND_PRESETS, applyPosePreset, blendPosePreset, applyHandState } from './presets.js';
 import { bakeAllThumbnailAtlases } from './thumb_baker.js';
+import { PerspectiveGuides } from './perspective_guides.js';
+import { ProjectStore, ProjectSession, HomeScreen } from './projects.js';
+import { ContactTools } from './contact.js';
 
 function applyStressTestPose(mannequinMgr, fig, joints) {
   mannequinMgr.resetFigurePose(fig);
@@ -193,10 +196,12 @@ async function bootstrap() {
   const mannequinMgr = new MannequinManager(studioScene);
   const propMgr = new PropManager(studioScene);
   const history = new HistoryManager(60);
+  const guides = new PerspectiveGuides(document.getElementById('app'), studioScene, mannequinMgr);
 
   let ui = null;
   let lighting = null;
   let joints = null;
+  let contact = null;
 
   const captureSnapshot = () => ({
     mannequins: mannequinMgr.exportAllSnapshot(),
@@ -244,6 +249,112 @@ async function bootstrap() {
     }
   };
 
+  // ---- 工程的视图状态（镜头 / 透视辅助线 / 构图线 / 画面），不进撤销历史 ----
+  let defaultSceneSnapshot = null;
+  let defaultView = null;
+  const captureView = () => {
+    const cam = studioScene.camera;
+    return {
+      camera: {
+        pos: cam.position.toArray(),
+        target: studioScene.controls.target.toArray(),
+        fov: studioScene.perspCamera.fov,
+        ortho: !!studioScene.isOrtho,
+        zoom: cam.zoom || 1,
+      },
+      guides: guides.getState(),
+      thirds: !!document.getElementById('chk-thirds')?.checked,
+      display: {
+        mat: document.querySelector('#material-preset-grid .card-btn.active')?.dataset.mat || null,
+        study: document.querySelector('#study-mode-grid .active')?.dataset.study ?? null,
+      },
+    };
+  };
+  const setOrtho = (on) => {
+    if (!!studioScene.isOrtho === on) return;
+    const isO = studioScene.toggleProjection();
+    joints.updateCameraReference();
+    ui.btnOrtho.textContent = isO ? '正交' : '透视';
+    ui.btnOrtho.classList.toggle('active', isO);
+  };
+  const applyView = (view) => {
+    const v = view || defaultView;
+    if (!v) return;
+    const c = v.camera;
+    if (c && Array.isArray(c.pos) && Array.isArray(c.target)) {
+      setOrtho(false); // 先回到透视，按透视镜头设置位置
+      studioScene.tweenState = null;
+      if (typeof c.fov === 'number') {
+        studioScene.perspCamera.fov = c.fov;
+        studioScene.perspCamera.updateProjectionMatrix();
+      }
+      studioScene.camera.position.fromArray(c.pos);
+      studioScene.controls.target.fromArray(c.target);
+      studioScene.controls.update();
+      if (c.ortho) {
+        setOrtho(true);
+        if (typeof c.zoom === 'number') {
+          studioScene.camera.zoom = c.zoom;
+          studioScene.camera.updateProjectionMatrix();
+        }
+      }
+      ui._syncLensLabel?.();
+    }
+    guides.setState(v.guides || { horizon: false, vpMode: 'off', reference: 'world', density: 12 });
+    ui.syncPerspectiveGuides?.();
+    const thirds = document.getElementById('chk-thirds');
+    if (thirds && thirds.checked !== !!v.thirds) {
+      thirds.checked = !!v.thirds;
+      thirds.dispatchEvent(new Event('change'));
+    }
+    const d = v.display || {};
+    if (d.mat) {
+      const b = document.querySelector(`#material-preset-grid .card-btn[data-mat="${d.mat}"]`);
+      if (b && !b.classList.contains('active')) b.click();
+    }
+    if (d.study != null) {
+      const b = document.querySelector(`#study-mode-grid [data-study="${d.study}"]`);
+      if (b && !b.classList.contains('active')) b.click();
+    }
+  };
+  /** 工程缩略图：隐藏辅助手柄渲染一帧高质量画面，按 16:10 居中裁切到 480×300 WebP。 */
+  const makeProjectThumbnail = () => {
+    const prevTC = joints.transformControls.visible;
+    const prevLightGizmo = lighting.state.gizmoVisible;
+    joints.transformControls.visible = false;
+    mannequinMgr.setSelectionHighlightSuppressed(true);
+    lighting.setGizmoVisible(false);
+    contact.setHelpersHidden(true);
+    let url = null;
+    try {
+      studioScene.render();
+      const src = studioScene.canvas;
+      const W = 480;
+      const H = 300;
+      const sw0 = src.width;
+      const sh0 = src.height;
+      let sw = sw0;
+      let sh = (sw0 * H) / W;
+      if (sh > sh0) {
+        sh = sh0;
+        sw = (sh0 * W) / H;
+      }
+      const out = document.createElement('canvas');
+      out.width = W;
+      out.height = H;
+      out.getContext('2d').drawImage(src, (sw0 - sw) / 2, (sh0 - sh) / 2, sw, sh, 0, 0, W, H);
+      url = out.toDataURL('image/webp', 0.82);
+      if (!url.startsWith('data:image/webp')) url = out.toDataURL('image/jpeg', 0.85);
+    } finally {
+      joints.transformControls.visible = prevTC;
+      mannequinMgr.setSelectionHighlightSuppressed(false);
+      lighting.setGizmoVisible(prevLightGizmo);
+      contact.setHelpersHidden(false);
+      studioScene.render();
+    }
+    return url;
+  };
+
   lighting = new StudioLighting(studioScene, (state, commit) => {
     if (ui) ui.syncLightingControls();
     if (commit) history.push(captureSnapshot());
@@ -267,6 +378,24 @@ async function bootstrap() {
     },
   });
 
+  contact = new ContactTools({
+    studioScene,
+    mannequinMgr,
+    propMgr,
+    joints,
+    requestRender: () => markInput(),
+    applySeatedPose: (fig) => applyPosePreset(mannequinMgr, fig, 'seated', joints),
+    // 两条大腿都已前屈到接近水平（与向下方向夹角 > 55°）就算坐姿，不再套预设
+    isSeatedPose: (fig) =>
+      ['l', 'r'].every((s) => {
+        const t = fig.bones[`thigh_${s}`];
+        const c = fig.bones[`calf_${s}`];
+        if (!t || !c) return false;
+        const d = c.getWorldPosition(new THREE.Vector3()).sub(t.getWorldPosition(new THREE.Vector3())).normalize();
+        return d.dot(new THREE.Vector3(0, -1, 0)) < Math.cos(THREE.MathUtils.degToRad(55));
+      }),
+  });
+
   ui = new StudioUI({
     studioScene,
     lighting,
@@ -276,6 +405,8 @@ async function bootstrap() {
     history,
     captureSnapshot,
     applySnapshot,
+    guides,
+    contact,
   });
 
   const params = new URLSearchParams(window.location.search);
@@ -289,6 +420,9 @@ async function bootstrap() {
   try {
     await Promise.all([mannequinMgr.spawnPrimary(initModel), propMgr.preload()]);
     loadingEl.classList.add('hidden');
+    // 「新建项目」的起点：刚加载完、尚未套用任何 URL 参数 / 存档时的场景与镜头
+    defaultSceneSnapshot = JSON.parse(JSON.stringify(captureSnapshot()));
+    defaultView = captureView();
   } catch (err) {
     loadingText.textContent = `模型加载失败：${err.message}`;
     runtimeErrors.push(err.message);
@@ -489,41 +623,65 @@ async function bootstrap() {
   }
   if (params.get('open_tab')) ui.openPanel(params.get('open_tab'));
 
-  // Auto-restore last session only on clean URL (never interfere with ?selftest=1 or debug params)
-  const AUTOSAVE_KEY = 'posestudio_autosave_v7';
-  if (!window.location.search) {
+  // 工程系统（v10.5，js/projects.js）：无 URL 参数时先显示主页；打开的工程随编辑自动保存。
+  // 带调试参数（?selftest=1、?posefile= 等）时不显示主页、不写入任何工程；?home=1 可强制显示主页。
+  const projectStore = new ProjectStore();
+  const projectSession = new ProjectSession({
+    store: projectStore,
+    captureSnapshot,
+    applySnapshot: async (snap) => {
+      await applySnapshot(snap);
+      propMgr.updateAttachedProps(mannequinMgr);
+      ui.syncPropsPanel();
+      ui.syncLightingControls();
+      history.reset(captureSnapshot());
+    },
+    captureView,
+    applyView,
+    makeThumbnail: makeProjectThumbnail,
+    defaultSnapshot: () => JSON.parse(JSON.stringify(defaultSceneSnapshot)),
+    onChange: (meta) => {
+      document.title = meta ? `${meta.name} · PoseStudio` : 'PoseStudio · 3D 绘画参考人偶';
+      ui.syncProjectInfo?.(meta);
+    },
+  });
+  const homeScreen = new HomeScreen({
+    session: projectSession,
+    onOpen: async (id) => {
+      await projectSession.open(id);
+      homeScreen.hide();
+      ui.showToast(`已打开：${projectSession.current.name}`);
+    },
+    onNew: async () => {
+      await projectSession.create();
+      homeScreen.hide();
+      ui.showToast('已新建项目（自动保存）');
+    },
+    onError: (msg) => ui.showToast(msg),
+  });
+  ui.projectSession = projectSession;
+  ui.homeScreen = homeScreen;
+  if (!window.location.search || params.get('home') === '1') {
     try {
-      const savedRaw = localStorage.getItem(AUTOSAVE_KEY);
-      if (savedRaw) {
-        const saved = JSON.parse(savedRaw);
-        if (saved && saved.mannequins && Array.isArray(saved.mannequins.figures) && saved.mannequins.figures.length > 0) {
-          await applySnapshot(saved);
-          ui.showToast('已自动恢复上次编辑进度');
-        }
-      }
-    } catch {
-      // Ignore corrupt autosave
+      const migrated = await projectSession.migrateLegacy();
+      if (migrated) ui.showToast(`已把旧版存档迁移为 ${migrated} 个工程`);
+    } catch (err) {
+      runtimeErrors.push(`project migration: ${err.message}`);
     }
+    await homeScreen.show();
   }
 
   history.reset(captureSnapshot());
-  if (!params.has('selftest')) {
-    let saveTimer = null;
-    history.onChange(() => {
-      if (history.index <= 0 && propMgr.props.length === 0) return;
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => {
-        try {
-          localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(captureSnapshot()));
-        } catch {
-          // Ignore quota exceeded
-        }
-      }, 600);
-    });
-  }
+  history.onChange(() => projectSession.scheduleSave());
+  // 镜头停下来、透视辅助线等视图设置改变时也保存（视图状态不进撤销历史）
+  studioScene.controls.addEventListener('end', () => projectSession.scheduleSave(1500));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') projectSession.flush();
+  });
+  window.addEventListener('pagehide', () => projectSession.flush());
 
   // Debug/automation handle (used by tools/verify_app.py and manual console inspection)
-  window.__poseStudio = { THREE, studioScene, mannequinMgr, propMgr, joints, history, ui, lighting };
+  window.__poseStudio = { THREE, studioScene, mannequinMgr, propMgr, joints, history, ui, lighting, guides, projectSession, homeScreen, contact };
   // ?probe=area_heatmap|weights|worst_edges -> dev diagnostics from tools/probes/ (see TROUBLESHOOTING.md);
   // the module's return value is written to <pre id="debug-out"> for headless --dump-dom runs.
   if (params.get('probe') && /^[a-z0-9_]+$/.test(params.get('probe'))) {
@@ -544,6 +702,7 @@ async function bootstrap() {
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT') return;
+    if (document.body.classList.contains('home-open')) return; // 主页打开时不响应编辑快捷键
     const key = e.key.toLowerCase();
     if ((e.ctrlKey || e.metaKey) && key === 'z' && !e.shiftKey) {
       e.preventDefault();
@@ -793,17 +952,22 @@ async function bootstrap() {
     studioScene.update();
     const now = performance.now();
     const { camChanged, sceneChanged } = sceneSignature();
-    if (sceneChanged) studioScene.renderer.shadowMap.needsUpdate = true;
+    if (sceneChanged) {
+      studioScene.renderer.shadowMap.needsUpdate = true;
+      if (contact.comVisible) contact.updateCom();
+    }
     const active = camChanged || sceneChanged || now - lastInputAt < 150;
     if (active) {
       watchFrameRate(now);
       studioScene.renderFast();
       viewCube.render();
       joints.updateOverlay();
+      if (guides.enabled) guides.draw();
       lastActiveAt = now;
       qualityPending = true;
     } else if (qualityPending && now - lastActiveAt > 200) {
       qualityPending = false;
+      contact.flushCom();
       studioScene.render();
       prevFrameAt = 0;
     } else {
@@ -848,6 +1012,11 @@ async function bootstrap() {
       captureSnapshot,
       applySnapshot,
       runtimeErrors,
+      guides,
+      contact,
+      projectSession,
+      captureView,
+      applyView,
     });
   }
 }
@@ -1914,6 +2083,126 @@ async function runSelfTest(ctx) {
       figClean.rootGroup.updateMatrixWorld(true);
     }
 
+    // ---- v10.5：透视辅助线、接触与放置、重心、工程存储 ----
+    const v105 = {};
+    {
+      const cam = ctx.studioScene.camera;
+      const savedPos = cam.position.clone();
+      const savedTarget = ctx.studioScene.controls.target.clone();
+      // 1. 平视镜头：视平线必须穿过画面中心（镜头高度处），且水平
+      ctx.studioScene.tweenState = null;
+      ctx.studioScene.controls.target.set(0, 1.3, 0);
+      cam.position.set(0.8, 1.3, 2.6);
+      ctx.studioScene.controls.update();
+      cam.updateMatrixWorld(true);
+      ctx.guides.setState({ horizon: true, vpMode: 'three', reference: 'world' });
+      const W = 1000;
+      const H = 600;
+      const g1 = ctx.guides.compute(W, H);
+      const hy = g1.horizon ? (g1.horizon[0][1] + g1.horizon[1][1]) / 2 : NaN;
+      const tilt = g1.horizon ? Math.abs(g1.horizon[0][1] - g1.horizon[1][1]) : NaN;
+      if (!(Math.abs(hy - H / 2) < 0.5 && tilt < 0.5) || !g1.vps.x.finite || !g1.vps.z.finite || g1.vps.y.finite) {
+        throw new Error(`Horizon/VP check failed: y=${hy} tilt=${tilt} vpY.finite=${g1.vps.y.finite}`);
+      }
+      // 两个水平消失点都在视平线上
+      const onHorizon = (vp) => Math.abs(vp.p[1] - hy) < 0.5;
+      if (!onHorizon(g1.vps.x) || !onHorizon(g1.vps.z)) throw new Error('Horizontal vanishing points are off the horizon');
+      // 俯拍：视平线在画面上方，竖直消失点在画面下方
+      cam.position.set(0.8, 3.2, 2.6);
+      ctx.studioScene.controls.target.set(0, 0.9, 0);
+      ctx.studioScene.controls.update();
+      cam.updateMatrixWorld(true);
+      const g2 = ctx.guides.compute(W, H);
+      if (g2.horizon || g2.horizonSide !== 'above' || !g2.vps.y.finite || g2.vps.y.p[1] < H) {
+        throw new Error(`High-angle guides wrong: side=${g2.horizonSide} vpY=${g2.vps.y.p}`);
+      }
+      v105.horizonCenterPx = +hy.toFixed(2);
+      ctx.guides.setState({ horizon: false, vpMode: 'off' });
+      cam.position.copy(savedPos);
+      ctx.studioScene.controls.target.copy(savedTarget);
+      ctx.studioScene.controls.update();
+
+      // 2. 坐到椅子上：臀部落在坐面（±1.5 cm），朝向与椅子一致，双脚贴地（不穿地）
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean.rootGroup.position.set(0, 0, 0);
+      figClean.rootGroup.rotation.y = 0;
+      ctx.mannequinMgr.snapFeetToGround(figClean);
+      const chair = ctx.propMgr.addProp('wooden_chair');
+      ctx.propMgr.snapPropToGround(chair.id);
+      chair.mesh.position.x = 0.7;
+      chair.mesh.position.z = -0.3;
+      chair.mesh.rotation.y = 0.6;
+      chair.mesh.updateMatrixWorld(true);
+      const sit = ctx.contact.sitOnProp(figClean, chair);
+      if (!sit.ok) throw new Error(`sitOnProp failed: ${sit.message}`);
+      // 坐面下方 3 cm 内必须有身体（臀部压在坐面上），且不能有身体穿进坐面 2 cm 以上
+      const seatY = sit.seatY;
+      const seatM = ctx.contact._measureSeat(chair);
+      const seatLat = new THREE.Vector3(seatM.fwd.z, 0, -seatM.fwd.x);
+      let onSeat = 0;
+      let sunk = 0;
+      ctx.contact._sampleSkin(figClean, 3, (p) => {
+        // 只看坐面正上方（前沿往里 8 cm、左右 16 cm 内，避开垂下的小腿）
+        const d = p.clone().sub(seatM.center);
+        const f = d.dot(seatM.fwd);
+        if (f > seatM.frontDist - 0.08 || f < -seatM.backDist || Math.abs(d.dot(seatLat)) > 0.16) return;
+        if (Math.abs(p.y - seatY) < 0.03) onSeat++;
+        if (p.y < seatY - 0.02 && p.y > seatY - 0.12) sunk++;
+      });
+      const yawErr = Math.abs(figClean.rootGroup.rotation.y - 0.6);
+      if (onSeat < 20 || sunk > 5 || yawErr > 1e-6 || sit.footMin < -0.02 || sit.footMin > 0.05) {
+        throw new Error(`Seat contact wrong: onSeat=${onSeat} sunk=${sunk} yawErr=${yawErr} footMin=${sit.footMin}`);
+      }
+      v105.seatContactVerts = onSeat;
+      v105.seatFootMinCm = +(sit.footMin * 100).toFixed(1);
+      // 坐在椅子上时重心应落在支撑面（坐面 + 脚）内
+      ctx.contact.setComVisible(true);
+      ctx.contact.updateCom(true);
+      const comSeat = ctx.contact.lastCom.find((c) => c.figId === figClean.id);
+      if (!comSeat || !comSeat.inside || comSeat.onProp < 10) throw new Error(`Seated COM support wrong: ${JSON.stringify(comSeat)}`);
+      ctx.propMgr.clearAll();
+
+      // 3. A-Pose 站立：重心约在骨盆高度（0.5–0.6 H），投影在双脚支撑面内
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean.rootGroup.position.set(0, 0, 0);
+      figClean.rootGroup.rotation.y = 0;
+      ctx.mannequinMgr.snapFeetToGround(figClean);
+      ctx.contact.updateCom(true);
+      const comStand = ctx.contact.lastCom.find((c) => c.figId === figClean.id);
+      const comFrac = comStand.com[1] / 1.78;
+      if (!comStand.inside || comFrac < 0.5 || comFrac > 0.6) throw new Error(`Standing COM wrong: ${JSON.stringify(comStand)} frac=${comFrac}`);
+      v105.standingComHeightFrac = +comFrac.toFixed(3);
+      ctx.contact.setComVisible(false);
+
+      // 4. 手掌触碰（推墙）：右手掌心贴到身前约 38 cm、胸口高度的竖直面上（法线朝人偶），掌心中心离目标 < 2 cm，
+      //    掌心与墙面夹角 < 37°（推墙需要约 90° 腕背伸，解剖限位 65°，靠前臂旋前 + 换手指朝向补足）
+      const chest = figClean.bones.spine_03.getWorldPosition(new THREE.Vector3());
+      const touchPt = chest.clone().add(new THREE.Vector3(-0.12, 0.0, 0.38));
+      const tr = ctx.contact.placeLimbOn(figClean, 'hand_r', touchPt, new THREE.Vector3(0, 0, -1), '测试面');
+      const pf = ctx.contact._palmFrame(figClean, 'r');
+      const palmErr = pf.palmCenter.distanceTo(touchPt);
+      const palmFacing = pf.palm.dot(new THREE.Vector3(0, 0, 1));
+      if (!tr.ok || tr.partial || palmErr > 0.02 || palmFacing < 0.8) {
+        throw new Error(`Palm touch failed: ${tr.message} err=${palmErr.toFixed(3)} facing=${palmFacing.toFixed(2)}`);
+      }
+      v105.palmTouchErrMm = +(palmErr * 1000).toFixed(1);
+      ctx.mannequinMgr.resetFigurePose(figClean);
+
+      // 5. 工程存储：建临时工程 → 读回快照与视图 → 删除（不打开、不影响当前场景）
+      const meta = await ctx.projectSession.importFile(
+        { format: 'posestudio-project', version: 1, name: '__selftest__', snapshot: ctx.captureSnapshot(), view: ctx.captureView() },
+        '__selftest__'
+      );
+      const back = await ctx.projectSession.store.getData(meta.id);
+      const listed = (await ctx.projectSession.store.list()).some((m) => m.id === meta.id);
+      await ctx.projectSession.store.delete(meta.id);
+      const gone = !(await ctx.projectSession.store.getMeta(meta.id));
+      if (!back || !back.snapshot?.mannequins?.figures?.length || !back.view?.camera || !listed || !gone) {
+        throw new Error('Project store round-trip failed');
+      }
+      v105.projectStore = ctx.projectSession.store.persistent ? 'indexeddb' : 'memory';
+    }
+
     ctx.mannequinMgr.resetFigurePose(figClean);
     ctx.joints.clearSelection();
     ctx.studioScene.update();
@@ -1949,6 +2238,7 @@ async function runSelfTest(ctx) {
       stressStretchCm: Number((stretchClamped.maxStretchMeters * 100).toFixed(2)),
       unclamped170StretchCm: Number((stretchUnclamped.maxStretchMeters * 100).toFixed(2)),
       ...v86,
+      ...v105,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';

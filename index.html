@@ -32,6 +32,15 @@
         </svg>
       </button>
 
+      <button id="btn-home" class="hud-btn hud-fadeable" title="主页：全部工程（当前工程已自动保存）" aria-label="主页">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="4" width="6.5" height="6.5" rx="1.4" />
+          <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.4" />
+          <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.4" />
+          <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.4" />
+        </svg>
+      </button>
+
       <!-- Top-Center: Undo / Redo Capsule -->
       <div id="history-pill" class="hud-fadeable" role="group" aria-label="撤销重做">
         <button id="btn-undo" class="pill-action" title="撤销 (Ctrl+Z)" aria-label="撤销" disabled>
@@ -165,6 +174,10 @@
           <span>地面透视网格 <kbd>G</kbd></span>
           <input type="checkbox" id="chk-grid" checked />
         </label>
+        <label class="toggle-row" title="按人体节段质量算出的重心（橙点）投影到地面；绿色区域 = 贴地部位围成的支撑面。投影落在支撑面外（变红）说明这个姿势站不稳">
+          <span>重心与支撑面</span>
+          <input type="checkbox" id="chk-com" />
+        </label>
 
         <div class="section-label section-gap">摆姿势方式</div>
         <label class="toggle-row" title="开启：拖动任意关节点，关节跟随鼠标、上游关节联动；关闭：拖动为单关节旋转">
@@ -248,15 +261,25 @@
 
       <!-- Save / load popover -->
       <div id="files-popover" class="glass-popover hud-fadeable">
-        <div class="section-label">场景存档（多人、姿势、道具、灯光）</div>
-        <div id="scene-slots-grid" class="grid-3"></div>
+        <div class="section-label">当前工程（人偶、姿势、道具、灯光、镜头）</div>
+        <div class="project-current">
+          <span id="project-name" class="project-name">未打开工程</span>
+          <button class="mini-btn" id="btn-project-rename">重命名</button>
+        </div>
+        <div class="grid-2">
+          <button class="mini-btn btn-pad" id="btn-go-home" title="查看全部工程（当前工程已自动保存）">主页 · 全部工程</button>
+          <button class="mini-btn btn-pad" id="btn-project-saveas" title="把当前画面另存为一个新工程">另存为新工程</button>
+          <button class="mini-btn btn-pad" id="btn-project-export" title="下载 .json 工程文件：备份或换电脑">导出工程文件</button>
+          <button class="mini-btn btn-pad" id="btn-project-import" title="导入 .json 工程文件（也接受旧版场景 JSON）">导入工程文件</button>
+        </div>
+        <input type="file" id="file-project-json" accept=".json,application/json" style="display:none;" />
         <div class="section-label section-gap">姿势文件（当前人偶）</div>
         <div class="grid-2">
           <button class="mini-btn btn-pad" id="btn-save-pose-json">导出姿势 JSON</button>
           <button class="mini-btn btn-pad" id="btn-load-pose-json">导入姿势 JSON</button>
         </div>
         <input type="file" id="file-pose-json" accept=".json" style="display:none;" />
-        <div class="card-sub hint">每次修改都会自动保存在本机浏览器，下次打开自动恢复。</div>
+        <div class="card-sub hint" id="project-hint">每次修改都会自动保存到当前工程（本机浏览器）；打开应用时先显示全部工程。</div>
       </div>
 
       <!-- Bottom-Center Floating Context Bar (Joint / Whole Figure / Prop / Hand Focus) -->
@@ -280,6 +303,7 @@
             <button id="btn-joint-gizmo" class="mini-btn" style="display:none;" title="在视口显示/隐藏三色旋转环 (R)">旋转环 <kbd>R</kbd></button>
             <button id="btn-pelvis-mode" class="mini-btn" style="display:none;" title="拖动骨盆方框时：移动重心 / 旋转骨盆">拖动：旋转</button>
             <button id="btn-joint-pin" class="mini-btn" style="display:none;" title="钉住后，拖动其他关节时这只手/脚保持不动（也可双击关节点切换）">钉住</button>
+            <button id="btn-joint-touch" class="mini-btn" style="display:none;" title="再点视口里的任意表面（另一个人偶、自己身上、道具、地面），手掌 / 脚底贴上去">触碰表面…</button>
             <button id="btn-joint-hand-focus" class="mini-btn" style="display:none;" title="聚焦手部并显示 15 个指节控制点">调整手指</button>
             <button id="btn-joint-hand-props" class="mini-btn" style="display:none;" title="打开道具面板，选一件拿在这只手上">手持道具</button>
           </div>
@@ -291,6 +315,7 @@
           </div>
           <div class="tool-group">
             <button id="btn-obj-ground" class="mini-btn" style="display:none;">贴地</button>
+            <button id="btn-obj-sit" class="mini-btn" style="display:none;" title="让当前人偶坐到这件道具上（未在坐姿时先套用自然坐姿）">坐上来</button>
             <button id="btn-obj-dup" class="mini-btn" style="display:none;" title="复制这个人偶：服装、姿势、朝向、身高/头身比、手持道具都保留 (Ctrl+D)">复制 <kbd>Ctrl+D</kbd></button>
             <button id="btn-obj-vis" class="mini-btn" style="display:none;">隐藏</button>
             <button id="btn-obj-delete" class="mini-btn danger" style="display:none;">删除</button>
@@ -519,6 +544,7 @@
                   <button class="mini-btn" id="btn-prop-scale">缩放</button>
                   <button class="mini-btn" id="btn-prop-ground">贴地</button>
                 </div>
+                <button class="mini-btn btn-pad" id="btn-prop-sit" style="display:none;" title="让当前人偶坐到这件道具上：朝向跟随道具正面，臀部落在坐面上">让当前人偶坐上来</button>
                 <div class="grid-4" id="prop-color-grid"></div>
                 <div class="grid-2">
                   <button class="mini-btn btn-pad" id="btn-prop-vis">隐藏道具</button>
@@ -709,6 +735,26 @@
                 <span>三分法构图线</span>
                 <input type="checkbox" id="chk-thirds" />
               </label>
+              <label class="toggle-row" title="由当前镜头算出的视平线（地平线）：转镜头、换焦距时实时跟着变；同时显示镜头高度相对人偶身高的位置">
+                <span>视平线（地平线）</span>
+                <input type="checkbox" id="chk-horizon" />
+              </label>
+              <div class="toggle-row" title="透视消失点放射线：两点 = 两个水平方向；三点 = 再加竖直方向（俯拍 / 仰拍时出现）。不会被导出">
+                <span>消失点辅助线</span>
+              </div>
+              <div class="grid-3 seg" id="vp-mode-grid">
+                <button class="mini-btn active" data-vp="off">关</button>
+                <button class="mini-btn" data-vp="two">两点</button>
+                <button class="mini-btn" data-vp="three">三点</button>
+              </div>
+              <div class="grid-2 seg" id="vp-ref-grid" title="消失点方向按地面网格（世界坐标）还是按当前人偶的朝向">
+                <button class="mini-btn active" data-vpref="world">按地面网格</button>
+                <button class="mini-btn" data-vpref="figure">按人偶朝向</button>
+              </div>
+              <div class="slider-row" id="vp-density-row">
+                <div class="slider-head"><span>放射线密度</span><span id="val-vp-density">12</span></div>
+                <input type="range" id="rng-vp-density" min="4" max="32" step="1" value="12" />
+              </div>
               <div class="toggle-row">
                 <span>参考照片叠加（不会被导出）</span>
               </div>

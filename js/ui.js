@@ -26,7 +26,11 @@ export class StudioUI {
     history,
     captureSnapshot,
     applySnapshot,
+    guides = null,
+    contact = null,
   }) {
+    this.guides = guides;
+    this.contact = contact;
     this.studioScene = studioScene;
     this.lighting = lighting;
     this.mannequinMgr = mannequinMgr;
@@ -61,6 +65,39 @@ export class StudioUI {
     this._bindDrawingAids();
     this._bindViewTools();
     this._bindHistory();
+  }
+
+  // 透视辅助线（v10.5）：视平线 + 消失点放射线（js/perspective_guides.js）
+  _bindPerspectiveGuides() {
+    if (!this.guides) return;
+    const g = this.guides;
+    document.getElementById('chk-horizon').addEventListener('change', (e) => g.setState({ horizon: e.target.checked }));
+    document.querySelectorAll('#vp-mode-grid [data-vp]').forEach((btn) =>
+      btn.addEventListener('click', () => g.setState({ vpMode: btn.dataset.vp }) || this.syncPerspectiveGuides())
+    );
+    document.querySelectorAll('#vp-ref-grid [data-vpref]').forEach((btn) =>
+      btn.addEventListener('click', () => g.setState({ reference: btn.dataset.vpref }) || this.syncPerspectiveGuides())
+    );
+    const rng = document.getElementById('rng-vp-density');
+    rng.addEventListener('input', () => {
+      g.setState({ density: Number(rng.value) });
+      this.syncPerspectiveGuides();
+    });
+    this.syncPerspectiveGuides();
+  }
+
+  syncPerspectiveGuides() {
+    if (!this.guides) return;
+    const st = this.guides.getState();
+    document.getElementById('chk-horizon').checked = !!st.horizon;
+    document.querySelectorAll('#vp-mode-grid [data-vp]').forEach((b) => b.classList.toggle('active', b.dataset.vp === st.vpMode));
+    document.querySelectorAll('#vp-ref-grid [data-vpref]').forEach((b) => b.classList.toggle('active', b.dataset.vpref === st.reference));
+    const rng = document.getElementById('rng-vp-density');
+    rng.value = st.density;
+    document.getElementById('val-vp-density').textContent = String(st.density);
+    const off = st.vpMode === 'off';
+    document.getElementById('vp-ref-grid').style.opacity = off ? '0.45' : '';
+    document.getElementById('vp-density-row').style.opacity = off ? '0.45' : '';
   }
 
   _cacheElements() {
@@ -161,6 +198,10 @@ export class StudioUI {
 
   /** Esc: close a popover first, then the side panel; returns false when there was nothing to close. */
   dismissTopmost() {
+    if (this.contact?.touchActive) {
+      this.contact.cancelTouch();
+      return true;
+    }
     const openPop = this._popoverPairs().find(([pop]) => pop?.classList.contains('open'));
     if (openPop) {
       this._closePopovers();
@@ -277,6 +318,119 @@ export class StudioUI {
       });
       grid.appendChild(btn);
     }
+  }
+
+  // 工程（v10.5）：存档弹窗里的当前工程操作；主页本身在 js/projects.js
+  _bindProjectControls() {
+    const goHome = async () => {
+      this._closePopovers?.();
+      if (this.homeScreen) await this.homeScreen.show();
+    };
+    document.getElementById('btn-home')?.addEventListener('click', goHome);
+    document.getElementById('btn-go-home')?.addEventListener('click', goHome);
+    document.getElementById('btn-project-rename')?.addEventListener('click', async () => {
+      const s = this.projectSession;
+      if (!s?.current) return;
+      const name = prompt('工程名称', s.current.name);
+      if (name && name.trim()) await s.rename(s.current.id, name.trim());
+    });
+    document.getElementById('btn-project-saveas')?.addEventListener('click', async () => {
+      const s = this.projectSession;
+      if (!s) return;
+      const base = s.current ? `${s.current.name} 副本` : '';
+      const name = prompt('新工程名称', base);
+      if (name === null) return;
+      await s.create({ name: name.trim() || undefined, snapshot: this.captureSnapshot(), view: null, keepView: true });
+      this.showToast(`已另存为新工程：${s.current.name}`);
+    });
+    document.getElementById('btn-project-export')?.addEventListener('click', async () => {
+      const s = this.projectSession;
+      if (!s?.current) {
+        this.showToast('还没有打开工程：先回主页新建或打开一个');
+        return;
+      }
+      const obj = await s.exportFile(s.current.id);
+      if (obj) {
+        const { downloadJSON } = await import('./projects.js');
+        downloadJSON(obj, s.current.name);
+        this.showToast('已导出工程文件');
+      }
+    });
+    const fileInput = document.getElementById('file-project-json');
+    document.getElementById('btn-project-import')?.addEventListener('click', () => fileInput?.click());
+    fileInput?.addEventListener('change', async () => {
+      const file = fileInput.files && fileInput.files[0];
+      fileInput.value = '';
+      if (!file || !this.projectSession) return;
+      try {
+        const meta = await this.projectSession.importFile(JSON.parse(await file.text()), file.name.replace(/\.json$/i, ''));
+        await this.projectSession.open(meta.id);
+        this._closePopovers?.();
+        this.showToast(`已导入并打开：${meta.name}`);
+      } catch (err) {
+        this.showToast(`导入失败：${err.message}`);
+      }
+    });
+    this.syncProjectInfo(null);
+  }
+
+  syncProjectInfo(meta) {
+    const el = document.getElementById('project-name');
+    if (el) el.textContent = meta ? meta.name : '未打开工程（调试模式不自动保存）';
+    const rn = document.getElementById('btn-project-rename');
+    if (rn) rn.disabled = !meta;
+    const ex = document.getElementById('btn-project-export');
+    if (ex) ex.disabled = !meta;
+  }
+
+  // 接触与放置（v10.5，js/contact.js）
+  _bindContactTools() {
+    const c = this.contact;
+    if (!c) return;
+    const sit = () => {
+      const prop = this.propMgr?.getSelectedProp();
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (!prop || !fig) return;
+      const r = c.sitOnProp(fig, prop);
+      this.showToast(r.message);
+      if (r.ok) {
+        this.history.push(this.captureSnapshot());
+        this.joints.selectWholeFigure(fig.id);
+        this.syncJointBar();
+      }
+    };
+    document.getElementById('btn-obj-sit')?.addEventListener('click', sit);
+    document.getElementById('btn-prop-sit')?.addEventListener('click', sit);
+
+    const btnTouch = document.getElementById('btn-joint-touch');
+    btnTouch?.addEventListener('click', () => {
+      if (c.touchActive) {
+        c.cancelTouch();
+        return;
+      }
+      const fig = this.mannequinMgr.getActiveFigure();
+      const bone = this.joints.selectedBoneName;
+      const ok = c.startTouch(fig, bone, (r) => {
+        btnTouch.classList.remove('active');
+        if (!r) {
+          this.showToast('已取消触碰');
+          return;
+        }
+        this.showToast(r.message);
+        if (r.ok) {
+          this.history.push(this.captureSnapshot());
+          this.syncJointBar();
+        }
+      });
+      if (ok) {
+        btnTouch.classList.add('active');
+        const what = bone.startsWith('hand') ? '手掌' : '脚底';
+        this.showToast(`点击要让${what}贴上去的位置（人偶身体 / 道具 / 地面）· Esc 取消`);
+      }
+    });
+
+    const chkCom = document.getElementById('chk-com');
+    chkCom?.addEventListener('change', () => c.setComVisible(chkCom.checked));
   }
 
   _buildSceneSlots() {
@@ -522,6 +676,9 @@ export class StudioUI {
     document.getElementById('chk-thirds').addEventListener('change', (e) => {
       document.getElementById('thirds-overlay').classList.toggle('show', e.target.checked);
     });
+    this._bindPerspectiveGuides();
+    this._bindProjectControls();
+    this._bindContactTools();
 
     // Whole-pose actions (姿势 panel; reset is also in the whole-figure context bar)
     document.getElementById('btn-snap-ground').addEventListener('click', () => {
@@ -753,8 +910,16 @@ export class StudioUI {
           this.joints.transformControls.visible = false;
           this.mannequinMgr.setSelectionHighlightSuppressed(true);
           this.lighting.setGizmoVisible(false);
+          this.contact?.setHelpersHidden(true);
+          if (this.guides) {
+            this.guides.hiddenForExport = true;
+          }
         },
         restoreHelpers: () => {
+          this.contact?.setHelpersHidden(false);
+          if (this.guides) {
+            this.guides.hiddenForExport = false;
+          }
           this.joints.setHandlesVisible(prevHandles);
           this.joints.setGizmoVisible(prevGizmo);
           this.joints.transformControls.visible = prevTC;
@@ -997,6 +1162,10 @@ export class StudioUI {
       this.btnJointHandProps.style.display = 'none';
       this.btnPelvisMode.style.display = 'none';
       this.btnJointPin.style.display = 'none';
+      const bt = document.getElementById('btn-joint-touch');
+      if (bt) bt.style.display = 'none';
+      const bs = document.getElementById('btn-obj-sit');
+      if (bs) bs.style.display = 'none';
       this.btnJointReset.style.display = 'none';
       this.btnJointMirror.style.display = 'none';
       this.btnBodyFlip.style.display = 'none';
@@ -1057,6 +1226,8 @@ export class StudioUI {
         this.btnObjRotate.classList.toggle('active', this.joints.propTransformMode === 'rotate');
         this.btnObjScale.classList.toggle('active', this.joints.propTransformMode === 'scale');
         this.btnObjGround.style.display = 'inline-block';
+        const bs = document.getElementById('btn-obj-sit');
+        if (bs && this.contact?.isSittable(prop)) bs.style.display = 'inline-block';
       }
       if (this.btnObjVis) {
         this.btnObjVis.style.display = 'inline-block';
@@ -1121,6 +1292,11 @@ export class StudioUI {
 
     const pinnable = !!(def && def.pinnable);
     this.btnJointPin.style.display = pinnable ? 'inline-block' : 'none';
+    const btnTouch = document.getElementById('btn-joint-touch');
+    if (btnTouch) {
+      btnTouch.style.display = this.contact && /^(hand|foot)_[lr]$/.test(boneName || '') ? 'inline-block' : 'none';
+      btnTouch.classList.toggle('active', !!this.contact?.touchActive);
+    }
     const pinned = pinnable && !!this.joints.pins[boneName];
     this.btnJointPin.textContent = pinned ? '已钉住 ✓' : '钉住';
     this.btnJointPin.classList.toggle('active', pinned);
@@ -1662,6 +1838,8 @@ export class StudioUI {
       const b = document.getElementById(bid);
       if (b) b.style.display = holdable || sel.attachTo ? '' : 'none';
     }
+    const btnSit = document.getElementById('btn-prop-sit');
+    if (btnSit) btnSit.style.display = this.contact?.isSittable(sel) && !sel.attachTo ? '' : 'none';
     document.getElementById('btn-prop-move').classList.toggle('active', this.joints.propTransformMode === 'translate');
     document.getElementById('btn-prop-rotate').classList.toggle('active', this.joints.propTransformMode === 'rotate');
     document.getElementById('btn-prop-scale').classList.toggle('active', this.joints.propTransformMode === 'scale');

@@ -904,6 +904,17 @@ input[type="range"] {
   color: #fff;
 }
 
+/* Perspective guides: horizon + vanishing point rays (js/perspective_guides.js) */
+#perspective-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 4;
+  display: none;
+}
+
 /* Rule-of-thirds composition overlay */
 #thirds-overlay {
   position: absolute;
@@ -1270,4 +1281,231 @@ input[type="range"] {
   .rail-btn {
     padding: 8px 0;
   }
+}
+
+/* ---------- v10.5 工程主页（js/projects.js） ---------- */
+#btn-home {
+  top: 18px;
+  left: 74px;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+}
+
+#home-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: none;
+  overflow-y: auto;
+  background:
+    radial-gradient(1200px 600px at 20% -10%, rgba(82, 160, 255, 0.28), transparent 60%),
+    linear-gradient(180deg, #1b2230 0%, #141922 100%);
+  color: var(--hud-text);
+  font-family: var(--font-sans);
+}
+
+#home-screen.show {
+  display: block;
+}
+
+#home-screen.busy {
+  cursor: progress;
+}
+
+#home-screen.busy .home-grid {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.home-inner {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 36px 28px 60px;
+}
+
+.home-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 24px;
+}
+
+.home-header h1 {
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.home-sub {
+  color: var(--hud-muted);
+  font-size: 13px;
+  margin-top: 6px;
+}
+
+.home-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.home-note {
+  background: rgba(241, 198, 60, 0.14);
+  border: 1px solid rgba(241, 198, 60, 0.4);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  margin-bottom: 18px;
+}
+
+.home-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 18px;
+}
+
+.home-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  background: var(--panel-card);
+  border: 1px solid var(--hud-border);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.home-card:hover,
+.home-card:focus-visible {
+  transform: translateY(-2px);
+  border-color: var(--accent-cyan);
+  background: var(--panel-card-hover);
+  outline: none;
+}
+
+.home-card.current {
+  border-color: rgba(82, 242, 255, 0.6);
+}
+
+.home-thumb {
+  aspect-ratio: 16 / 10;
+  background: linear-gradient(180deg, #4a86d6 0%, #a9cdf3 58%, #e6edf6 58%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.home-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.home-new .home-thumb {
+  background: rgba(255, 255, 255, 0.04);
+  border-bottom: 1px dashed var(--hud-border);
+}
+
+.home-plus {
+  font-size: 48px;
+  color: var(--accent-cyan);
+  line-height: 1;
+}
+
+.home-nothumb {
+  font-size: 12px;
+  color: rgba(20, 30, 50, 0.7);
+  background: rgba(255, 255, 255, 0.6);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.home-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px 12px;
+}
+
+.home-name {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.home-time {
+  font-size: 12px;
+  color: var(--hud-muted);
+}
+
+.home-card-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.home-card:hover .home-card-actions,
+.home-card:focus-within .home-card-actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .home-card-actions {
+    opacity: 1;
+  }
+}
+
+.home-act {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--hud-border);
+  background: rgba(20, 24, 34, 0.82);
+  color: var(--hud-text);
+  cursor: pointer;
+}
+
+.home-act:hover {
+  border-color: var(--accent-cyan);
+}
+
+.home-act.danger:hover {
+  border-color: #ff6b6b;
+  color: #ffb3b3;
+}
+
+.project-current {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.project-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* v10.5 触碰表面：等待点选时的十字光标 */
+#webgl-canvas.touch-picking {
+  cursor: crosshair;
 }
