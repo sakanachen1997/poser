@@ -132,7 +132,7 @@
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l8.5 4.7v9.6L12 21.5l-8.5-4.7V7.2z" /><path d="M3.5 7.2L12 12l8.5-4.8M12 12v9.5" /></svg>
           <span>道具</span>
         </button>
-        <button class="rail-btn" data-tab="lighting" role="tab" title="灯光：预设、主光、辅光、附加光源">
+        <button class="rail-btn" data-tab="lighting" role="tab" title="灯光：主光、辅光、附加光源">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4" /><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.5 1.1 1.3 1.1 2.2h5c0-.9.4-1.7 1.1-2.2A6 6 0 0 0 12 3z" /></svg>
           <span>灯光</span>
         </button>
@@ -311,6 +311,9 @@
             <button id="btn-pelvis-mode" class="mini-btn" style="display:none;" title="拖动骨盆方框时：移动重心 / 旋转骨盆">拖动：旋转</button>
             <button id="btn-joint-pin" class="mini-btn" style="display:none;" title="钉住后，拖动其他关节时这只手/脚保持不动（也可双击关节点切换）">钉住</button>
             <button id="btn-joint-touch" class="mini-btn" style="display:none;" title="再点视口里的任意表面（另一个人偶、自己身上、道具、地面），手掌 / 脚底贴上去并锁定接触">触碰表面…</button>
+            <span id="touch-mode-seg" class="touch-mode-seg" style="display:none;" title="手用哪个部位去碰：掌根（手指抬起）/ 掌心（贴平）/ 指尖（手指斜着点上去）。已锁定的手点这里 = 在原接触点换一种方式">
+              <button class="mini-btn" data-touch-mode="heel">掌根</button><button class="mini-btn" data-touch-mode="palm">掌心</button><button class="mini-btn" data-touch-mode="tips">指尖</button>
+            </span>
             <button id="btn-joint-unlock" class="mini-btn contact-unlock-btn" style="display:none;" title="解除这只手 / 脚的接触锁定（之后不再跟随目标）">解除接触</button>
             <button id="btn-joint-hand-focus" class="mini-btn" style="display:none;" title="聚焦手部并显示 15 个指节控制点">调整手指</button>
             <button id="btn-joint-hand-props" class="mini-btn" style="display:none;" title="打开道具面板，选一件拿在这只手上">手持道具</button>
@@ -361,9 +364,12 @@
       <div id="studio-drawer" class="glass-popover hud-fadeable" role="tabpanel">
         <div class="drawer-header">
           <span id="drawer-title">人偶</span>
-          <button id="btn-drawer-close" class="icon-close" title="关闭面板 (Esc)" aria-label="关闭面板">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
-          </button>
+          <span class="drawer-header-tools">
+            <button id="btn-drawer-opacity" class="icon-close drawer-opacity-btn" title="面板底色透明度（点击切换）" aria-label="面板透明度">65%</button>
+            <button id="btn-drawer-close" class="icon-close" title="关闭面板 (Esc)" aria-label="关闭面板">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+            </button>
+          </span>
         </div>
         <div class="drawer-body">
           <!-- 人偶: who is in the scene, then the active figure's model / outfit / body -->
@@ -582,11 +588,6 @@
 
           <!-- 灯光 -->
           <div class="drawer-pane" data-pane="lighting">
-            <section class="panel-section">
-              <div class="section-label">打光预设</div>
-              <div class="grid-2" id="light-preset-grid"></div>
-            </section>
-
             <section class="panel-section">
               <label class="toggle-row section-toggle" title="关闭后只剩环境天光、辅光和附加光源，适合只用点光源 / 聚光灯打光">
                 <span>主光（平行光）</span>

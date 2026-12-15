@@ -141,6 +141,15 @@ export function skinnedVertexWorld(mesh, index, out = new THREE.Vector3()) {
 const LIMB_OF_END = { hand_l: 'arm_l', hand_r: 'arm_r', foot_l: 'leg_l', foot_r: 'leg_r' };
 const LIMB_ROOT_OF_END = { hand_l: 'upperarm_l', hand_r: 'upperarm_r', foot_l: 'thigh_l', foot_r: 'thigh_r' };
 const END_LABEL = { hand_l: '左手', hand_r: '右手', foot_l: '左脚', foot_r: '右脚' };
+/**
+ * 手的三种触碰方式（v10.10）：接触点都用射线打在手部皮肤上求出（不是骨骼附近的估计点），lift = 贴合时手指相对表面
+ * 抬起的角度（掌根），pitch = 指尖方式下手掌轴线插向表面的角度。不给方式 = v10.5 的掌心点（皮肤内约 5 mm + 4 mm 间隙），保留给旧调用。
+ */
+export const TOUCH_MODES = {
+  heel: { label: '掌根', t: 0.15, lift: 22 },
+  palm: { label: '掌心', t: 0.68, lift: 0 },
+  tips: { label: '指尖', pitch: 30 },
+};
 /** 骨骼名 → 身体部位（接触列表里显示目标位置）。 */
 function regionLabel(boneName) {
   if (!boneName) return '身体';
@@ -299,7 +308,7 @@ export class ContactTools {
     // 触碰时手背贴到对方身上、手腕拧成怪姿势。旋向与手指弯曲无关，指根位置也不随手指动作变化。
     if (side === 'r') palm.negate();
     const palmCenter = h.clone().lerp(m, 0.55).addScaledVector(palm, width * 0.28);
-    return { fingers, thumb, palm, palmCenter };
+    return { fingers, thumb, palm, palmCenter, width };
   }
 
   // ------------------------------------------------------------------ 1. 坐到道具上
@@ -429,9 +438,9 @@ export class ContactTools {
     return !!this.touch;
   }
 
-  startTouch(fig, boneName, onDone) {
+  startTouch(fig, boneName, onDone, mode = null) {
     if (!fig || !['hand_l', 'hand_r', 'foot_l', 'foot_r'].includes(boneName)) return false;
-    this.touch = { fig, bone: boneName, onDone };
+    this.touch = { fig, bone: boneName, onDone, mode };
     this.studioScene.canvas.classList.add('touch-picking');
     return true;
   }
@@ -463,11 +472,11 @@ export class ContactTools {
         if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return; // 转镜头，不算点选
         e.stopImmediatePropagation();
         const hit = this.pickSurface(e.clientX, e.clientY, this.touch.fig, this.touch.bone);
-        const { fig, bone, onDone } = this.touch;
+        const { fig, bone, onDone, mode } = this.touch;
         this.touch = null;
         canvas.classList.remove('touch-picking');
         let result = null;
-        if (hit) result = this.touchAndLock(fig, bone, hit);
+        if (hit) result = this.touchAndLock(fig, bone, hit, mode);
         if (onDone) onDone(result || { ok: false, message: '没有点到表面' });
       },
       true
@@ -553,19 +562,26 @@ export class ContactTools {
     };
   }
 
+  /** 锁骨节律记录（joints._applyClavicleRhythm）要和锁骨一起存 / 取，否则恢复后两者对不上，下一次 IK 会算错。 */
+  _saveRhythm(fig) {
+    const r = fig._clavRhythm;
+    return r ? Object.fromEntries(Object.entries(r).map(([k, q]) => [k, q.clone()])) : undefined;
+  }
+
   _savePose(fig) {
-    const out = {};
-    for (const [k, b] of Object.entries(fig.bones)) out[k] = [b.quaternion.clone(), b.position.clone()];
+    const out = { bones: {}, rhythm: this._saveRhythm(fig) };
+    for (const [k, b] of Object.entries(fig.bones)) out.bones[k] = [b.quaternion.clone(), b.position.clone()];
     return out;
   }
 
   _restorePose(fig, saved) {
-    for (const [k, [q, p]] of Object.entries(saved)) {
+    for (const [k, [q, p]] of Object.entries(saved.bones)) {
       const b = fig.bones[k];
       if (!b) continue;
       b.quaternion.copy(q);
       b.position.copy(p);
     }
+    fig._clavRhythm = this._saveRhythm({ _clavRhythm: saved.rhythm });
     this.mannequinMgr.updateTwistBones(fig);
     fig.rootGroup.updateMatrixWorld(true);
   }
@@ -587,7 +603,7 @@ export class ContactTools {
    *   会自动换成手腕能做到的朝向，而不是硬拧到一半。
    * 脚：脚底法线用静止姿势的世界向上换算到脚骨局部坐标；踝关节在脚底以上约 0.05 H。
    */
-  placeLimbOn(fig, boneName, point, normal, label = '表面') {
+  placeLimbOn(fig, boneName, point, normal, label = '表面', { mode = null } = {}) {
     const isHand = boneName.startsWith('hand');
     const n = normal.clone().normalize();
     const scale = fig.rootGroup.scale.y || 1;
@@ -618,6 +634,15 @@ export class ContactTools {
     const side = boneName.slice(-1);
     const frame0 = this._palmFrame(fig, side);
     if (!frame0) return { ok: false, message: '找不到手指骨骼' };
+    const spec = TOUCH_MODES[mode] || null;
+    const part = spec ? spec.label : '手';
+    // 接触点、接触处的手外法线 cn、手指方向：在当前姿势下求一次，换到手骨局部（贴合时手指不动，手是刚体）
+    const tp = this._handTouchPoint(fig, side, mode);
+    if (!tp) return { ok: false, message: '找不到手指骨骼' };
+    const q0inv = bone.getWorldQuaternion(new THREE.Quaternion()).invert();
+    const ptLocal = bone.worldToLocal(tp.point.clone());
+    const cnLocal = tp.cn.clone().applyQuaternion(q0inv);
+    const fLocal = tp.fingers.clone().applyQuaternion(q0inv);
     const start = this._savePose(fig);
     const Pt = n.clone().negate();
     // 表面内的手指方向候选
@@ -630,51 +655,150 @@ export class ContactTools {
       const a = (i * Math.PI) / 4;
       cands.push(cur.clone().multiplyScalar(Math.cos(a)).addScaledVector(v, Math.sin(a)));
     }
-    const basis = (f, pDir) => {
-      const x = f.clone().normalize();
-      const z = pDir.clone().addScaledVector(x, -pDir.dot(x)).normalize();
+    // z 轴严格取接触法线，x 轴取手指方向在垂直面内的分量（指尖方式两者成 45°，不能反过来正交化）
+    const basis = (zDir, xHint) => {
+      const z = zDir.clone().normalize();
+      const x = xHint.clone().addScaledVector(z, -xHint.dot(z)).normalize();
       const y = new THREE.Vector3().crossVectors(z, x);
       return new THREE.Matrix4().makeBasis(x, y, z);
     };
-    const surfaceOffset = 0.004 * scale;
+    const surfaceOffset = (spec ? 0.0015 : 0.004) * scale;
     const goal = point.clone().addScaledVector(n, surfaceOffset);
     let best = null;
+    const tried = [];
     for (let ci = 0; ci < cands.length; ci++) {
       this._restorePose(fig, start);
       const Ft = cands[ci];
       const corr = new THREE.Vector3();
+      let lastQ = null;
       for (let it = 0; it < 4; it++) {
-        // 以当前手的掌心坐标为起点，求把它转到（Ft, -n）的世界朝向
-        const fr = this._palmFrame(fig, side);
+        // 以当前手的朝向为起点，求把（手指, 接触法线）转到（Ft, -n）的世界朝向
         const curQ = bone.getWorldQuaternion(new THREE.Quaternion());
-        const R = new THREE.Quaternion().setFromRotationMatrix(basis(Ft, Pt).multiply(basis(fr.fingers, fr.palm).transpose()));
+        const cnW = cnLocal.clone().applyQuaternion(curQ);
+        const fW = fLocal.clone().applyQuaternion(curQ);
+        const R = new THREE.Quaternion().setFromRotationMatrix(basis(Pt, Ft).multiply(basis(cnW, fW).transpose()));
         const desiredQ = R.multiply(curQ);
-        const offLocal = fr.palmCenter.clone().sub(bone.getWorldPosition(_v)).applyQuaternion(curQ.clone().invert());
-        const wrist = goal.clone().sub(offLocal.applyQuaternion(desiredQ)).sub(corr);
+        lastQ = desiredQ.clone();
+        const wrist = goal.clone().sub(ptLocal.clone().applyQuaternion(desiredQ)).sub(corr);
         this._ikTo(fig, boneName, wrist);
         this._setBoneWorldQuat(fig, boneName, desiredQ, true);
         fig.rootGroup.updateMatrixWorld(true);
-        // 手腕被限位夹住后掌心偏了：把残差加回腕目标再解一次
-        const after = this._palmFrame(fig, side);
-        corr.add(after.palmCenter.clone().sub(goal));
+        // 手腕被限位夹住后接触点偏了：把残差加回腕目标再解一次
+        corr.add(bone.localToWorld(ptLocal.clone()).sub(goal));
       }
-      const fr = this._palmFrame(fig, side);
-      const posErr = fr.palmCenter.distanceTo(goal);
-      const facing = fr.palm.dot(Pt);
+      const posErr = bone.localToWorld(ptLocal.clone()).distanceTo(goal);
+      const facing = cnLocal.clone().applyQuaternion(bone.getWorldQuaternion(new THREE.Quaternion())).dot(Pt);
       const keep = (1 - Ft.dot(cur)) * 0.5; // 0..1，偏离原来手指方向的程度
       const score = (posErr / scale) * 20 + (1 - facing) + keep * 0.15;
-      if (!best || score < best.score) best = { score, posErr, facing, pose: this._savePose(fig) };
+      const r = { score, posErr, facing, keep, Q: lastQ, pose: this._savePose(fig) };
+      tried.push(r);
+      if (!best || score < best.score) best = r;
+    }
+    // 手腕限位挡住时只调手腕不够（指尖离腕约 20 cm，差十几度就偏几厘米；推墙时掌心也够不到）：对得分最好的
+    // 几个方向再用接触锁定的求解（肘向搜索 + 手指在表面内转一点）在同一目标上解一次
+    if (best.posErr > 0.003 * scale || best.facing < 0.9) {
+      tried.sort((a, b) => a.score - b.score);
+      for (const r of tried.slice(0, mode === 'tips' ? tried.length : 3)) {
+        this._restorePose(fig, r.pose);
+        const tmp = { bone: boneName, limbPt: ptLocal.toArray(), relQ: r.Q.toArray(), gap: surfaceOffset, target: { kind: 'fixed', p: point.toArray(), n: n.toArray() } };
+        this._solveContact(fig, tmp);
+        fig.rootGroup.updateMatrixWorld(true);
+        const posErr = bone.localToWorld(ptLocal.clone()).distanceTo(goal);
+        const facing = cnLocal.clone().applyQuaternion(bone.getWorldQuaternion(new THREE.Quaternion())).dot(Pt);
+        const score = (posErr / scale) * 20 + (1 - facing) + r.keep * 0.15;
+        if (score < best.score) best = { score, posErr, facing, pose: this._savePose(fig) };
+      }
     }
     this._restorePose(fig, best.pose);
     this._finishPlace(fig);
-    const res = { ok: true, reached: best.posErr, facing: best.facing };
+    // 接触点换到承载它的骨骼（指尖 = 中指末节）的局部坐标，锁定时用
+    const carrier = fig.bones[tp.carrier] || bone;
+    const place = {
+      mode: spec ? mode : null,
+      carrier: carrier.name,
+      local: carrier.worldToLocal(bone.localToWorld(ptLocal.clone())).toArray(),
+      gap: surfaceOffset,
+    };
+    const res = { ok: true, reached: best.posErr, facing: best.facing, place };
     if (best.posErr > 0.04 * scale) {
-      return { ...res, partial: true, message: `手够不到${label}（差 ${(best.posErr * 100).toFixed(0)} cm）：已尽量伸过去，可以移动人偶再试` };
+      return { ...res, partial: true, message: `${part}够不到${label}（差 ${(best.posErr * 100).toFixed(0)} cm）：已尽量伸过去，可以移动人偶再试` };
     }
     if (best.facing < 0.75) {
-      return { ...res, partial: true, message: `手已碰到${label}，但手腕转到极限，掌心没能完全贴平（可调整肘部或身体朝向后再试）` };
+      const what2 = spec ? `${part}没能完全对准表面` : '掌心没能完全贴平';
+      return { ...res, partial: true, message: `${part}已碰到${label}，但手腕转到极限，${what2}（可调整肘部或身体朝向后再试）` };
     }
-    return { ...res, message: `手已贴到${label}` };
+    return { ...res, message: `${part}已贴到${label}` };
+  }
+
+  /**
+   * 手在某种触碰方式下的接触点（世界坐标，在皮肤上）、接触处的手外法线 cn、手指方向、承载接触点的骨骼。
+   * 掌根 / 掌心：沿「手腕 → 中指根」轴取 t，从掌心一侧往回打射线，只认手掌本身的三角形（studio 模型放松时拇指
+   *   盖在掌面上，先打到的是拇指）；掌根的 cn 往手腕方向倾 lift 度，贴合后手指抬离表面。
+   * 指尖：中指末节；沿指骨方向从外往回打射线量出指尖长度，再在「指尖 + 指腹」的 45° 方向上取皮肤点。
+   *   接触点挂在末节骨骼上，之后改手势，接触点跟着手指走。
+   */
+  _handTouchPoint(fig, side, mode) {
+    const fr = this._palmFrame(fig, side);
+    if (!fr) return null;
+    const handName = `hand_${side}`;
+    const spec = TOUCH_MODES[mode];
+    if (!spec) return { carrier: handName, point: fr.palmCenter.clone(), cn: fr.palm.clone(), fingers: fr.fingers.clone() };
+    const scale = fig.rootGroup.scale.y || 1;
+    const names = Object.keys(fig.bones);
+    const find = (re) => names.find((nm) => re.test(nm) && nm.endsWith(`_${side}`));
+    const wp = (nm) => fig.bones[nm].getWorldPosition(new THREE.Vector3());
+    const mesh = fig.skinnedMesh;
+    fig.rootGroup.updateMatrixWorld(true);
+    mesh.boundingSphere = null; // 蒙皮网格的包围球按当时姿势缓存，手动过之后射线可能被它挡掉
+    const rc = new THREE.Raycaster();
+    const cast = (origin, dir, okBone) => {
+      rc.set(origin, dir.clone().normalize());
+      rc.far = 0.3 * scale;
+      for (const h of rc.intersectObject(mesh, false)) {
+        if (h.face && okBone(this._dominantBone(mesh, [h.face.a, h.face.b, h.face.c])?.name || '')) return this._hitInfo(h, rc.ray, '', { kind: 'figure', fig }).point;
+      }
+      return null;
+    };
+    if (mode !== 'tips') {
+      const h = wp(handName);
+      const L = h.distanceTo(wp(find(/^middle_01/)));
+      const a = h.addScaledVector(fr.fingers, spec.t * L);
+      const point =
+        cast(a.clone().addScaledVector(fr.palm, 0.12 * scale), fr.palm.clone().negate(), (nm) => nm === handName) ||
+        a.clone().addScaledVector(fr.palm, fr.width * 0.4);
+      const lift = THREE.MathUtils.degToRad(spec.lift);
+      const cn = fr.palm.clone().multiplyScalar(Math.cos(lift)).addScaledVector(fr.fingers, -Math.sin(lift)).normalize();
+      return { carrier: handName, point, cn, fingers: fr.fingers.clone() };
+    }
+    // 指尖：手掌轴线朝表面压下 pitch 度（与手指弯曲无关：studio_female 放松时手指微微反翘，按指骨方向定倾角
+    // 会要求手几乎竖着点下去，手腕做不到）；接触点 = 中指末节皮肤在这个方向上最突出的点（支撑点，DQS 蒙皮后）
+    const n3 = find(/^middle_03/);
+    if (!n3) return null;
+    const pitch = THREE.MathUtils.degToRad(spec.pitch);
+    const cn = fr.palm.clone().multiplyScalar(Math.cos(pitch)).addScaledVector(fr.fingers, Math.sin(pitch)).normalize();
+    const bi = mesh.skeleton.bones.indexOf(fig.bones[n3]);
+    const si = mesh.geometry.attributes.skinIndex;
+    const sw = mesh.geometry.attributes.skinWeight;
+    const v = new THREE.Vector3();
+    const pts = [];
+    for (let i = 0; i < si.count; i++) {
+      let w = 0;
+      for (let k = 0; k < 4; k++) if (si.getComponent(i, k) === bi) w += sw.getComponent(i, k);
+      if (w < 0.5) continue;
+      skinnedVertexWorld(mesh, i, v);
+      pts.push([v.dot(cn), v.clone()]);
+    }
+    let point;
+    if (pts.length) {
+      pts.sort((x, y) => y[0] - x[0]);
+      // 最突出的几个顶点取平均，并放回到最突出的那一层上（免得单个顶点的网格噪声）
+      const top = pts.slice(0, Math.min(4, pts.length));
+      point = top.reduce((acc, [, p]) => acc.add(p), new THREE.Vector3()).multiplyScalar(1 / top.length);
+      point.addScaledVector(cn, top[0][0] - point.dot(cn));
+    } else {
+      point = wp(n3).addScaledVector(cn, 0.008 * scale);
+    }
+    return { carrier: n3, point, cn, fingers: fr.fingers.clone() };
   }
 
   _finishPlace(fig) {
@@ -687,13 +811,13 @@ export class ContactTools {
 
   // ------------------------------------------------------------------ 4. 接触锁定（v10.9）
   /** 触碰（贴合）并锁定：这只手 / 脚原来的锁定先解除；贴合成功后锁到点中的人偶 / 道具 / 地面。 */
-  touchAndLock(fig, boneName, hit) {
+  touchAndLock(fig, boneName, hit, mode = null) {
     this.unlockContact(fig, boneName, { silent: true });
     const check = this._lockAllowed(fig, boneName, hit);
-    const result = this.placeLimbOn(fig, boneName, hit.point, hit.normal, hit.label);
+    const result = this.placeLimbOn(fig, boneName, hit.point, hit.normal, hit.label, { mode: boneName.startsWith('hand') ? mode : null });
     if (!result.ok) return result;
     if (!check.ok) return { ...result, message: `${result.message}（${check.message}，没有锁定）` };
-    const c = this.lockFromHit(fig, boneName, hit);
+    const c = this.lockFromHit(fig, boneName, hit, result.place);
     if (c) {
       this.enforceLocks({ force: true });
       result.locked = true;
@@ -858,6 +982,10 @@ export class ContactTools {
    * 做最小旋转修正（跟随皮肤，又不受单个小三角形切向抖动影响）。道具：局部坐标；地面：固定点。
    */
   _anchorFrame(t) {
+    if (t.kind === 'fixed') {
+      // 贴合时的临时目标：世界坐标的点和法线，锚点朝向 = 单位（relQ 就是世界朝向）
+      return { p: new THREE.Vector3().fromArray(t.p), n: new THREE.Vector3().fromArray(t.n).normalize(), q: new THREE.Quaternion() };
+    }
     if (t.kind === 'ground') {
       return { p: new THREE.Vector3().fromArray(t.p), n: new THREE.Vector3(0, 1, 0), q: new THREE.Quaternion() };
     }
@@ -900,29 +1028,68 @@ export class ContactTools {
   }
 
   /** 按点选结果锁定当前手 / 脚的接触（姿势已贴好）。返回接触记录。 */
-  lockFromHit(fig, boneName, hit) {
+  lockFromHit(fig, boneName, hit, place = null) {
     if (!LIMB_OF_END[boneName] || !fig.bones[boneName]) return null;
     const target = this._makeTarget(hit);
     if (!target) return null;
+    return this._lockTarget(fig, boneName, target, place);
+  }
+
+  /**
+   * 按目标锁定当前手 / 脚（姿势已贴好）。place = placeLimbOn 返回的接触点（触碰方式、承载骨骼、局部坐标、间隙）；
+   * 不给时用 v10.9 的掌心点 / 脚底点。接触点挂在手指骨骼上时记 ptBone，求解时再换回手骨局部。
+   */
+  _lockTarget(fig, boneName, target, place = null) {
     fig.rootGroup.updateMatrixWorld(true);
     const F = this._anchorFrame(target);
     if (!F) return null;
     const bone = fig.bones[boneName];
-    const limbPt = bone.worldToLocal(this._limbContactPoint(fig, boneName));
-    const relQ = F.q.clone().invert().multiply(bone.getWorldQuaternion(new THREE.Quaternion()));
     const scale = fig.rootGroup.scale.y || 1;
+    const carrier = place && fig.bones[place.carrier];
+    const limbPt = carrier ? new THREE.Vector3().fromArray(place.local) : bone.worldToLocal(this._limbContactPoint(fig, boneName));
+    const relQ = F.q.clone().invert().multiply(bone.getWorldQuaternion(new THREE.Quaternion()));
     const c = {
       id: `ct${Date.now().toString(36)}${++this._contactSeq}`,
       bone: boneName,
       limbPt: limbPt.toArray(),
       relQ: relQ.toArray(),
-      gap: boneName.startsWith('hand') ? 0.004 * scale : 0,
+      gap: place ? place.gap : boneName.startsWith('hand') ? 0.004 * scale : 0,
       target,
     };
+    if (place?.mode) c.mode = place.mode;
+    if (carrier && carrier !== bone) c.ptBone = carrier.name;
     this.unlockContact(fig, boneName, { silent: true });
     fig.contacts = [...(fig.contacts || []), c];
     this._notify();
     return c;
+  }
+
+  /** 接触点在手 / 脚骨局部坐标里的位置（挂在手指上的接触点按手指当前姿势换算）。 */
+  _contactLocal(fig, c) {
+    const v = new THREE.Vector3().fromArray(c.limbPt);
+    const pb = c.ptBone && fig.bones[c.ptBone];
+    if (!pb) return v;
+    return fig.bones[c.bone].worldToLocal(pb.localToWorld(v));
+  }
+
+  /** 已锁定的手换一种触碰方式：目标不变，按新方式在原接触点重新贴合并锁定。 */
+  changeTouchMode(fig, boneName, mode) {
+    const c = this.getContact(fig, boneName);
+    if (!c || !boneName.startsWith('hand') || !TOUCH_MODES[mode]) return null;
+    fig.rootGroup.updateMatrixWorld(true);
+    const F = this._anchorFrame(c.target);
+    if (!F) return null;
+    const target = JSON.parse(JSON.stringify(c.target, (k, v) => (k.startsWith('_') ? undefined : v)));
+    const label = target.label || '表面';
+    const result = this.placeLimbOn(fig, boneName, F.p, F.n, label, { mode });
+    if (!result.ok) return result;
+    this.unlockContact(fig, boneName, { silent: true });
+    const nc = this._lockTarget(fig, boneName, target, result.place);
+    if (nc) {
+      this.enforceLocks({ force: true });
+      result.locked = true;
+    }
+    return result;
   }
 
   getContact(fig, boneName) {
@@ -965,7 +1132,7 @@ export class ContactTools {
           const tf = this._figById(t.figId);
           where = tf === f ? `自己的${t.label}` : `${tf ? figName(tf) : '?'} 的${t.label}`;
         }
-        out.push({ fig: f, contact: c, ownerLabel: `${figName(f)} ${END_LABEL[c.bone]}`, targetLabel: where, state: c._state || null });
+        out.push({ fig: f, contact: c, ownerLabel: `${figName(f)} ${END_LABEL[c.bone]}${TOUCH_MODES[c.mode] ? `·${TOUCH_MODES[c.mode].label}` : ''}`, targetLabel: where, state: c._state || null });
       }
     }
     return out;
@@ -982,7 +1149,7 @@ export class ContactTools {
     const bone = fig.bones[c.bone];
     fig.rootGroup.updateMatrixWorld(true);
     const goal = F.p.clone().addScaledVector(F.n, c.gap);
-    const P = bone.localToWorld(new THREE.Vector3().fromArray(c.limbPt));
+    const P = bone.localToWorld(this._contactLocal(fig, c));
     const Qd = F.q.clone().multiply(new THREE.Quaternion().fromArray(c.relQ));
     const Qc = bone.getWorldQuaternion(new THREE.Quaternion());
     const nHand = F.n.clone().applyQuaternion(Qd.clone().invert());
@@ -1010,7 +1177,7 @@ export class ContactTools {
     if (!bone || !limb) return false;
     const goal = F.p.clone().addScaledVector(F.n, c.gap);
     const Qd = F.q.clone().multiply(new THREE.Quaternion().fromArray(c.relQ));
-    const limbLocal = new THREE.Vector3().fromArray(c.limbPt);
+    const limbLocal = this._contactLocal(fig, c);
     const P = bone.localToWorld(limbLocal.clone());
     const Qc = bone.getWorldQuaternion(new THREE.Quaternion());
     const phi0 = c.phi || 0;
@@ -1039,9 +1206,10 @@ export class ContactTools {
       return (r.err / scale) * 20 + r.tilt + 0.25 * r.ang + 0.1 * (Math.abs(r.d) / Math.PI);
     };
     const chain = this._chainBones(fig, limb);
-    const save = () => chain.map((b) => b.quaternion.clone());
+    const save = () => ({ q: chain.map((b) => b.quaternion.clone()), rhythm: this._saveRhythm(fig) });
     const load = (st) => {
-      chain.forEach((b, i) => b.quaternion.copy(st[i]));
+      chain.forEach((b, i) => b.quaternion.copy(st.q[i]));
+      fig._clavRhythm = this._saveRhythm({ _clavRhythm: st.rhythm });
       fig.rootGroup.updateMatrixWorld(true);
     };
     const start = save();

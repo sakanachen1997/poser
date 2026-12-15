@@ -2575,11 +2575,133 @@ async function runSelfTest(ctx) {
       if (!rf.ok || !rf.locked || v109.femalePalmFacing < 0.8 || ef.posMm > 5) {
         throw new Error(`Female palm on male shoulder: ${rf.message} facing=${v109.femalePalmFacing} err=${ef.posMm.toFixed(1)} mm`);
       }
+      // 11. v10.10 three hand touch modes on the same shoulder (female hand on male shoulder): the contact point lies on
+      //     the hand's skin (gap 1.5 mm), heel lifts the fingers off the surface, palm lies flat, tips point the fingers
+      //     into it at an angle with the point carried by the middle fingertip bone; each stays locked when the target turns
+      let worstMode = 0;
+      const lean = {};
+      for (const mode of ['heel', 'palm', 'tips']) {
+        M.resetFigurePose(Fm); // also zeroes root y / z
+        Fm.contacts = [];
+        Fm.rootGroup.position.set(-0.15, 0, 0.5);
+        A.rootGroup.rotation.y = 0;
+        M.snapFeetToGround(Fm);
+        const hm = shoulderHit(A, 'l');
+        const rm = C.touchAndLock(Fm, 'hand_r', hm, mode);
+        const cm = C.getContact(Fm, 'hand_r');
+        if (!rm.ok || rm.partial || !rm.locked || cm?.mode !== mode) throw new Error(`Touch mode ${mode}: ${rm.message}`);
+        if (mode === 'tips' && cm.ptBone !== 'middle_03_r') throw new Error(`Touch mode tips: point carried by ${cm.ptBone}`);
+        lean[mode] = C._palmFrame(Fm, 'r').fingers.dot(hm.normal);
+        let em = C.contactError(Fm, cm).posMm;
+        A.rootGroup.rotation.y = 0.15;
+        C.enforceLocks({ force: true });
+        em = Math.max(em, C.contactError(Fm, cm).posMm);
+        worstMode = Math.max(worstMode, em);
+        if (em > 3) throw new Error(`Touch mode ${mode}: contact error ${em.toFixed(1)} mm`);
+      }
+      A.rootGroup.rotation.y = 0;
+      if (!(lean.heel > 0.15 && Math.abs(lean.palm) < 0.35 && lean.tips < -0.25)) {
+        throw new Error(`Touch modes wrong hand angle: ${JSON.stringify(lean)}`);
+      }
+      v109.touchModeMaxErrMm = +worstMode.toFixed(2);
+      v109.touchHeelFingersUp = +lean.heel.toFixed(2);
+      v109.touchPalmFingersN = +lean.palm.toFixed(2);
+      v109.touchTipsFingersDown = +(-lean.tips).toFixed(2);
+      // switching mode on a locked hand keeps the same target point
+      const tBefore = JSON.stringify(C.getContact(Fm, 'hand_r').target.tri);
+      const rs = C.changeTouchMode(Fm, 'hand_r', 'palm');
+      const cSw = C.getContact(Fm, 'hand_r');
+      if (!rs?.ok || cSw.mode !== 'palm' || JSON.stringify(cSw.target.tri) !== tBefore || cSw.ptBone || C.contactError(Fm, cSw).posMm > 3) {
+        throw new Error(`Touch mode switch failed: ${rs?.message}`);
+      }
       M.removeFigure(Fm.id);
       A.contacts = [];
       M.setActiveFigure(A.id);
       A.rootGroup.position.set(0, 0, 0);
       A.rootGroup.rotation.y = 0;
+    }
+
+    // ---- v10.10 锁骨节律记录丢失后不再叠加；右侧面板可移动 / 缩放 / 半透明；打光预设已移除 ----
+    const v1010 = {};
+    {
+      const J = ctx.joints;
+      const M = ctx.mannequinMgr;
+      const f = figClean;
+      M.setActiveFigure(f.id);
+      M.resetFigurePose(f);
+      f.rootGroup.position.set(0, 0, 0);
+      f.rootGroup.rotation.y = 0;
+      f.rootGroup.updateMatrixWorld(true);
+      // arm forward at chest height, then 4 x (snapshot round trip = undo / redo / project load, then a small wrist drag)
+      J.beginHandleDrag(f, 'hand_r');
+      const hs = J.handleWorldPosition(f, 'hand_r');
+      const P0 = f.bones.spine_03.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(-0.2, 0, 0.35));
+      for (let k = 1; k <= 10; k++) J.dragHandleTo(f, 'hand_r', hs.clone().lerp(P0, k / 10));
+      J._drag = null;
+      f.rootGroup.updateMatrixWorld(true);
+      const clav0 = f.bones.clavicle_r.quaternion.clone();
+      const elbow0 = f.bones.lowerarm_r.getWorldPosition(new THREE.Vector3());
+      for (let i = 0; i < 4; i++) {
+        M.applyFigurePose(f, M.exportFigurePose(f));
+        M.updateTwistBones(f);
+        f.rootGroup.updateMatrixWorld(true);
+        J.beginHandleDrag(f, 'hand_r');
+        const h0 = J.handleWorldPosition(f, 'hand_r');
+        for (const k of [1, 2, 3, 4, 3, 2, 1, 0]) J.dragHandleTo(f, 'hand_r', h0.clone().add(new THREE.Vector3(0.004 * k, 0, 0)));
+        J._drag = null;
+        f.rootGroup.updateMatrixWorld(true);
+      }
+      const clavDrift = THREE.MathUtils.radToDeg(f.bones.clavicle_r.quaternion.angleTo(clav0));
+      const elbowDrift = f.bones.lowerarm_r.getWorldPosition(new THREE.Vector3()).distanceTo(elbow0);
+      if (clavDrift > 1 || elbowDrift > 0.005) {
+        throw new Error(`Clavicle rhythm stacks after a pose round trip: clavicle ${clavDrift.toFixed(1)} deg, elbow ${(elbowDrift * 100).toFixed(1)} cm`);
+      }
+      v1010.clavRhythmDriftDeg = +clavDrift.toFixed(2);
+      M.resetFigurePose(f);
+
+      // side panel: drag the header, drag the corner grip, double-click resets; translucent background; no light presets
+      const ui = ctx.ui;
+      const d = document.getElementById('studio-drawer');
+      const keyR = 'posestudio.drawerRect';
+      const keyA = 'posestudio.drawerAlpha';
+      const savedR = localStorage.getItem(keyR);
+      const savedA = localStorage.getItem(keyA);
+      ui.openPanel('lighting');
+      d.getAnimations().forEach((a) => a.finish()); // pop-in scales the panel for 0.14 s
+      const header = d.querySelector('.drawer-header');
+      const grip = d.querySelector('.drawer-resize');
+      const ptr = (el, type, x, y) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 77, clientX: x, clientY: y }));
+      // shrink first with the corner grip (room to move in any window size), then drag the header
+      const b0 = d.getBoundingClientRect();
+      ptr(grip, 'pointerdown', b0.left + 4, b0.bottom - 4);
+      ptr(grip, 'pointermove', b0.left + 104, b0.bottom - 104);
+      ptr(grip, 'pointerup', b0.left + 104, b0.bottom - 104);
+      const b1 = d.getBoundingClientRect();
+      const resized = Math.abs(b1.width - b0.width + 100) < 2 && Math.abs(b1.height - b0.height + 100) < 2 && Math.abs(b1.right - b0.right) < 2;
+      const hx = b1.left + 30;
+      const hy = b1.top + 12;
+      ptr(header, 'pointerdown', hx, hy);
+      ptr(header, 'pointermove', hx - 60, hy - 40);
+      ptr(header, 'pointerup', hx - 60, hy - 40);
+      const b2 = d.getBoundingClientRect();
+      const moved = Math.abs(b2.left - b1.left + 60) < 2 && Math.abs(b2.top - b1.top + 40) < 2 && Math.abs(b2.width - b1.width) < 2;
+      const stored = !!localStorage.getItem(keyR);
+      header.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      const b3 = d.getBoundingClientRect();
+      const reset = !d.classList.contains('custom-rect') && Math.abs(b3.left - b0.left) < 2 && Math.abs(b3.width - b0.width) < 2;
+      document.getElementById('btn-drawer-opacity').click();
+      const alpha = parseFloat(getComputedStyle(d).getPropertyValue('--drawer-alpha'));
+      const bgAlpha = parseFloat((getComputedStyle(d).backgroundColor.match(/[\d.]+(?=\))/) || ['1'])[0]);
+      const noLightPresets = !document.getElementById('light-preset-grid');
+      if (savedR === null) localStorage.removeItem(keyR);
+      else localStorage.setItem(keyR, savedR);
+      if (savedA === null) localStorage.removeItem(keyA);
+      else localStorage.setItem(keyA, savedA);
+      ui.closePanel();
+      if (!moved || !resized || !stored || !reset || !(bgAlpha < 0.9) || !(alpha > 0 && alpha < 1) || !noLightPresets) {
+        throw new Error(`Side panel frame: ${JSON.stringify({ moved, resized, stored, reset, alpha, bgAlpha, noLightPresets })}`);
+      }
+      v1010.drawerBgAlpha = +bgAlpha.toFixed(2);
     }
 
     ctx.mannequinMgr.resetFigurePose(figClean);
@@ -2621,6 +2743,7 @@ async function runSelfTest(ctx) {
       ...v107,
       ...v108,
       ...v109,
+      ...v1010,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';

@@ -148,7 +148,7 @@ def main() -> int:
             "--virtual-time-budget=16000",
             "--dump-dom",
             f"{base_url}?selftest=1",
-        ], timeout=70)
+        ], timeout=150)  # v10.10: the same HEAD measured 45-77 s on one machine depending on load
         m = re.search(r'<div id="selftest-result" data-status="(PASS|FAIL)">(.*?)</div>', dom_res.stdout, re.S)
         if not m:
             print("Edge stdout snippet:", dom_res.stdout[-1200:])

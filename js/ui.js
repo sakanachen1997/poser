@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { LIGHTING_PRESETS, EXTRA_LIGHT_TYPES, MAX_EXTRA_LIGHTS } from './lighting.js';
+import { EXTRA_LIGHT_TYPES, MAX_EXTRA_LIGHTS } from './lighting.js';
 import { StudioScene } from './scene.js';
 import { HANDLE_DEFS, FINGER_HANDLE_DEFS, decomposeSwingTwistY, composeSwingTwistY } from './joints.js';
 import { MODEL_CATALOG, modelKeyFor, PROPORTION_KEYS, defaultProportions } from './mannequin.js';
@@ -56,6 +56,7 @@ export class StudioUI {
     this._bindBottomHUD();
     this._bindJointBar();
     this._bindDrawerTabs();
+    this._bindDrawerFrame();
     this._bindModelsTab();
     this._bindPosesTab();
     this._bindHandsTab();
@@ -402,6 +403,36 @@ export class StudioUI {
     document.getElementById('btn-obj-sit')?.addEventListener('click', sit);
     document.getElementById('btn-prop-sit')?.addEventListener('click', sit);
 
+    // 手的触碰方式（v10.10）：掌根 / 掌心 / 指尖，记在浏览器里；已锁定的手点这里 = 在原接触点换方式重新贴合
+    this.touchMode = (() => {
+      try {
+        const m = localStorage.getItem('posestudio.touchMode');
+        return ['heel', 'palm', 'tips'].includes(m) ? m : 'palm';
+      } catch (_) {
+        return 'palm';
+      }
+    })();
+    document.querySelectorAll('#touch-mode-seg [data-touch-mode]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const mode = b.dataset.touchMode;
+        this.touchMode = mode;
+        try {
+          localStorage.setItem('posestudio.touchMode', mode);
+        } catch (_) {}
+        if (c.touch) c.touch.mode = mode;
+        const fig = this.mannequinMgr.getActiveFigure();
+        const bone = this.joints.selectedBoneName;
+        if (fig && bone && bone.startsWith('hand') && c.isLocked(fig, bone) && !c.touchActive) {
+          const r = c.changeTouchMode(fig, bone, mode);
+          if (r) {
+            this.showToast(r.message);
+            if (r.ok) this.history.push(this.captureSnapshot());
+          }
+        }
+        this.syncJointBar();
+      });
+    });
+
     const btnTouch = document.getElementById('btn-joint-touch');
     btnTouch?.addEventListener('click', () => {
       if (c.touchActive) {
@@ -421,10 +452,10 @@ export class StudioUI {
           this.history.push(this.captureSnapshot());
           this.syncJointBar();
         }
-      });
+      }, bone && bone.startsWith('hand') ? this.touchMode : null);
       if (ok) {
         btnTouch.classList.add('active');
-        const what = bone.startsWith('hand') ? '手掌' : '脚底';
+        const what = bone.startsWith('hand') ? { heel: '掌根', palm: '掌心', tips: '指尖' }[this.touchMode] : '脚底';
         this.showToast(`点击要让${what}贴上去的位置（人偶身体 / 道具 / 地面）· Esc 取消`);
       }
     });
@@ -679,22 +710,6 @@ export class StudioUI {
         });
         propColorGrid.appendChild(b);
       }
-    }
-
-    const lightGrid = document.getElementById('light-preset-grid');
-    lightGrid.innerHTML = '';
-    for (const lp of LIGHTING_PRESETS) {
-      const btn = document.createElement('button');
-      btn.className = 'card-btn';
-      btn.dataset.lightId = lp.id;
-      btn.innerHTML = `<span>${lp.name}</span><span class="card-sub">${lp.sub}</span>`;
-      btn.addEventListener('click', () => {
-        this.lighting.applyPreset(lp.id);
-        this.syncLightingControls();
-        this.history.push(this.captureSnapshot());
-        this.showToast(`已切换光影：${lp.name}`);
-      });
-      lightGrid.appendChild(btn);
     }
   }
 
@@ -1250,6 +1265,8 @@ export class StudioUI {
       this.btnJointPin.style.display = 'none';
       const bt = document.getElementById('btn-joint-touch');
       if (bt) bt.style.display = 'none';
+      const tms = document.getElementById('touch-mode-seg');
+      if (tms) tms.style.display = 'none';
       const bu = document.getElementById('btn-joint-unlock');
       if (bu) bu.style.display = 'none';
       const bs = document.getElementById('btn-obj-sit');
@@ -1385,6 +1402,16 @@ export class StudioUI {
       btnTouch.style.display = this.contact && /^(hand|foot)_[lr]$/.test(boneName || '') ? 'inline-block' : 'none';
       btnTouch.classList.toggle('active', !!this.contact?.touchActive);
     }
+    const tmSeg = document.getElementById('touch-mode-seg');
+    if (tmSeg) {
+      const isHand = !!this.contact && /^hand_[lr]$/.test(boneName || '');
+      tmSeg.style.display = isHand ? 'inline-flex' : 'none';
+      if (isHand) {
+        const lc = this.contact.getContact(this.mannequinMgr.getActiveFigure(), boneName);
+        const cur = lc && !this.contact.touchActive ? lc.mode || null : this.touchMode;
+        tmSeg.querySelectorAll('[data-touch-mode]').forEach((b) => b.classList.toggle('active', b.dataset.touchMode === cur));
+      }
+    }
     const btnUnlock = document.getElementById('btn-joint-unlock');
     if (btnUnlock) {
       const fig = this.mannequinMgr.getActiveFigure();
@@ -1427,6 +1454,124 @@ export class StudioUI {
     const btn = this.railBtns.find((b) => b.dataset.tab === tabKey);
     if (this.drawerTitle && btn) this.drawerTitle.textContent = btn.querySelector('span')?.textContent || '';
     this._syncRail();
+  }
+
+  /**
+   * 右侧面板（v10.10）：拖标题栏移动、拖左下角调大小、双击标题栏复位；底色透明度三档切换。
+   * 位置 / 大小 / 透明度记在浏览器里；窗口变小时自动收回到可见范围。
+   */
+  _bindDrawerFrame() {
+    const d = this.studioDrawer;
+    const header = d?.querySelector('.drawer-header');
+    if (!d || !header) return;
+    const RECT_KEY = 'posestudio.drawerRect';
+    const ALPHA_KEY = 'posestudio.drawerAlpha';
+    const load = (k) => {
+      try {
+        return JSON.parse(localStorage.getItem(k) || 'null');
+      } catch (_) {
+        return null;
+      }
+    };
+    const save = (k, v) => {
+      try {
+        if (v === null) localStorage.removeItem(k);
+        else localStorage.setItem(k, JSON.stringify(v));
+      } catch (_) {}
+    };
+    const grip = document.createElement('div');
+    grip.className = 'drawer-resize';
+    grip.title = '拖动调整面板大小（双击标题栏复位）';
+    d.appendChild(grip);
+
+    const host = () => {
+      const p = d.offsetParent || d.parentElement;
+      const r = p ? p.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+      return { left: r.left, top: r.top, width: r.width || window.innerWidth, height: r.height || window.innerHeight };
+    };
+    let rect = null;
+    const apply = (r) => {
+      if (!r) {
+        for (const k of ['left', 'top', 'width', 'height', 'right', 'bottom']) d.style[k] = '';
+        d.classList.remove('custom-rect');
+        rect = null;
+        return null;
+      }
+      const H = host();
+      const w = Math.max(260, Math.min(r.width, H.width - 16));
+      const h = Math.max(180, Math.min(r.height, H.height - 16));
+      const l = Math.max(8, Math.min(r.left, H.width - w - 8));
+      const t = Math.max(8, Math.min(r.top, H.height - h - 8));
+      Object.assign(d.style, { left: `${l}px`, top: `${t}px`, width: `${w}px`, height: `${h}px`, right: 'auto', bottom: 'auto' });
+      d.classList.add('custom-rect');
+      rect = { left: l, top: t, width: w, height: h };
+      return rect;
+    };
+    const current = () => {
+      const H = host();
+      const b = d.getBoundingClientRect();
+      return { left: b.left - H.left, top: b.top - H.top, width: b.width, height: b.height };
+    };
+    apply(load(RECT_KEY));
+    window.addEventListener('resize', () => {
+      if (rect) apply(rect);
+    });
+
+    const startDrag = (e, onMove) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const r0 = current();
+      const x0 = e.clientX;
+      const y0 = e.clientY;
+      const el = e.currentTarget;
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch (_) {}
+      d.classList.add('frame-dragging');
+      const move = (ev) => apply(onMove(r0, ev.clientX - x0, ev.clientY - y0));
+      const up = () => {
+        el.removeEventListener('pointermove', move);
+        el.removeEventListener('pointerup', up);
+        el.removeEventListener('pointercancel', up);
+        d.classList.remove('frame-dragging');
+        if (rect) save(RECT_KEY, rect);
+      };
+      el.addEventListener('pointermove', move);
+      el.addEventListener('pointerup', up);
+      el.addEventListener('pointercancel', up);
+    };
+    header.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) return;
+      startDrag(e, (r0, dx, dy) => ({ ...r0, left: r0.left + dx, top: r0.top + dy }));
+    });
+    header.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button')) return;
+      apply(null);
+      save(RECT_KEY, null);
+      this.showToast('面板已复位');
+    });
+    // 左下角：往左拖变宽（右边缘不动），往下拖变高
+    grip.addEventListener('pointerdown', (e) =>
+      startDrag(e, (r0, dx, dy) => {
+        const w = Math.max(260, r0.width - dx);
+        return { left: r0.left + r0.width - w, top: r0.top, width: w, height: Math.max(180, r0.height + dy) };
+      })
+    );
+
+    const LEVELS = [0.85, 0.65, 0.45];
+    let alpha = LEVELS.includes(load(ALPHA_KEY)) ? load(ALPHA_KEY) : 0.65;
+    const btnAlpha = document.getElementById('btn-drawer-opacity');
+    const setAlpha = (a) => {
+      alpha = a;
+      d.style.setProperty('--drawer-alpha', String(a));
+      if (btnAlpha) btnAlpha.textContent = `${Math.round(a * 100)}%`;
+    };
+    setAlpha(alpha);
+    btnAlpha?.addEventListener('click', () => {
+      setAlpha(LEVELS[(LEVELS.indexOf(alpha) + 1) % LEVELS.length]);
+      save(ALPHA_KEY, alpha);
+    });
   }
 
   openPanel(tabKey) {

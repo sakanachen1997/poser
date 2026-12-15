@@ -1902,3 +1902,61 @@ input[type="range"] {
 .mini-btn.contact-unlock-btn {
   border-color: rgba(34, 211, 238, 0.6);
 }
+
+/* v10.10 手的触碰方式：掌根 / 掌心 / 指尖 */
+.touch-mode-seg {
+  display: inline-flex;
+  gap: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  vertical-align: middle;
+}
+.touch-mode-seg .mini-btn {
+  border-radius: 0;
+  margin: 0;
+}
+.touch-mode-seg .mini-btn + .mini-btn {
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* v10.10 右侧面板：可移动、可缩放、半透明 */
+#studio-drawer {
+  --drawer-alpha: 0.65;
+  background: rgba(24, 28, 36, var(--drawer-alpha));
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+#studio-drawer .drawer-header {
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+.drawer-header-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.drawer-opacity-btn {
+  width: auto;
+  min-width: 40px;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.drawer-resize {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 18px;
+  height: 18px;
+  cursor: nesw-resize;
+  touch-action: none;
+  z-index: 2;
+  background:
+    linear-gradient(45deg, transparent 0 40%, rgba(255, 255, 255, 0.35) 40% 47%, transparent 47% 60%, rgba(255, 255, 255, 0.35) 60% 67%, transparent 67%);
+  border-bottom-left-radius: 16px;
+}
+#studio-drawer.frame-dragging .drawer-body {
+  pointer-events: none;
+}

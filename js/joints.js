@@ -1665,7 +1665,16 @@ export class JointController {
       // clavicle = base * last. Arm orientation in the base frame: total = last * ua. Re-derive the
       // rhythm from that, swap it into the clavicle, and give the arm next^-1 * total so
       // clavicle * upperarm (the arm's world direction) is unchanged.
-      const last = fig._clavRhythm[s] || new THREE.Quaternion();
+      let last = fig._clavRhythm[s];
+      if (!last) {
+        // 没有记录（套姿势、撤销 / 重做、读工程、镜像后都会清掉）：锁骨在静止位 = 还没有节律；否则认为锁骨里
+        // 已含当前手臂对应的节律（与下面非交互分支同一假设），用不动点反推。v10.10 之前这里当作"没有节律"，
+        // 已经抬起 / 前伸的锁骨被当成基准再叠一层，每次撤销后第一次拖手腕肩膀就多前伸约 12°，手臂越来越内收。
+        last = new THREE.Quaternion();
+        if (quatAngle(clav.quaternion, fig.restQuats[`clavicle_${s}`]) > 1e-3) {
+          for (let it = 0; it < 4; it++) last = this._rhythmQuat(fig, s, last.clone().multiply(ua.quaternion));
+        }
+      }
       const total = last.clone().multiply(ua.quaternion);
       const base = clav.quaternion.clone().multiply(last.clone().invert());
       let clavNew = base.clone().multiply(this._rhythmQuat(fig, s, total)).normalize();
