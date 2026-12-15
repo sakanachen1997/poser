@@ -1151,3 +1151,36 @@ D:\workspace\vibe项目\
 - `?selftest=1` 新增：平视时视平线穿过画面中心且水平、两个水平消失点在视平线上、俯拍时视平线在上方且竖直消失点在下方；坐到转了 34° 的椅子上（坐面 ±3 cm 内有身体、没有身体陷进坐面 2 cm 以上、朝向一致、双脚离地 < 5 cm 且不穿地）；坐姿重心在「坐面 + 脚」支撑面内；A-Pose 重心高度 0.5–0.6 H 且在双脚支撑面内；推墙掌心误差 < 2 cm、夹角 < 37°；工程存储读写删。原有指标全部不变。实测：`horizonCenterPx: 300`、`seatContactVerts: 45`、`seatFootMinCm: 1.7`、`standingComHeightFrac: 0.561`、`palmTouchErrMm: 11`、`projectStore: indexeddb`。
 - Playwright（Chromium 无头）交互脚本：主页 → 新建 → 套姿势、转镜头、开辅助线 → 回主页（缩略图已生成）→ 刷新页面 → 打开工程，镜头与辅助线恢复；旧存档迁移；两人偶时用「触碰表面」点另一人的肩，手掌落在肩上；道具面板添加三人沙发 →「让当前人偶坐上来」；重心开关；PNG 导出时重心标记隐藏。
 - `tools/verify_app.py` 的 HTTP 资产清单加入 3 个新模块。
+
+## 46. v10.6 工程保存为本机文件（`server.ps1`、`js/projects.js`）
+
+### 46.1 为什么改
+v10.5 的工程存在浏览器 IndexedDB 里：清除浏览器数据、换浏览器、换端口（不同端口算不同网站）都会让工程"消失"，用户也看不到文件。改为**工程一建立就写成本机文件**。
+
+### 46.2 存储位置与格式
+- 默认文件夹：`<PoseStudio 目录>\projects\`（`server.ps1 -ProjectsDir <路径>` 可改）。每个工程两个文件：
+  - `<id>.posestudio.json`：完整工程（格式 `posestudio-project` v1，含名称、时间、缩略图、场景快照、视图），与「导出工程文件」同格式，复制到别的电脑可直接「导入」；
+  - `<id>.meta.json`：名称、时间、人偶数、缩略图，主页列表只读这些小文件。
+- 新建工程时立即写入；之后的自动保存时机不变（撤销历史变化 900 ms 合并、镜头停下 1.5 s、切后台 / 关页面、回主页）。先写数据文件再写 meta。
+- 删除 = 移到 `projects\_deleted\`（误删可找回）；`?purge=1` 才真删（只有自检用）。
+- `projects/` 已加入 `.gitignore`；想把工程纳入 git 就删掉那一行。
+
+### 46.3 本地服务接口（`server.ps1`，兼容 Windows PowerShell 5.1）
+- `GET /api/ping` → `{ok, server, dir}`；`GET /api/projects` → 全部 meta 数组；`GET|PUT /api/projects/<id>/meta|data`；`DELETE /api/projects/<id>[?purge=1]`。
+- id 只接受 `p_[a-z0-9_]{1,64}`，正文必须是 JSON 对象，上限 64 MB；只监听 127.0.0.1。
+- 请求读取改为直接读字节（按 `Content-Length` 读完整正文；原来的 `StreamReader` 会预读并按 UTF-8 解码，不能处理正文）。
+- 原子写：先写 `.tmp` 再 `File.Replace`（被杀毒 / 索引短暂占用时退回覆盖复制）。PowerShell 会把传给 .NET 字符串参数的 `$null` 变成空字符串，`Replace` 的备份参数要用 `[NullString]::Value`。
+- 文件含中文注释，存为 UTF-8 **带 BOM**（PowerShell 5.1 没有 BOM 时按系统代码页读）。
+
+### 46.4 客户端（`js/projects.js`）
+- `createProjectStore()`：1.5 s 内能 ping 通 `/api/ping` 就用 `FileProjectStore`（`kind: 'file'`），否则退回 IndexedDB（`kind: 'indexeddb'`，浏览器禁存储时 `'memory'`）。
+- 主页标题下显示「工程文件保存在：<路径>」；退回浏览器存储时显示黄色提示：不是用 start.bat 启动的、清除浏览器数据会丢、用 start.bat 启动后会自动转存。
+- **浏览器 → 文件迁移**：用文件存储启动时，把同一网址下 IndexedDB 里的工程逐个写成文件（按 id 跳过已有的，不删浏览器副本，标记 `posestudio_idb_to_files_v1` 只做一次），提示「已把浏览器里的 n 个工程转存为本机文件」。v10.5 之前的 localStorage 存档迁移照旧。
+- **保存失败**：不再只在控制台警告。失败后标记为未保存、记录 `lastSaveError`，弹 7 秒提示「保存失败：本地服务没有响应（start.bat 的窗口是否被关闭？）……」；服务恢复后下一次修改自动补存。
+- `server.ps1` 单线程：Chrome 预先建立的空闲连接会被它按 400 ms 超时关掉，偶尔正好赶上发请求就 `Failed to fetch`（Chrome 不会自动重试 PUT）。所有接口都是整份覆盖、幂等，`fetchRetry` 在网络层失败时间隔 150 / 300 / 450 ms 重试 3 次。
+- 重命名同时改写数据文件里的名称，保证 `.posestudio.json` 单独拿出去也是对的名字。
+
+### 46.5 验证
+- 用 PowerShell 7.4 跑 `server.ps1`（Linux 容器）+ Chromium 无头：新建工程立即出现两个文件；改镜头 / 辅助线后数据文件里视图正确；重命名后两个文件名称一致；种一个 IndexedDB 工程后刷新 → 自动转存、主页列出；打开工程镜头与辅助线恢复；删除移入 `_deleted`；保存中途杀掉服务 → 弹保存失败提示，重启服务后再改一次 → 两个文件时间戳一致。
+- 接口逐项：ping、300 KB 正文 PUT / GET 字节一致、非 JSON 正文 400、非法 id 404、删除移入回收、静态 GLB 与首页 200。
+- `?selftest=1` 在 `server.ps1` 下 **PASS**，`projectStore: file`，自检建的工程被 purge，不留文件；原有指标全部不变。用 Python 静态服务器打开时退回 IndexedDB 并显示提示。

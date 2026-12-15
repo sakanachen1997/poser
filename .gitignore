@@ -6,3 +6,6 @@ tools/__pycache__/
 *.apk
 # Claude Code 本地设置
 .claude/
+
+# 本机工程文件（start.bat 启动时自动保存在这里）。想把工程也纳入 git，删掉这一行即可
+projects/

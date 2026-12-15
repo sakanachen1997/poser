@@ -3,8 +3,11 @@
  *
  * - 一个工程 = 场景快照（全部人偶、姿势、服装、道具、灯光，与撤销历史同一格式）
  *   + 视图状态（镜头、透视辅助线、构图线、画面材质 / 明暗研究）+ 缩略图。
- * - 存在 IndexedDB（不受 localStorage 5 MB 限制）：`meta` 表只放名称、时间、缩略图，主页列表只读它；
- *   `data` 表放快照，打开时才读。
+ * - 存储（v10.6）：用 start.bat（server.ps1）启动时，每个工程是本机 `projects\` 文件夹里的两个文件：
+ *   `<id>.posestudio.json`（完整工程，与「导出工程文件」同格式，可直接复制 / 备份 / 导入）和
+ *   `<id>.meta.json`（名称、时间、缩略图，主页列表只读它）。新建工程时立即写入。
+ *   没有本地服务（例如用别的静态服务器打开）时退回浏览器 IndexedDB，主页会明确提示；
+ *   之后再用 start.bat 打开，会把浏览器里的工程自动转存成文件。
  * - 打开应用（无 URL 参数）先显示主页：全部工程的缩略图卡片，可新建 / 打开 / 重命名 / 复制 / 导出 / 删除，
  *   也可导入工程文件（含旧版 scene-*.json）。
  * - 打开的工程随编辑自动保存（撤销历史变化、镜头停下、切到后台、回主页时）。
@@ -53,6 +56,10 @@ export class ProjectStore {
       req.onblocked = () => resolve(null);
     });
     return this._dbPromise;
+  }
+
+  get kind() {
+    return this._memory === null ? 'indexeddb' : 'memory';
   }
 
   get persistent() {
@@ -120,6 +127,140 @@ export class ProjectStore {
   }
 }
 
+/**
+ * server.ps1 是单线程的：Chrome 预先建立的空闲连接会被它按超时关掉，偶尔正好赶上发请求就会
+ * 「Failed to fetch」。读写都是幂等的（整份覆盖），网络层失败就稍等重试；服务真的停了才报错。
+ */
+async function fetchRetry(url, opts, tries = 4) {
+  for (let i = 0; ; i++) {
+    try {
+      return await fetch(url, opts);
+    } catch (err) {
+      if (i >= tries - 1) throw err;
+      await new Promise((r) => setTimeout(r, 150 * (i + 1)));
+    }
+  }
+}
+
+/**
+ * 本机文件存储：通过 server.ps1 的 /api/projects 读写 projects\ 文件夹。
+ */
+export class FileProjectStore {
+  constructor(dir) {
+    this.dir = dir;
+    this.kind = 'file';
+  }
+
+  get persistent() {
+    return true;
+  }
+
+  async _req(method, path, body) {
+    const res = await fetchRetry(`./api/projects${path}`, {
+      method,
+      cache: 'no-store',
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body,
+    });
+    if (res.status === 404 && method === 'GET') return null;
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        msg = (await res.json()).error || msg;
+      } catch {
+        // ignore
+      }
+      throw new Error(`本地保存失败：${msg}`);
+    }
+    return res.json();
+  }
+
+  async list() {
+    const all = (await this._req('GET', '')) || [];
+    return all.filter((m) => m && m.id).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
+
+  getMeta(id) {
+    return this._req('GET', `/${id}/meta`);
+  }
+
+  async getData(id) {
+    const file = await this._req('GET', `/${id}/data`);
+    return file ? { id, snapshot: file.snapshot, view: file.view || null } : null;
+  }
+
+  /** 先写完整工程文件，再写列表用的 meta；meta 省略 data 时只更新 meta。 */
+  async put(meta, data) {
+    if (data) {
+      const file = {
+        format: PROJECT_FILE_FORMAT,
+        version: 1,
+        id: meta.id,
+        name: meta.name,
+        createdAt: meta.createdAt,
+        updatedAt: meta.updatedAt,
+        thumb: meta.thumb || null,
+        snapshot: data.snapshot,
+        view: data.view || null,
+      };
+      await this._req('PUT', `/${meta.id}/data`, JSON.stringify(file));
+    }
+    await this._req('PUT', `/${meta.id}/meta`, JSON.stringify(meta));
+  }
+
+  /** 默认移到 projects\_deleted\（可找回）；purge = 真删（自检用）。 */
+  async delete(id, { purge = false } = {}) {
+    const res = await fetchRetry(`./api/projects/${id}${purge ? '?purge=1' : ''}`, { method: 'DELETE' });
+    if (!res.ok) throw new Error(`本地删除失败：HTTP ${res.status}`);
+  }
+}
+
+/** 有本地服务（server.ps1）就用文件存储，否则用浏览器 IndexedDB。 */
+export async function createProjectStore() {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 1500);
+    const res = await fetch('./api/ping', { cache: 'no-store', signal: ctrl.signal });
+    clearTimeout(timer);
+    if (res.ok) {
+      const info = await res.json();
+      if (info && info.ok) return new FileProjectStore(info.dir || 'projects');
+    }
+  } catch {
+    // no local API
+  }
+  return new ProjectStore();
+}
+
+/**
+ * 浏览器里（IndexedDB）已有的工程 → 文件（只做一次，按 id 跳过已存在的，不删除浏览器里的副本）。
+ */
+export async function migrateBrowserProjectsToFiles(fileStore) {
+  const FLAG = 'posestudio_idb_to_files_v1';
+  try {
+    if (localStorage.getItem(FLAG)) return 0;
+  } catch {
+    return 0;
+  }
+  const idb = new ProjectStore();
+  let moved = 0;
+  try {
+    const metas = await idb.list();
+    const existing = new Set((await fileStore.list()).map((m) => m.id));
+    for (const meta of metas) {
+      if (existing.has(meta.id)) continue;
+      const data = await idb.getData(meta.id);
+      if (!data) continue;
+      await fileStore.put(meta, { snapshot: data.snapshot, view: data.view });
+      moved++;
+    }
+    localStorage.setItem(FLAG, String(Date.now()));
+  } catch (err) {
+    console.warn('[projects] browser → file migration failed', err);
+  }
+  return moved;
+}
+
 export function newProjectId() {
   return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -138,7 +279,9 @@ function figureCountOf(snapshot) {
  * 当前打开的工程 + 自动保存。所有场景读写都通过注入的回调，不直接依赖 three.js 对象。
  */
 export class ProjectSession {
-  constructor({ store, captureSnapshot, applySnapshot, captureView, applyView, makeThumbnail, defaultSnapshot, onChange }) {
+  constructor({ store, captureSnapshot, applySnapshot, captureView, applyView, makeThumbnail, defaultSnapshot, onChange, onSaveError }) {
+    this.onSaveError = onSaveError || ((err) => console.warn('[projects] save failed', err));
+    this.lastSaveError = null;
     this.store = store;
     this.captureSnapshot = captureSnapshot;
     this.applySnapshot = applySnapshot;
@@ -272,15 +415,24 @@ export class ProjectSession {
     const record = { ...meta };
     this._saving = this._saving
       .then(() => this.store.put(record, { snapshot, view }))
-      .catch((err) => console.warn('[projects] save failed', err));
+      .then(() => {
+        this.lastSaveError = null;
+      })
+      .catch((err) => {
+        // 保存失败（例如 start.bat 的窗口被关了）：标记为未保存，下次修改时重试，并提示用户
+        this._dirty = true;
+        this.lastSaveError = err;
+        this.onSaveError(err);
+      });
     return this._saving;
   }
 
   async rename(id, name) {
-    const meta = await this.store.getMeta(id);
+    if (this.current && this.current.id === id) await this.flush();
+    const [meta, data] = await Promise.all([this.store.getMeta(id), this.store.getData(id)]);
     if (!meta) return;
     meta.name = name;
-    await this.store.put(meta);
+    await this.store.put(meta, data ? { snapshot: data.snapshot, view: data.view } : undefined);
     if (this.current && this.current.id === id) {
       this.current.name = name;
       this.onChange(this.current);
@@ -297,14 +449,14 @@ export class ProjectSession {
     return copy;
   }
 
-  async remove(id) {
+  async remove(id, opts) {
     if (this.current && this.current.id === id) {
       clearTimeout(this._saveTimer);
       this._dirty = false;
       this.current = null;
       this.onChange(null);
     }
-    await this.store.delete(id);
+    await this.store.delete(id, opts);
   }
 
   async exportFile(id) {
@@ -394,6 +546,7 @@ export class HomeScreen {
           <div>
             <h1>PoseStudio</h1>
             <p class="home-sub">3D 绘画参考人偶 · 每个工程保存全部人偶、姿势、服装、道具、灯光和镜头</p>
+            <p class="home-sub home-where" id="home-where"></p>
           </div>
           <div class="home-actions">
             <button class="mini-btn btn-pad" id="home-import">导入工程文件</button>
@@ -446,11 +599,19 @@ export class HomeScreen {
   async refresh() {
     const list = await this.session.store.list();
     const note = this.el.querySelector('#home-note');
-    if (!this.session.store.persistent) {
-      note.style.display = '';
-      note.textContent = '当前浏览器不允许本地存储（可能是隐私 / 无痕模式）：工程只保存在本次打开期间，请用「导出工程文件」备份。';
-    } else {
+    const where = this.el.querySelector('#home-where');
+    const kind = this.session.store.kind;
+    if (kind === 'file') {
       note.style.display = 'none';
+      where.textContent = `工程文件保存在：${this.session.store.dir}`;
+      where.title = '每个工程是这个文件夹里的 .posestudio.json 文件，可直接复制备份；删除的工程在 _deleted 子文件夹里';
+    } else {
+      where.textContent = '';
+      note.style.display = '';
+      note.textContent =
+        kind === 'memory'
+          ? '没有连接到本地服务，且浏览器禁止了本地存储：工程只在本次打开期间有效。请用 start.bat 启动 PoseStudio。'
+          : '没有连接到本地服务（不是用 start.bat 启动的）：工程暂时存在浏览器里，清除浏览器数据会丢失。用 start.bat 启动后会自动转存为 projects 文件夹里的文件。';
     }
     this.grid.innerHTML = '';
     const newCard = document.createElement('button');

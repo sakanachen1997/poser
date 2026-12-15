@@ -1345,6 +1345,13 @@ input[type="range"] {
   margin-top: 6px;
 }
 
+.home-where {
+  margin-top: 4px;
+  font-size: 12px;
+  opacity: 0.85;
+  word-break: break-all;
+}
+
 .home-actions {
   display: flex;
   gap: 8px;

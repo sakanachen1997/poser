@@ -167,3 +167,10 @@
 - 全身回归用 `region_audit`（男女各一次），并跑 `weight_jumps` 确认没有引入新的权重突变。
 - 拉伸比在 1–2 mm 的短边上会被放大（0.01 的权重差都可能变成几倍），判断时同时看自检里的绝对拉伸（cm）。
 - 新增的修复要在 `?selftest=1` 里加一项检查，然后运行 `python tools/verify_app.py` 确认全部 PASS。
+
+## 4. 工程保存（本地服务）
+- **主页出现黄色提示「没有连接到本地服务」**：页面不是通过 `start.bat`（`server.ps1`）打开的，工程暂存在浏览器里。关掉页面，双击 `start.bat` 重新打开；第一次会把浏览器里的工程自动转存到 `projects\`。
+- **编辑时弹出「保存失败：本地服务没有响应」**：`start.bat` 打开的 PowerShell 窗口被关了。重新运行 `start.bat`，在原页面上再做任意修改就会补存（不用刷新）。
+- **找回删除的工程**：从 `projects\_deleted\` 把 `<id>.posestudio.json` 和 `<id>.meta.json` 移回 `projects\`，回主页即可看到。
+- **工程搬到另一台电脑**：复制 `projects\` 里的文件到对方的 `projects\`，或在主页「导入工程文件」选 `.posestudio.json`。
+- **排查接口**：浏览器打开 `http://127.0.0.1:<端口>/api/ping`，应返回 `{"ok":true,...,"dir":"<工程文件夹>"}`。在 Linux 上可以用 PowerShell 7 跑同一个 `server.ps1` 测试。

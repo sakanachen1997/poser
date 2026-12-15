@@ -10,7 +10,7 @@ import { StudioUI } from './ui.js';
 import { POSE_PRESETS, HAND_PRESETS, applyPosePreset, blendPosePreset, applyHandState } from './presets.js';
 import { bakeAllThumbnailAtlases } from './thumb_baker.js';
 import { PerspectiveGuides } from './perspective_guides.js';
-import { ProjectStore, ProjectSession, HomeScreen } from './projects.js';
+import { createProjectStore, migrateBrowserProjectsToFiles, ProjectSession, HomeScreen } from './projects.js';
 import { ContactTools } from './contact.js';
 
 function applyStressTestPose(mannequinMgr, fig, joints) {
@@ -625,7 +625,7 @@ async function bootstrap() {
 
   // 工程系统（v10.5，js/projects.js）：无 URL 参数时先显示主页；打开的工程随编辑自动保存。
   // 带调试参数（?selftest=1、?posefile= 等）时不显示主页、不写入任何工程；?home=1 可强制显示主页。
-  const projectStore = new ProjectStore();
+  const projectStore = await createProjectStore();
   const projectSession = new ProjectSession({
     store: projectStore,
     captureSnapshot,
@@ -643,6 +643,14 @@ async function bootstrap() {
     onChange: (meta) => {
       document.title = meta ? `${meta.name} · PoseStudio` : 'PoseStudio · 3D 绘画参考人偶';
       ui.syncProjectInfo?.(meta);
+    },
+    onSaveError: (err) => {
+      ui.showToast(
+        projectStore.kind === 'file'
+          ? '⚠ 保存失败：本地服务没有响应（start.bat 的窗口是否被关闭？）。重新运行 start.bat 后，下一次修改会自动补存'
+          : `⚠ 保存失败：${err.message || err}`,
+        7000
+      );
     },
   });
   const homeScreen = new HomeScreen({
@@ -665,6 +673,10 @@ async function bootstrap() {
     try {
       const migrated = await projectSession.migrateLegacy();
       if (migrated) ui.showToast(`已把旧版存档迁移为 ${migrated} 个工程`);
+      if (projectStore.kind === 'file') {
+        const moved = await migrateBrowserProjectsToFiles(projectStore);
+        if (moved) ui.showToast(`已把浏览器里的 ${moved} 个工程转存为本机文件`);
+      }
     } catch (err) {
       runtimeErrors.push(`project migration: ${err.message}`);
     }
@@ -2195,12 +2207,12 @@ async function runSelfTest(ctx) {
       );
       const back = await ctx.projectSession.store.getData(meta.id);
       const listed = (await ctx.projectSession.store.list()).some((m) => m.id === meta.id);
-      await ctx.projectSession.store.delete(meta.id);
+      await ctx.projectSession.store.delete(meta.id, { purge: true });
       const gone = !(await ctx.projectSession.store.getMeta(meta.id));
       if (!back || !back.snapshot?.mannequins?.figures?.length || !back.view?.camera || !listed || !gone) {
         throw new Error('Project store round-trip failed');
       }
-      v105.projectStore = ctx.projectSession.store.persistent ? 'indexeddb' : 'memory';
+      v105.projectStore = ctx.projectSession.store.kind;
     }
 
     ctx.mannequinMgr.resetFigurePose(figClean);

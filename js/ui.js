@@ -156,11 +156,11 @@ export class StudioUI {
     this.valFigRotY = document.getElementById('val-fig-roty');
   }
 
-  showToast(msg) {
+  showToast(msg, ms = 2100) {
     this.toastEl.textContent = msg;
     this.toastEl.classList.add('show');
     clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(() => this.toastEl.classList.remove('show'), 2100);
+    this._toastTimer = setTimeout(() => this.toastEl.classList.remove('show'), ms);
   }
 
   /** Light-dismiss popovers (settings, export, save, lens) and the button that opened each. */
