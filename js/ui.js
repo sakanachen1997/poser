@@ -1241,6 +1241,7 @@ export class StudioUI {
       this.showToast('已完成全身左右镜像');
     });
 
+    document.getElementById('btn-icon-done')?.addEventListener('click', () => document.getElementById('btn-joint-close').click());
     document.getElementById('btn-joint-close').addEventListener('click', () => {
       if (this.joints.handFocusSide && !this.joints.selectedBoneName) {
         this.joints.exitHandFocus();
@@ -1290,12 +1291,31 @@ export class StudioUI {
 
     hideAllOptional();
     const finish = () => this._syncToolGroups();
+    // v10.17: whole figure / prop selected -> a bare row of icon buttons (no panel, no title row)
+    const iconMode = mode === 'figure' || (mode === 'prop' && !!this.propMgr?.getSelectedProp());
+    this.jointBar.classList.toggle('icon-mode', iconMode);
+    const chipText = document.getElementById('icon-bar-chip-text');
+    const setVis = (hidden) => {
+      if (!this.btnObjVis) return;
+      const lbl = this.btnObjVis.querySelector('.lbl');
+      if (lbl) lbl.textContent = hidden ? '显示' : '隐藏';
+      else this.btnObjVis.textContent = hidden ? '显示' : '隐藏';
+      this.btnObjVis.dataset.tip = hidden ? '显示' : '隐藏';
+      this.btnObjVis.setAttribute('aria-label', hidden ? '显示' : '隐藏');
+      this.btnObjVis.classList.toggle('is-off', !!hidden);
+    };
 
     if (mode === 'figure') {
       const fig = this.mannequinMgr.getActiveFigure();
       const idx = fig ? this.mannequinMgr.figures.indexOf(fig) + 1 : 1;
       const figHidden = fig && fig.visible === false;
       this.jointBarName.textContent = `全身选中 · ${idx} 号人偶${figHidden ? '（已隐藏）' : ''}`;
+      if (chipText) chipText.textContent = String(idx);
+      const chip = document.getElementById('icon-bar-chip');
+      if (chip) {
+        chip.dataset.tip = `${idx} 号人偶${figHidden ? '（已隐藏）' : ''}`;
+        chip.classList.remove('is-prop');
+      }
       this.jointBar.classList.add('open');
       this.btnObjMove.style.display = 'inline-block';
       this.btnObjRotate.style.display = 'inline-block';
@@ -1304,14 +1324,15 @@ export class StudioUI {
       this.btnObjGround.style.display = 'inline-block';
       if (this.btnObjVis) {
         this.btnObjVis.style.display = 'inline-block';
-        this.btnObjVis.textContent = figHidden ? '显示' : '隐藏';
+        setVis(figHidden);
         this.btnObjVis.classList.toggle('active', !!figHidden);
       }
       this.btnBodyFlip.style.display = 'inline-block';
       if (this.mannequinMgr.figures.length > 1) this.btnObjDelete.style.display = 'inline-block';
       if (this.btnObjDup) this.btnObjDup.style.display = 'inline-block';
       this.btnFigResetPose.style.display = 'inline-block';
-      this.figYRotRow.style.display = 'flex';
+      // icon row: the facing slider only comes up in rotate mode (the viewport ring rotates too)
+      this.figYRotRow.style.display = this.joints.wholeTransformMode === 'rotate' ? 'flex' : 'none';
       const deg = fig ? Math.round(THREE.MathUtils.radToDeg(fig.rootGroup.rotation.y)) : 0;
       this.rngFigRotY.value = String(deg);
       this.valFigRotY.textContent = `${deg}°`;
@@ -1326,6 +1347,12 @@ export class StudioUI {
       }
       const propHidden = !prop.visible;
       this.jointBarName.textContent = `道具 · ${prop.label}${prop.attachTo ? '（已绑定手掌）' : ''}${propHidden ? '（已隐藏）' : ''}`;
+      if (chipText) chipText.textContent = prop.label;
+      const chip = document.getElementById('icon-bar-chip');
+      if (chip) {
+        chip.dataset.tip = this.jointBarName.textContent;
+        chip.classList.add('is-prop');
+      }
       this.jointBar.classList.add('open');
       if (!prop.attachTo) {
         this.btnObjMove.style.display = 'inline-block';
@@ -1340,7 +1367,7 @@ export class StudioUI {
       }
       if (this.btnObjVis) {
         this.btnObjVis.style.display = 'inline-block';
-        this.btnObjVis.textContent = propHidden ? '显示' : '隐藏';
+        setVis(propHidden);
         this.btnObjVis.classList.toggle('active', propHidden);
       }
       this.btnObjDelete.style.display = 'inline-block';
