@@ -377,6 +377,7 @@ export class JointController {
     // Pinned end effectors stay put while OTHER joints are dragged in linked (IK) mode.
     this.pins = { hand_l: false, hand_r: false, foot_l: true, foot_r: true };
     this._drag = null;
+    this.contactLocks = null; // v10.9：ContactTools（接触锁定），main.js 里接上
 
     this.transformControls = new TransformControls(studioScene.camera, studioScene.canvas);
     this.transformControls.setMode('rotate');
@@ -422,6 +423,7 @@ export class JointController {
         this.mannequinMgr.updateTwistBones(fig);
       }
       fig.rootGroup.updateMatrixWorld(true);
+      if (this.contactLocks?.isLocked(fig, this.selectedBoneName)) this.contactLocks.rebaseContactRotation(fig, this.selectedBoneName);
       this.propMgr?.updateAttachedProps(this.mannequinMgr);
       if (this.onTransform) this.onTransform(this.selectedBoneName);
     });
@@ -652,6 +654,7 @@ export class JointController {
       el.setPointerCapture(e.pointerId);
 
       this.beginHandleDrag(fig, def.bone);
+      if (this.contactLocks?.isLocked(fig, def.bone)) this.contactLocks.beginSlide(fig, def.bone, e.clientX, e.clientY);
       // Grab offset so the joint does not jump to the exact pointer position on the first move
       const rect = this.studioScene.canvas.getBoundingClientRect();
       ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -674,8 +677,13 @@ export class JointController {
 
       const fig = this.mannequinMgr.getActiveFigure();
       if (!fig || !fig.bones[def.bone]) return;
+      // v10.9 被锁定接触的手 / 脚：IK 拖动 = 沿目标表面滑动；单关节旋转 = 绕接触点转（js/contact.js）
+      const locks = this.contactLocks;
+      const lockedEnd = !!(locks && locks.isLocked(fig, def.bone));
 
-      if (this.ikEnabled) {
+      if (this.ikEnabled && lockedEnd) {
+        locks.slideContact(fig, def.bone, e.clientX, e.clientY);
+      } else if (this.ikEnabled) {
         const target = pointerToTarget(e);
         if (target) this.dragHandleTo(fig, def.bone, target);
       } else if (def.bone === 'pelvis' && this.pelvisDragMove) {
@@ -688,6 +696,7 @@ export class JointController {
         this._translatePelvisWorld(fig, worldDelta);
       } else {
         this._rotateBoneScreenSpace(fig, def.bone, dx, dy);
+        if (lockedEnd) locks.rebaseContactRotation(fig, def.bone);
       }
 
       if (this.onTransform) this.onTransform(def.bone);
@@ -1081,11 +1090,12 @@ export class JointController {
     const startQ = rig.chain.map(([bname]) => (fig.bones[bname] ? fig.bones[bname].quaternion.clone() : null));
     if (rig.hipHinge && this.limitsEnabled) this._hipHingeTowards(fig, boneName, target, { unwindOnly: true });
 
+    // 循环里每次只改一根骨：开始前整体刷新一次，之后只刷新改过的那一段（v10.11）
+    fig.rootGroup.updateMatrixWorld(true);
     for (let iter = 0; iter < 14; iter++) {
       for (const [bname, weight] of rig.chain) {
         const bone = fig.bones[bname];
         if (!bone) continue;
-        fig.rootGroup.updateMatrixWorld(true);
         this.effectorWorldPosition(fig, boneName, eff);
         if (eff.distanceToSquared(target) < 1e-7) break;
         bone.getWorldPosition(jp);
@@ -1104,7 +1114,8 @@ export class JointController {
         const maxStep = THREE.MathUtils.degToRad(10);
         const t = Math.min(weight, ang > 1e-6 ? maxStep / ang : weight);
         const part = new THREE.Quaternion().slerp(full, t);
-        this._applyWorldDeltaToBone(fig, bname, part, { preserveTwist: 'keep', skipTwistBones: true });
+        this._applyWorldDeltaToBone(fig, bname, part, { preserveTwist: 'keep', skipTwistBones: true, fresh: true });
+        this._refreshFrom(fig, bname);
       }
     }
 
@@ -1482,10 +1493,11 @@ export class JointController {
    * preserveTwist: only the component of the delta about the bone's own axis changes its twist,
    * so dragging a raised limb around never secretly accumulates axial twist (swing-twist holonomy).
    */
-  _applyWorldDeltaToBone(fig, boneName, worldDelta, { preserveTwist = false, noLimit = false, skipTwistBones = false } = {}) {
+  _applyWorldDeltaToBone(fig, boneName, worldDelta, { preserveTwist = false, noLimit = false, skipTwistBones = false, fresh = false } = {}) {
     const bone = fig.bones[boneName];
     if (!bone || !bone.parent) return;
-    fig.rootGroup.updateMatrixWorld(true);
+    // fresh：调用方保证矩阵已是最新（CCD 循环），省掉整个人偶的刷新
+    if (!fresh) fig.rootGroup.updateMatrixWorld(true);
 
     const parentWorldQ = new THREE.Quaternion();
     bone.parent.getWorldQuaternion(parentWorldQ);
@@ -1656,7 +1668,16 @@ export class JointController {
       // clavicle = base * last. Arm orientation in the base frame: total = last * ua. Re-derive the
       // rhythm from that, swap it into the clavicle, and give the arm next^-1 * total so
       // clavicle * upperarm (the arm's world direction) is unchanged.
-      const last = fig._clavRhythm[s] || new THREE.Quaternion();
+      let last = fig._clavRhythm[s];
+      if (!last) {
+        // 没有记录（套姿势、撤销 / 重做、读工程、镜像后都会清掉）：锁骨在静止位 = 还没有节律；否则认为锁骨里
+        // 已含当前手臂对应的节律（与下面非交互分支同一假设），用不动点反推。v10.10 之前这里当作"没有节律"，
+        // 已经抬起 / 前伸的锁骨被当成基准再叠一层，每次撤销后第一次拖手腕肩膀就多前伸约 12°，手臂越来越内收。
+        last = new THREE.Quaternion();
+        if (quatAngle(clav.quaternion, fig.restQuats[`clavicle_${s}`]) > 1e-3) {
+          for (let it = 0; it < 4; it++) last = this._rhythmQuat(fig, s, last.clone().multiply(ua.quaternion));
+        }
+      }
       const total = last.clone().multiply(ua.quaternion);
       const base = clav.quaternion.clone().multiply(last.clone().invert());
       let clavNew = base.clone().multiply(this._rhythmQuat(fig, s, total)).normalize();
@@ -1907,7 +1928,7 @@ export class JointController {
     const newAB = desiredB.clone().sub(A).normalize();
     const q1 = new THREE.Quaternion().setFromUnitVectors(curAB, newAB);
     this._rotateWorldUnclamped(fig, rootBone, q1);
-    fig.rootGroup.updateMatrixWorld(true);
+    rootBone.updateMatrixWorld(true);
 
     // 2. Align bend plane around newAB so mid-joint flexes along polePerp
     midBone.getWorldPosition(B);
@@ -1926,7 +1947,7 @@ export class JointController {
       if (cross.dot(newAB) < 0) twistAngle = -twistAngle;
       const qTwist = new THREE.Quaternion().setFromAxisAngle(newAB, twistAngle);
       this._rotateWorldUnclamped(fig, rootBone, qTwist);
-      fig.rootGroup.updateMatrixWorld(true);
+      rootBone.updateMatrixWorld(true);
     }
 
     // 3. Align lower segment (B -> C) to (B -> desiredC)
@@ -1936,13 +1957,13 @@ export class JointController {
     const newBC2 = desiredC.clone().sub(B).normalize();
     const q2 = new THREE.Quaternion().setFromUnitVectors(curBC2, newBC2);
     this._rotateWorldUnclamped(fig, midBone, q2);
-    fig.rootGroup.updateMatrixWorld(true);
+    midBone.updateMatrixWorld(true);
 
     // 4. Enforce Swing-Twist limits on rootBone first, then re-aim & clamp midBone so
     // shoulder/hip clamping never leaves the elbow/wrist or knee/ankle skewed off-target
     if (this.limitsEnabled) {
       this.clampBoneSwingTwist(fig, spec.root, prevRoot, { skipTwistBones: true });
-      fig.rootGroup.updateMatrixWorld(true);
+      this._refreshFrom(fig, spec.root);
       midBone.getWorldPosition(B);
       endBone.getWorldPosition(C);
       const curBC3 = C.clone().sub(B);
@@ -1950,10 +1971,10 @@ export class JointController {
       if (curBC3.lengthSq() > 1e-6 && newBC3.lengthSq() > 1e-6) {
         const q2Fix = new THREE.Quaternion().setFromUnitVectors(curBC3.normalize(), newBC3.normalize());
         this._rotateWorldUnclamped(fig, midBone, q2Fix);
-        fig.rootGroup.updateMatrixWorld(true);
+        midBone.updateMatrixWorld(true);
       }
       this.clampBoneSwingTwist(fig, spec.mid, prevMid, { skipTwistBones: true });
-      fig.rootGroup.updateMatrixWorld(true);
+      this._refreshFrom(fig, spec.mid);
     }
 
     // 5. End effector orientation: pinned -> restore exactly; foot near floor -> level softly
@@ -1980,6 +2001,21 @@ export class JointController {
     }
 
     fig.rootGroup.updateMatrixWorld(true);
+  }
+
+  /**
+   * v10.11 只重算一根骨及其子孙的世界矩阵（祖先沿链先刷新）。IK / CCD 内部每改一根骨就整个人偶
+   * updateMatrixWorld(true)（66 个节点）是接触求解的大头；改一根骨只影响它下面这一段。
+   * 上臂的限位会顺带改锁骨（肩胛节律），手的限位会改前臂扭转骨，所以从它们的父骨开始刷新。
+   */
+  _refreshFrom(fig, boneName) {
+    const s = boneName.slice(-1);
+    let b = fig.bones[boneName];
+    if (boneName.startsWith('upperarm_')) b = fig.bones[`clavicle_${s}`] || b;
+    else if (boneName.startsWith('hand_')) b = fig.bones[`lowerarm_${s}`] || b;
+    if (!b) return;
+    if (b.parent) b.parent.updateWorldMatrix(true, false);
+    b.updateMatrixWorld(true);
   }
 
   _rotateWorldUnclamped(fig, bone, worldDelta) {
@@ -2259,6 +2295,7 @@ export class JointController {
       this.mannequinMgr.updateTwistBones(fig);
     }
     fig.rootGroup.updateMatrixWorld(true);
+    if (this.contactLocks?.isLocked(fig, this.selectedBoneName)) this.contactLocks.rebaseContactRotation(fig, this.selectedBoneName);
     this.propMgr?.updateAttachedProps(this.mannequinMgr);
   }
 
@@ -2421,8 +2458,15 @@ export class JointController {
       item.el.style.display = 'none';
     }
 
+    // v10.9 接触锁定的手 / 脚：青色链环；够不到时红色
+    const locked = {};
+    for (const c of fig.contacts || []) locked[c.bone] = c;
+
     for (const [boneName, item] of this.handleMap.entries()) {
       const { def, el } = item;
+      const lc = locked[boneName];
+      el.classList.toggle('contact-locked', !!lc);
+      el.classList.toggle('contact-miss', !!(lc && lc._state && lc._state.miss));
       if (def.detail && !this.detailVisible) {
         el.style.display = 'none';
         continue;

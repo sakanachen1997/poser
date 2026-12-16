@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import { LIGHTING_PRESETS, EXTRA_LIGHT_TYPES, MAX_EXTRA_LIGHTS } from './lighting.js';
+import { EXTRA_LIGHT_TYPES, MAX_EXTRA_LIGHTS } from './lighting.js';
 import { StudioScene } from './scene.js';
 import { HANDLE_DEFS, FINGER_HANDLE_DEFS, decomposeSwingTwistY, composeSwingTwistY } from './joints.js';
-import { MODEL_CATALOG, modelKeyFor } from './mannequin.js';
+import { MODEL_CATALOG, modelKeyFor, PROPORTION_KEYS, defaultProportions } from './mannequin.js';
 import { PROP_CATALOG, PROP_COLORS, PROP_GROUPS } from './props.js';
 import {
   POSE_CATEGORIES,
@@ -26,7 +26,11 @@ export class StudioUI {
     history,
     captureSnapshot,
     applySnapshot,
+    guides = null,
+    contact = null,
   }) {
+    this.guides = guides;
+    this.contact = contact;
     this.studioScene = studioScene;
     this.lighting = lighting;
     this.mannequinMgr = mannequinMgr;
@@ -52,6 +56,7 @@ export class StudioUI {
     this._bindBottomHUD();
     this._bindJointBar();
     this._bindDrawerTabs();
+    this._bindDrawerFrame();
     this._bindModelsTab();
     this._bindPosesTab();
     this._bindHandsTab();
@@ -61,6 +66,39 @@ export class StudioUI {
     this._bindDrawingAids();
     this._bindViewTools();
     this._bindHistory();
+  }
+
+  // 透视辅助线（v10.5）：视平线 + 消失点放射线（js/perspective_guides.js）
+  _bindPerspectiveGuides() {
+    if (!this.guides) return;
+    const g = this.guides;
+    document.getElementById('chk-horizon').addEventListener('change', (e) => g.setState({ horizon: e.target.checked }));
+    document.querySelectorAll('#vp-mode-grid [data-vp]').forEach((btn) =>
+      btn.addEventListener('click', () => g.setState({ vpMode: btn.dataset.vp }) || this.syncPerspectiveGuides())
+    );
+    document.querySelectorAll('#vp-ref-grid [data-vpref]').forEach((btn) =>
+      btn.addEventListener('click', () => g.setState({ reference: btn.dataset.vpref }) || this.syncPerspectiveGuides())
+    );
+    const rng = document.getElementById('rng-vp-density');
+    rng.addEventListener('input', () => {
+      g.setState({ density: Number(rng.value) });
+      this.syncPerspectiveGuides();
+    });
+    this.syncPerspectiveGuides();
+  }
+
+  syncPerspectiveGuides() {
+    if (!this.guides) return;
+    const st = this.guides.getState();
+    document.getElementById('chk-horizon').checked = !!st.horizon;
+    document.querySelectorAll('#vp-mode-grid [data-vp]').forEach((b) => b.classList.toggle('active', b.dataset.vp === st.vpMode));
+    document.querySelectorAll('#vp-ref-grid [data-vpref]').forEach((b) => b.classList.toggle('active', b.dataset.vpref === st.reference));
+    const rng = document.getElementById('rng-vp-density');
+    rng.value = st.density;
+    document.getElementById('val-vp-density').textContent = String(st.density);
+    const off = st.vpMode === 'off';
+    document.getElementById('vp-ref-grid').style.opacity = off ? '0.45' : '';
+    document.getElementById('vp-density-row').style.opacity = off ? '0.45' : '';
   }
 
   _cacheElements() {
@@ -119,11 +157,11 @@ export class StudioUI {
     this.valFigRotY = document.getElementById('val-fig-roty');
   }
 
-  showToast(msg) {
+  showToast(msg, ms = 2100) {
     this.toastEl.textContent = msg;
     this.toastEl.classList.add('show');
     clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(() => this.toastEl.classList.remove('show'), 2100);
+    this._toastTimer = setTimeout(() => this.toastEl.classList.remove('show'), ms);
   }
 
   /** Light-dismiss popovers (settings, export, save, lens) and the button that opened each. */
@@ -161,6 +199,10 @@ export class StudioUI {
 
   /** Esc: close a popover first, then the side panel; returns false when there was nothing to close. */
   dismissTopmost() {
+    if (this.contact?.touchActive) {
+      this.contact.cancelTouch();
+      return true;
+    }
     const openPop = this._popoverPairs().find(([pop]) => pop?.classList.contains('open'));
     if (openPop) {
       this._closePopovers();
@@ -277,6 +319,235 @@ export class StudioUI {
       });
       grid.appendChild(btn);
     }
+  }
+
+  // 工程（v10.5）：存档弹窗里的当前工程操作；主页本身在 js/projects.js
+  _bindProjectControls() {
+    const goHome = async () => {
+      this._closePopovers?.();
+      if (this.homeScreen) await this.homeScreen.show();
+    };
+    document.getElementById('btn-home')?.addEventListener('click', goHome);
+    document.getElementById('btn-go-home')?.addEventListener('click', goHome);
+    document.getElementById('btn-project-rename')?.addEventListener('click', async () => {
+      const s = this.projectSession;
+      if (!s?.current) return;
+      const name = prompt('工程名称', s.current.name);
+      if (name && name.trim()) await s.rename(s.current.id, name.trim());
+    });
+    document.getElementById('btn-project-saveas')?.addEventListener('click', async () => {
+      const s = this.projectSession;
+      if (!s) return;
+      const base = s.current ? `${s.current.name} 副本` : '';
+      const name = prompt('新工程名称', base);
+      if (name === null) return;
+      await s.create({ name: name.trim() || undefined, snapshot: this.captureSnapshot(), view: null, keepView: true });
+      this.showToast(`已另存为新工程：${s.current.name}`);
+    });
+    document.getElementById('btn-project-export')?.addEventListener('click', async () => {
+      const s = this.projectSession;
+      if (!s?.current) {
+        this.showToast('还没有打开工程：先回主页新建或打开一个');
+        return;
+      }
+      const obj = await s.exportFile(s.current.id);
+      if (obj) {
+        const { downloadJSON } = await import('./projects.js');
+        downloadJSON(obj, s.current.name);
+        this.showToast('已导出工程文件');
+      }
+    });
+    const fileInput = document.getElementById('file-project-json');
+    document.getElementById('btn-project-import')?.addEventListener('click', () => fileInput?.click());
+    fileInput?.addEventListener('change', async () => {
+      const file = fileInput.files && fileInput.files[0];
+      fileInput.value = '';
+      if (!file || !this.projectSession) return;
+      try {
+        const meta = await this.projectSession.importFile(JSON.parse(await file.text()), file.name.replace(/\.json$/i, ''));
+        await this.projectSession.open(meta.id);
+        this._closePopovers?.();
+        this.showToast(`已导入并打开：${meta.name}`);
+      } catch (err) {
+        this.showToast(`导入失败：${err.message}`);
+      }
+    });
+    this.syncProjectInfo(null);
+  }
+
+  syncProjectInfo(meta) {
+    const el = document.getElementById('project-name');
+    if (el) el.textContent = meta ? meta.name : '未打开工程（调试模式不自动保存）';
+    const rn = document.getElementById('btn-project-rename');
+    if (rn) rn.disabled = !meta;
+    const ex = document.getElementById('btn-project-export');
+    if (ex) ex.disabled = !meta;
+  }
+
+  // 接触与放置（v10.5，js/contact.js）
+  _bindContactTools() {
+    const c = this.contact;
+    if (!c) return;
+    const sit = () => {
+      const prop = this.propMgr?.getSelectedProp();
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (!prop || !fig) return;
+      const r = c.sitOnProp(fig, prop);
+      this.showToast(r.message);
+      if (r.ok) {
+        this.history.push(this.captureSnapshot());
+        this.joints.selectWholeFigure(fig.id);
+        this.syncJointBar();
+      }
+    };
+    document.getElementById('btn-obj-sit')?.addEventListener('click', sit);
+    document.getElementById('btn-prop-sit')?.addEventListener('click', sit);
+
+    // 手的触碰方式（v10.10）：掌根 / 掌心 / 指尖，记在浏览器里；已锁定的手点这里 = 在原接触点换方式重新贴合
+    this.touchMode = (() => {
+      try {
+        const m = localStorage.getItem('posestudio.touchMode');
+        return ['heel', 'palm', 'tips'].includes(m) ? m : 'palm';
+      } catch (_) {
+        return 'palm';
+      }
+    })();
+    document.querySelectorAll('#touch-mode-seg [data-touch-mode]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const mode = b.dataset.touchMode;
+        this.touchMode = mode;
+        try {
+          localStorage.setItem('posestudio.touchMode', mode);
+        } catch (_) {}
+        if (c.touch) c.touch.mode = mode;
+        const fig = this.mannequinMgr.getActiveFigure();
+        const bone = this.joints.selectedBoneName;
+        if (fig && bone && bone.startsWith('hand') && c.isLocked(fig, bone) && !c.touchActive) {
+          const r = c.changeTouchMode(fig, bone, mode);
+          if (r) {
+            this.showToast(r.message);
+            if (r.ok) this.history.push(this.captureSnapshot());
+          }
+        }
+        this.syncJointBar();
+      });
+    });
+
+    const btnTouch = document.getElementById('btn-joint-touch');
+    btnTouch?.addEventListener('click', () => {
+      if (c.touchActive) {
+        c.cancelTouch();
+        return;
+      }
+      const fig = this.mannequinMgr.getActiveFigure();
+      const bone = this.joints.selectedBoneName;
+      const ok = c.startTouch(fig, bone, (r) => {
+        btnTouch.classList.remove('active');
+        if (!r) {
+          this.showToast('已取消触碰');
+          return;
+        }
+        this.showToast(r.message);
+        if (r.ok) {
+          this.history.push(this.captureSnapshot());
+          this.syncJointBar();
+        }
+      }, bone && bone.startsWith('hand') ? this.touchMode : null);
+      if (ok) {
+        btnTouch.classList.add('active');
+        const what = bone.startsWith('hand') ? { heel: '掌根', palm: '掌心', tips: '指尖' }[this.touchMode] : '脚底';
+        this.showToast(`点击要让${what}贴上去的位置（人偶身体 / 道具 / 地面）· Esc 取消`);
+      }
+    });
+
+    // 重心与支撑面：设置菜单、姿势面板「接触与放置」、视口右上角按钮三处开关同步（v10.9）
+    const chkCom = document.getElementById('chk-com');
+    const chkComPose = document.getElementById('chk-com-pose');
+    const btnComView = document.getElementById('btn-com-view');
+    const setCom = (on) => {
+      c.setComVisible(on);
+      if (chkCom) chkCom.checked = on;
+      if (chkComPose) chkComPose.checked = on;
+      if (btnComView) {
+        btnComView.classList.toggle('active', on);
+        btnComView.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+    };
+    this.setComVisible = setCom;
+    chkCom?.addEventListener('change', () => setCom(chkCom.checked));
+    chkComPose?.addEventListener('change', () => setCom(chkComPose.checked));
+    btnComView?.addEventListener('click', () => setCom(!c.comVisible));
+
+    // 接触锁定（v10.9）
+    document.getElementById('btn-joint-unlock')?.addEventListener('click', () => {
+      const fig = this.mannequinMgr.getActiveFigure();
+      const bone = this.joints.selectedBoneName;
+      if (c.unlockContact(fig, bone)) {
+        this.history.push(this.captureSnapshot());
+        this.showToast('已解除接触锁定');
+      }
+    });
+    document.getElementById('btn-contact-clear')?.addEventListener('click', () => {
+      const n = c.unlockAll();
+      if (n) {
+        this.history.push(this.captureSnapshot());
+        this.showToast(`已解除 ${n} 个接触`);
+      }
+    });
+    this.syncContactList(true);
+  }
+
+  /** 姿势面板「接触与放置」里的接触列表。force = 接触增删时重建；否则只在状态（够不到 / 暂停）变化时重建。 */
+  syncContactList(force = false) {
+    const box = document.getElementById('contact-list');
+    if (!box || !this.contact) return;
+    const items = this.contact.listContacts();
+    const sig = items
+      .map((it) => `${it.contact.id}|${it.ownerLabel}|${it.targetLabel}|${it.state?.miss ? 1 : 0}${it.state?.suspended ? 1 : 0}`)
+      .join(';');
+    if (!force && sig === this._contactSig) return;
+    this._contactSig = sig;
+    box.innerHTML = '';
+    for (const it of items) {
+      const row = document.createElement('div');
+      row.className = 'contact-item';
+      if (it.state?.miss) row.classList.add('miss');
+      if (it.state?.suspended) row.classList.add('suspended');
+      const text = document.createElement('span');
+      text.className = 'ci-text';
+      text.textContent = `${it.ownerLabel} → ${it.targetLabel}`;
+      row.appendChild(text);
+      if (it.state?.miss || it.state?.suspended) {
+        const st = document.createElement('span');
+        st.className = 'ci-state';
+        st.textContent = it.state.suspended ? '目标已隐藏' : `够不到 ${Math.round(it.state.posMm / 10)} cm`;
+        row.appendChild(st);
+      }
+      row.title = '点击选中这只手 / 脚';
+      row.addEventListener('click', () => {
+        this.mannequinMgr.setActiveFigure(it.fig.id);
+        this.joints.selectJoint(it.contact.bone);
+        this.syncGenderButtons();
+        this.syncJointBar();
+      });
+      const x = document.createElement('button');
+      x.className = 'ci-x';
+      x.textContent = '✕';
+      x.title = '解除这个接触';
+      x.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (this.contact.unlockContact(it.fig, it.contact.bone)) {
+          this.history.push(this.captureSnapshot());
+          this.showToast('已解除接触锁定');
+        }
+      });
+      row.appendChild(x);
+      box.appendChild(row);
+    }
+    const empty = document.getElementById('contact-empty');
+    if (empty) empty.style.display = items.length ? 'none' : '';
+    const clr = document.getElementById('btn-contact-clear');
+    if (clr) clr.style.display = items.length ? '' : 'none';
   }
 
   _buildSceneSlots() {
@@ -440,22 +711,6 @@ export class StudioUI {
         propColorGrid.appendChild(b);
       }
     }
-
-    const lightGrid = document.getElementById('light-preset-grid');
-    lightGrid.innerHTML = '';
-    for (const lp of LIGHTING_PRESETS) {
-      const btn = document.createElement('button');
-      btn.className = 'card-btn';
-      btn.dataset.lightId = lp.id;
-      btn.innerHTML = `<span>${lp.name}</span><span class="card-sub">${lp.sub}</span>`;
-      btn.addEventListener('click', () => {
-        this.lighting.applyPreset(lp.id);
-        this.syncLightingControls();
-        this.history.push(this.captureSnapshot());
-        this.showToast(`已切换光影：${lp.name}`);
-      });
-      lightGrid.appendChild(btn);
-    }
   }
 
   /** The blend sliders only do something after a preset was picked: show them from then on. */
@@ -495,6 +750,10 @@ export class StudioUI {
     document.getElementById('chk-light-gizmo').addEventListener('change', (e) => {
       this.lighting.setGizmoVisible(e.target.checked);
     });
+    document.getElementById('btn-light-gizmo-reset')?.addEventListener('click', () => {
+      this.lighting.setGizmoPosition(null);
+      this.showToast('金色箭头已放回默认位置');
+    });
     document.getElementById('chk-grid').addEventListener('change', (e) => {
       this.studioScene.setGridVisible(e.target.checked);
     });
@@ -522,6 +781,9 @@ export class StudioUI {
     document.getElementById('chk-thirds').addEventListener('change', (e) => {
       document.getElementById('thirds-overlay').classList.toggle('show', e.target.checked);
     });
+    this._bindPerspectiveGuides();
+    this._bindProjectControls();
+    this._bindContactTools();
 
     // Whole-pose actions (姿势 panel; reset is also in the whole-figure context bar)
     document.getElementById('btn-snap-ground').addEventListener('click', () => {
@@ -753,8 +1015,16 @@ export class StudioUI {
           this.joints.transformControls.visible = false;
           this.mannequinMgr.setSelectionHighlightSuppressed(true);
           this.lighting.setGizmoVisible(false);
+          this.contact?.setHelpersHidden(true);
+          if (this.guides) {
+            this.guides.hiddenForExport = true;
+          }
         },
         restoreHelpers: () => {
+          this.contact?.setHelpersHidden(false);
+          if (this.guides) {
+            this.guides.hiddenForExport = false;
+          }
           this.joints.setHandlesVisible(prevHandles);
           this.joints.setGizmoVisible(prevGizmo);
           this.joints.transformControls.visible = prevTC;
@@ -997,6 +1267,14 @@ export class StudioUI {
       this.btnJointHandProps.style.display = 'none';
       this.btnPelvisMode.style.display = 'none';
       this.btnJointPin.style.display = 'none';
+      const bt = document.getElementById('btn-joint-touch');
+      if (bt) bt.style.display = 'none';
+      const tms = document.getElementById('touch-mode-seg');
+      if (tms) tms.style.display = 'none';
+      const bu = document.getElementById('btn-joint-unlock');
+      if (bu) bu.style.display = 'none';
+      const bs = document.getElementById('btn-obj-sit');
+      if (bs) bs.style.display = 'none';
       this.btnJointReset.style.display = 'none';
       this.btnJointMirror.style.display = 'none';
       this.btnBodyFlip.style.display = 'none';
@@ -1057,6 +1335,8 @@ export class StudioUI {
         this.btnObjRotate.classList.toggle('active', this.joints.propTransformMode === 'rotate');
         this.btnObjScale.classList.toggle('active', this.joints.propTransformMode === 'scale');
         this.btnObjGround.style.display = 'inline-block';
+        const bs = document.getElementById('btn-obj-sit');
+        if (bs && this.contact?.isSittable(prop)) bs.style.display = 'inline-block';
       }
       if (this.btnObjVis) {
         this.btnObjVis.style.display = 'inline-block';
@@ -1121,6 +1401,26 @@ export class StudioUI {
 
     const pinnable = !!(def && def.pinnable);
     this.btnJointPin.style.display = pinnable ? 'inline-block' : 'none';
+    const btnTouch = document.getElementById('btn-joint-touch');
+    if (btnTouch) {
+      btnTouch.style.display = this.contact && /^(hand|foot)_[lr]$/.test(boneName || '') ? 'inline-block' : 'none';
+      btnTouch.classList.toggle('active', !!this.contact?.touchActive);
+    }
+    const tmSeg = document.getElementById('touch-mode-seg');
+    if (tmSeg) {
+      const isHand = !!this.contact && /^hand_[lr]$/.test(boneName || '');
+      tmSeg.style.display = isHand ? 'inline-flex' : 'none';
+      if (isHand) {
+        const lc = this.contact.getContact(this.mannequinMgr.getActiveFigure(), boneName);
+        const cur = lc && !this.contact.touchActive ? lc.mode || null : this.touchMode;
+        tmSeg.querySelectorAll('[data-touch-mode]').forEach((b) => b.classList.toggle('active', b.dataset.touchMode === cur));
+      }
+    }
+    const btnUnlock = document.getElementById('btn-joint-unlock');
+    if (btnUnlock) {
+      const fig = this.mannequinMgr.getActiveFigure();
+      btnUnlock.style.display = this.contact && boneName && this.contact.isLocked(fig, boneName) ? 'inline-block' : 'none';
+    }
     const pinned = pinnable && !!this.joints.pins[boneName];
     this.btnJointPin.textContent = pinned ? '已钉住 ✓' : '钉住';
     this.btnJointPin.classList.toggle('active', pinned);
@@ -1158,6 +1458,170 @@ export class StudioUI {
     const btn = this.railBtns.find((b) => b.dataset.tab === tabKey);
     if (this.drawerTitle && btn) this.drawerTitle.textContent = btn.querySelector('span')?.textContent || '';
     this._syncRail();
+  }
+
+  /**
+   * 右侧面板（v10.10）：拖标题栏移动、拖左下角调大小、双击标题栏复位；底色透明度三档切换。
+   * 位置 / 大小 / 透明度记在浏览器里；窗口变小时自动收回到可见范围。
+   */
+  _bindDrawerFrame() {
+    const d = this.studioDrawer;
+    const header = d?.querySelector('.drawer-header');
+    if (!d || !header) return;
+    this._bindFloatingFrame(d, {
+      handle: header,
+      rectKey: 'posestudio.drawerRect',
+      alphaKey: 'posestudio.drawerAlpha',
+      alphaVar: '--drawer-alpha',
+      alphaBtn: document.getElementById('btn-drawer-opacity'),
+      corner: 'bl',
+      minW: 260,
+      minH: 180,
+      name: '面板',
+    });
+    // v10.11 底部关节菜单：同样可以拖标题行移动、拖右下角调大小、双击复位、底色半透明
+    const bar = this.jointBar || document.getElementById('joint-bar');
+    const barHeader = bar?.querySelector('.joint-bar-header');
+    if (bar && barHeader) {
+      this._bindFloatingFrame(bar, {
+        handle: barHeader,
+        rectKey: 'posestudio.jointBarRect',
+        alphaKey: 'posestudio.jointBarAlpha',
+        alphaVar: '--bar-alpha',
+        alphaBtn: document.getElementById('btn-bar-opacity'),
+        corner: 'br',
+        minW: 300,
+        minH: 90,
+        autoHeight: true,
+        name: '关节菜单',
+      });
+    }
+  }
+
+  /**
+   * 浮动面板（v10.10 右侧面板，v10.11 起底部关节菜单也用）：拖 handle 移动，拖角上的把手调大小，
+   * 双击 handle 复位，透明度按钮三档循环。位置 / 大小 / 透明度存在 localStorage，窗口变化时夹回可见范围。
+   * autoHeight：只移动、没调过高度时高度随内容（关节菜单的按钮随选中对象变化）。
+   */
+  _bindFloatingFrame(el, { handle, rectKey, alphaKey, alphaVar, alphaBtn, corner = 'bl', minW = 260, minH = 120, autoHeight = false, name = '面板' }) {
+    const load = (k) => {
+      try {
+        return JSON.parse(localStorage.getItem(k) || 'null');
+      } catch (_) {
+        return null;
+      }
+    };
+    const save = (k, v) => {
+      try {
+        if (v === null) localStorage.removeItem(k);
+        else localStorage.setItem(k, JSON.stringify(v));
+      } catch (_) {}
+    };
+    const grip = document.createElement('div');
+    grip.className = `frame-resize frame-resize-${corner}`;
+    grip.title = `拖动调整${name}大小（双击标题栏复位）`;
+    el.appendChild(grip);
+
+    const host = () => {
+      const p = el.offsetParent || el.parentElement;
+      const r = p ? p.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+      return { left: r.left, top: r.top, width: r.width || window.innerWidth, height: r.height || window.innerHeight };
+    };
+    let rect = null;
+    const apply = (r) => {
+      if (!r) {
+        for (const k of ['left', 'top', 'width', 'height', 'right', 'bottom', 'transform']) el.style[k] = '';
+        el.classList.remove('custom-rect');
+        rect = null;
+        return null;
+      }
+      const H = host();
+      const w = Math.max(minW, Math.min(r.width, H.width - 16));
+      const h = r.height == null ? null : Math.max(minH, Math.min(r.height, H.height - 16));
+      Object.assign(el.style, { width: `${w}px`, height: h == null ? '' : `${h}px`, right: 'auto', bottom: 'auto', transform: 'none' });
+      const effH = h == null ? el.offsetHeight : h; // 隐藏时为 0：显示后 ResizeObserver 再夹一次
+      const l = Math.max(8, Math.min(r.left, H.width - w - 8));
+      const t = Math.max(8, Math.min(r.top, H.height - effH - 8));
+      Object.assign(el.style, { left: `${l}px`, top: `${t}px` });
+      el.classList.add('custom-rect');
+      rect = { left: l, top: t, width: w, height: h };
+      return rect;
+    };
+    const current = () => {
+      const H = host();
+      const b = el.getBoundingClientRect();
+      const keepAuto = autoHeight && !(rect && rect.height != null);
+      return { left: b.left - H.left, top: b.top - H.top, width: b.width, height: keepAuto ? null : b.height };
+    };
+    apply(load(rectKey));
+    window.addEventListener('resize', () => {
+      if (rect) apply(rect);
+    });
+    // 内容变高（关节菜单换了选中对象）时保持在窗口内
+    if (autoHeight && typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => {
+        if (rect && !el.classList.contains('frame-dragging')) apply(rect);
+      }).observe(el);
+    }
+
+    const startDrag = (e, onMove) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const r0 = current();
+      const x0 = e.clientX;
+      const y0 = e.clientY;
+      const target = e.currentTarget;
+      try {
+        target.setPointerCapture(e.pointerId);
+      } catch (_) {}
+      el.classList.add('frame-dragging');
+      const move = (ev) => apply(onMove(r0, ev.clientX - x0, ev.clientY - y0));
+      const up = () => {
+        target.removeEventListener('pointermove', move);
+        target.removeEventListener('pointerup', up);
+        target.removeEventListener('pointercancel', up);
+        el.classList.remove('frame-dragging');
+        if (rect) save(rectKey, rect);
+      };
+      target.addEventListener('pointermove', move);
+      target.addEventListener('pointerup', up);
+      target.addEventListener('pointercancel', up);
+    };
+    handle.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) return;
+      startDrag(e, (r0, dx, dy) => ({ ...r0, left: r0.left + dx, top: r0.top + dy }));
+    });
+    handle.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button')) return;
+      apply(null);
+      save(rectKey, null);
+      this.showToast(`${name}已复位`);
+    });
+    // 左下角：往左拖变宽（右边缘不动）；右下角：往右拖变宽（左边缘不动）。往下拖都是变高
+    grip.addEventListener('pointerdown', (e) =>
+      startDrag(e, (r0, dx, dy) => {
+        const h0 = r0.height == null ? el.getBoundingClientRect().height : r0.height;
+        const height = Math.max(minH, h0 + dy);
+        if (corner === 'br') return { left: r0.left, top: r0.top, width: Math.max(minW, r0.width + dx), height };
+        const w = Math.max(minW, r0.width - dx);
+        return { left: r0.left + r0.width - w, top: r0.top, width: w, height };
+      })
+    );
+
+    const LEVELS = [0.85, 0.65, 0.45];
+    let alpha = LEVELS.includes(load(alphaKey)) ? load(alphaKey) : 0.65;
+    const setAlpha = (a) => {
+      alpha = a;
+      el.style.setProperty(alphaVar, String(a));
+      if (alphaBtn) alphaBtn.textContent = `${Math.round(a * 100)}%`;
+    };
+    setAlpha(alpha);
+    alphaBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setAlpha(LEVELS[(LEVELS.indexOf(alpha) + 1) % LEVELS.length]);
+      save(alphaKey, alpha);
+    });
   }
 
   openPanel(tabKey) {
@@ -1232,15 +1696,12 @@ export class StudioUI {
     });
 
     document.getElementById('btn-add-second').addEventListener('click', async () => {
-      if (this.mannequinMgr.figures.length >= 4) {
-        this.showToast('最多支持 4 个人偶同框');
-        return;
-      }
       await this.mannequinMgr.addFigure();
       this.syncGenderButtons();
       this.joints.selectWholeFigure(this.mannequinMgr.activeFigureId, 'translate');
       this.history.push(this.captureSnapshot());
       this.showToast('已添加新人偶，可在视口直接拖动平移或旋转');
+      this._hintManyFigures();
     });
 
     document.getElementById('btn-dup-figure')?.addEventListener('click', () => this.duplicateActiveFigure());
@@ -1274,6 +1735,71 @@ export class StudioUI {
       this.mannequinMgr.setHeadScale(this.mannequinMgr.getActiveFigure(), s);
     });
     rngHead.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+    this._initProportionSliders();
+  }
+
+  /** v10.8 bone lengths: one slider per PROPORTION_KEYS entry (rest pose is rebaked, see setFigureProportions). */
+  _initProportionSliders() {
+    const host = document.getElementById('prop-sliders');
+    if (!host) return;
+    this._propInputs = {};
+    for (const [key, def] of Object.entries(PROPORTION_KEYS)) {
+      const row = document.createElement('div');
+      row.className = 'slider-row';
+      row.innerHTML = `<div class="slider-head"><span>${def.label}</span><span id="val-prop-${key}">100%</span></div>
+        <input type="range" id="rng-prop-${key}" min="${def.range[0]}" max="${def.range[1]}" step="0.01" value="1" />`;
+      host.appendChild(row);
+      const rng = row.querySelector('input');
+      const val = row.querySelector(`#val-prop-${key}`);
+      this._propInputs[key] = { rng, val };
+      rng.addEventListener('input', () => {
+        val.textContent = `${Math.round(Number(rng.value) * 100)}%`;
+        this._queueProportions();
+      });
+      rng.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+    }
+    document.getElementById('btn-prop-reset').addEventListener('click', () => {
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (!fig) return;
+      this._applyProportions(fig, defaultProportions());
+      this.syncGenderButtons();
+      this.history.push(this.captureSnapshot());
+    });
+  }
+
+  _queueProportions() {
+    if (this._propRaf) return;
+    this._propRaf = requestAnimationFrame(() => {
+      this._propRaf = 0;
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (!fig) return;
+      const p = {};
+      for (const [k, { rng }] of Object.entries(this._propInputs)) p[k] = Number(rng.value);
+      this._applyProportions(fig, p);
+    });
+  }
+
+  /** Pelvis stays put; a figure that stood on the floor keeps standing on it. */
+  _applyProportions(fig, p) {
+    const mgr = this.mannequinMgr;
+    const grounded = Math.abs(this._figureMinY(fig)) < 0.01;
+    if (!mgr.setFigureProportions(fig, p)) return;
+    if (grounded) mgr.snapFeetToGround(fig);
+  }
+
+  _figureMinY(fig) {
+    fig.rootGroup.updateMatrixWorld(true);
+    const mesh = fig.skinnedMesh;
+    const count = mesh.geometry.attributes.position.count;
+    const step = count > 30000 ? 24 : 8;
+    const t = new THREE.Vector3();
+    let minY = Infinity;
+    for (let i = 0; i < count; i += step) {
+      mesh.getVertexPosition(i, t);
+      t.applyMatrix4(mesh.matrixWorld);
+      if (t.y < minY) minY = t.y;
+    }
+    return minY;
   }
 
   _eyeIconSvg(visible) {
@@ -1282,15 +1808,20 @@ export class StudioUI {
       : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.77 21.77 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 7 11 7a21.8 21.8 0 0 1-3.16 4.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
   }
 
+  /** v10.14: no figure cap any more; past 6 figures say once that the view will get slower. */
+  _hintManyFigures() {
+    const n = this.mannequinMgr.figures.length;
+    if (n > 6 && !this._manyFiguresHinted) {
+      this._manyFiguresHinted = true;
+      this.showToast(`已有 ${n} 个人偶：人偶越多越卡，不需要的可以隐藏或删除`);
+    }
+  }
+
   /** Copy the active figure (outfit, pose, facing, scales, muscle tension) plus the props held in its hands. */
   async duplicateActiveFigure() {
     if (this._duplicating) return;
     const src = this.mannequinMgr.getActiveFigure();
     if (!src) return;
-    if (this.mannequinMgr.figures.length >= 4) {
-      this.showToast('最多支持 4 个人偶同框');
-      return;
-    }
     this._duplicating = true;
     try {
       const fig = await this.mannequinMgr.duplicateFigure(src.id);
@@ -1316,6 +1847,7 @@ export class StudioUI {
       this.joints.selectWholeFigure(fig.id, 'translate');
       this.history.push(this.captureSnapshot());
       this.showToast('已复制人偶（服装、姿势、手持道具都已保留），可直接拖动摆放');
+      this._hintManyFigures();
     } finally {
       this._duplicating = false;
     }
@@ -1354,6 +1886,7 @@ export class StudioUI {
   syncGenderButtons() {
     const fig = this.mannequinMgr.getActiveFigure();
     if (!fig) return;
+    this.syncContactList?.(); // 人偶增删后列表里的「人偶 n」编号跟着变
     document.querySelectorAll('#model-select-grid [data-model]').forEach((btn) => {
       btn.classList.toggle('active', !fig.clothed && btn.dataset.model === fig.modelKey);
     });
@@ -1367,6 +1900,13 @@ export class StudioUI {
     document.getElementById('val-scale').textContent = `${Math.round(fig.scale * 100)}%`;
     document.getElementById('rng-head-scale').value = fig.headScale;
     document.getElementById('val-head-scale').textContent = `${Math.round(fig.headScale * 100)}%`;
+    if (this._propInputs) {
+      const pr = fig.proportions || defaultProportions();
+      for (const [k, { rng, val }] of Object.entries(this._propInputs)) {
+        rng.value = pr[k] ?? 1;
+        val.textContent = `${Math.round((pr[k] ?? 1) * 100)}%`;
+      }
+    }
 
     const figList = document.getElementById('figure-list-grid');
     if (figList) {
@@ -1402,8 +1942,8 @@ export class StudioUI {
     const addBtn = document.getElementById('btn-add-second');
     const dupBtn = document.getElementById('btn-dup-figure');
     const rmBtn = document.getElementById('btn-remove-second');
-    if (addBtn) addBtn.disabled = n >= 4;
-    if (dupBtn) dupBtn.disabled = n >= 4;
+    if (addBtn) addBtn.disabled = false; // v10.14: no figure cap
+    if (dupBtn) dupBtn.disabled = n < 1;
     if (rmBtn) rmBtn.disabled = n <= 1;
     this.syncVisibilityList();
   }
@@ -1662,6 +2202,8 @@ export class StudioUI {
       const b = document.getElementById(bid);
       if (b) b.style.display = holdable || sel.attachTo ? '' : 'none';
     }
+    const btnSit = document.getElementById('btn-prop-sit');
+    if (btnSit) btnSit.style.display = this.contact?.isSittable(sel) && !sel.attachTo ? '' : 'none';
     document.getElementById('btn-prop-move').classList.toggle('active', this.joints.propTransformMode === 'translate');
     document.getElementById('btn-prop-rotate').classList.toggle('active', this.joints.propTransformMode === 'rotate');
     document.getElementById('btn-prop-scale').classList.toggle('active', this.joints.propTransformMode === 'scale');

@@ -91,6 +91,48 @@ export const STUDY_UNIFORMS = {
 /** Contour outline (inverted hull) width, as a fraction of the camera distance. */
 export const OUTLINE_UNIFORMS = { uOutlineWidth: { value: 0.0022 } };
 
+/**
+ * v10.8 bone-length / proportion controls. Each key scales the listed segments (base bone -> end bone)
+ * along their own rest axis; `range` is the UI slider range. Defaults (1) leave the model untouched.
+ */
+export const PROPORTION_KEYS = {
+  legs: { label: '腿长', range: [0.85, 1.2] },
+  arms: { label: '臂长', range: [0.88, 1.15] },
+  torso: { label: '躯干长（腰腹）', range: [0.85, 1.2] },
+  neck: { label: '脖子长', range: [0.7, 1.5] },
+  shoulders: { label: '肩宽', range: [0.85, 1.2] },
+};
+const PROPORTION_SEGMENTS = [
+  ['thigh_l', 'calf_l', 'legs'], ['calf_l', 'foot_l', 'legs'],
+  ['thigh_r', 'calf_r', 'legs'], ['calf_r', 'foot_r', 'legs'],
+  ['upperarm_l', 'lowerarm_l', 'arms'], ['lowerarm_l', 'hand_l', 'arms'],
+  ['upperarm_r', 'lowerarm_r', 'arms'], ['lowerarm_r', 'hand_r', 'arms'],
+  // waist and abdomen only: the rib cage + shoulder girdle (spine_03) stays rigid, so the chest keeps its shape
+  ['pelvis', 'spine_01', 'torso'], ['spine_01', 'spine_02', 'torso'], ['spine_02', 'spine_03', 'torso'],
+  ['neck_01', 'head', 'neck'],
+  ['clavicle_l', 'upperarm_l', 'shoulders'], ['clavicle_r', 'upperarm_r', 'shoulders'],
+];
+// helper / twist bones deform with the segment they sit in
+const PROPORTION_OWNER = {
+  thigh_roll_l: 'thigh_l', thigh_roll_r: 'thigh_r',
+  upperarm_roll_l: 'upperarm_l', upperarm_roll_r: 'upperarm_r',
+  lowerarm_twist_l: 'lowerarm_l', lowerarm_twist_r: 'lowerarm_r',
+  shoulder_helper_l: 'upperarm_l', shoulder_helper_r: 'upperarm_r',
+};
+export function defaultProportions() {
+  return Object.fromEntries(Object.keys(PROPORTION_KEYS).map((k) => [k, 1]));
+}
+export function normalizeProportions(p) {
+  const out = defaultProportions();
+  if (p && typeof p === 'object') {
+    for (const [k, def] of Object.entries(PROPORTION_KEYS)) {
+      const v = Number(p[k]);
+      if (Number.isFinite(v)) out[k] = Math.min(def.range[1], Math.max(def.range[0], v));
+    }
+  }
+  return out;
+}
+
 const STUDY_FRAGMENT = /* glsl */ `
   if ( uToneSteps != 0.0 ) {
     // lighting-only value: divide out the albedo so the dark shorts follow the body's light/shadow
@@ -108,6 +150,10 @@ const STUDY_FRAGMENT = /* glsl */ `
     }
   }
 `;
+
+/** Bone texture layout with per-bone dual quaternions (v10.12): matrices from texel 0, DQs from texel DQ_BASE. */
+const DQ_TEX_SIZE = 32;
+const DQ_BASE = 512; // 4 texels per matrix -> room for 128 bones; 3 texels per DQ up to texel 896
 
 const DQS_PARS = /* glsl */ `
 #ifdef USE_SKINNING
@@ -138,6 +184,19 @@ const DQS_PARS = /* glsl */ `
     vec3 t = M[3].xyz / sc;
     qd = 0.5 * vec4( t * qr.w + cross( t, qr.xyz ), -dot( t, qr.xyz ) );
   }
+  // v10.12: the same dual quaternion, converted once per bone on the CPU (writeBoneDQs) and stored in the
+  // bone texture after the matrices; a skeleton without that block (texture narrower than 32) converts here.
+  void dqsBone( const in float i, const in mat4 boneMat, out vec4 qr, out vec4 qd, out float sc ) {
+    int size = textureSize( boneTexture, 0 ).x;
+    if ( size >= ${DQ_TEX_SIZE} ) {
+      int j = ${DQ_BASE} + int( i ) * 3;
+      qr = texelFetch( boneTexture, ivec2( j % size, j / size ), 0 );
+      qd = texelFetch( boneTexture, ivec2( ( j + 1 ) % size, ( j + 1 ) / size ), 0 );
+      sc = texelFetch( boneTexture, ivec2( ( j + 2 ) % size, ( j + 2 ) / size ), 0 ).x;
+    } else {
+      dqsFromMatrix( bindMatrixInverse * boneMat * bindMatrix, qr, qd, sc );
+    }
+  }
 #endif
 `;
 
@@ -153,10 +212,10 @@ const DQS_SKINBASE = /* glsl */ `
     vec4 r1; vec4 d1; float s1;
     vec4 r2; vec4 d2; float s2;
     vec4 r3; vec4 d3; float s3;
-    dqsFromMatrix( bindMatrixInverse * boneMatX * bindMatrix, r0, d0, s0 );
-    dqsFromMatrix( bindMatrixInverse * boneMatY * bindMatrix, r1, d1, s1 );
-    dqsFromMatrix( bindMatrixInverse * boneMatZ * bindMatrix, r2, d2, s2 );
-    dqsFromMatrix( bindMatrixInverse * boneMatW * bindMatrix, r3, d3, s3 );
+    dqsBone( skinIndex.x, boneMatX, r0, d0, s0 );
+    dqsBone( skinIndex.y, boneMatY, r1, d1, s1 );
+    dqsBone( skinIndex.z, boneMatZ, r2, d2, s2 );
+    dqsBone( skinIndex.w, boneMatW, r3, d3, s3 );
     // Sequential hemisphere alignment against running weighted sum eliminates 3-bone equal-weight tears
     dqR = skinWeight.x * r0;
     dqD = skinWeight.x * d0;
@@ -220,7 +279,257 @@ export function patchShaderForDQS(shader) {
     .replace('#include <skinning_pars_vertex>', `#include <skinning_pars_vertex>\n${DQS_PARS}`)
     .replace('#include <skinbase_vertex>', DQS_SKINBASE)
     .replace('#include <skinnormal_vertex>', DQS_SKINNORMAL)
-    .replace('#include <skinning_vertex>', DQS_SKINNING);
+    .replace('#include <skinning_vertex>', DQS_SKINNING)
+    .replace('#include <morphtarget_vertex>', MORPH_DELTA_POS)
+    .replace('#include <morphnormal_vertex>', MORPH_DELTA_NRM);
+  shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>\n${MORPH_DELTA_PARS}`);
+}
+
+/*
+ * Corrective morphs mixed on the CPU (v10.12).
+ * Every corrective is pose-driven, about 14 of the 32 are non-zero in an ordinary pose, and three.js fetches
+ * each non-zero target for every vertex (position + normal, two texelFetch each) although a target moves only
+ * 0.2k-5k of the 47k vertices. The proxy sums influence x delta over each target's own vertices once per pose
+ * change and hands the GPU two plain vec3 attributes instead. Only the renderer sees it: while
+ * renderer.render runs, the body mesh and its outline borrow a geometry that shares every attribute buffer but
+ * carries no morph targets; everywhere else (CPU skinning, contact, raycasts, selftest) mesh.geometry and
+ * morphTargetInfluences are unchanged. A mesh rendered without the swap still gets three.js's own morphs.
+ */
+const MORPH_DELTA_PARS = /* glsl */ `
+#ifdef USE_SKINNING
+  attribute vec3 morphDeltaPos;
+  attribute vec3 morphDeltaNrm;
+#endif
+`;
+const MORPH_DELTA_POS = /* glsl */ `
+#include <morphtarget_vertex>
+#ifdef USE_SKINNING
+  transformed += morphDeltaPos;
+#endif
+`;
+const MORPH_DELTA_NRM = /* glsl */ `
+#include <morphnormal_vertex>
+#ifdef USE_SKINNING
+  objectNormal += morphDeltaNrm;
+#endif
+`;
+
+const _dqM = new THREE.Matrix4();
+
+/**
+ * Give `skeleton` a 32x32 bone texture whose texels DQ_BASE.. hold, per bone, the dual quaternion of
+ * bindMatrixInverse x boneMatrix x bindMatrix (qr, qd, scale), refreshed whenever three.js refreshes the matrices.
+ * Same arithmetic as the shader's dqsFromMatrix, in double precision.
+ */
+export function installBoneDQs(skeleton, mesh) {
+  if (skeleton._dqMesh) {
+    skeleton._dqMesh = mesh;
+    return true;
+  }
+  const nb = skeleton.bones.length;
+  if (nb * 4 > DQ_BASE || DQ_BASE + nb * 3 > DQ_TEX_SIZE * DQ_TEX_SIZE) return false;
+  const arr = new Float32Array(DQ_TEX_SIZE * DQ_TEX_SIZE * 4);
+  arr.set(skeleton.boneMatrices.subarray(0, nb * 16));
+  const old = skeleton.boneTexture;
+  const tex = new THREE.DataTexture(arr, DQ_TEX_SIZE, DQ_TEX_SIZE, THREE.RGBAFormat, THREE.FloatType);
+  tex.needsUpdate = true;
+  skeleton.boneMatrices = arr;
+  skeleton.boneTexture = tex;
+  if (old) old.dispose();
+  skeleton._dqMesh = mesh;
+  const update = skeleton.update;
+  skeleton.update = function updateWithDQs() {
+    update.call(this);
+    writeBoneDQs(this);
+  };
+  writeBoneDQs(skeleton);
+  return true;
+}
+
+export function writeBoneDQs(skeleton) {
+  const mesh = skeleton._dqMesh;
+  const arr = skeleton.boneMatrices;
+  const nb = skeleton.bones.length;
+  for (let i = 0; i < nb; i++) {
+    _dqM.fromArray(arr, i * 16);
+    _dqM.premultiply(mesh.bindMatrixInverse).multiply(mesh.bindMatrix);
+    const e = _dqM.elements; // column-major: m[c][r] = e[c * 4 + r]
+    const sc = Math.hypot(e[0], e[1], e[2]);
+    const m00 = e[0] / sc, m01 = e[1] / sc, m02 = e[2] / sc;
+    const m10 = e[4] / sc, m11 = e[5] / sc, m12 = e[6] / sc;
+    const m20 = e[8] / sc, m21 = e[9] / sc, m22 = e[10] / sc;
+    let x, y, z, w;
+    const tr = m00 + m11 + m22;
+    if (tr > 0) {
+      const s = Math.sqrt(tr + 1) * 2;
+      x = (m12 - m21) / s; y = (m20 - m02) / s; z = (m01 - m10) / s; w = 0.25 * s;
+    } else if (m00 > m11 && m00 > m22) {
+      const s = Math.sqrt(1 + m00 - m11 - m22) * 2;
+      x = 0.25 * s; y = (m10 + m01) / s; z = (m20 + m02) / s; w = (m12 - m21) / s;
+    } else if (m11 > m22) {
+      const s = Math.sqrt(1 + m11 - m00 - m22) * 2;
+      x = (m10 + m01) / s; y = 0.25 * s; z = (m21 + m12) / s; w = (m20 - m02) / s;
+    } else {
+      const s = Math.sqrt(1 + m22 - m00 - m11) * 2;
+      x = (m20 + m02) / s; y = (m21 + m12) / s; z = 0.25 * s; w = (m01 - m10) / s;
+    }
+    const ql = Math.hypot(x, y, z, w);
+    x /= ql; y /= ql; z /= ql; w /= ql;
+    const tx = e[12] / sc, ty = e[13] / sc, tz = e[14] / sc;
+    const o = (DQ_BASE + i * 3) * 4;
+    arr[o] = x; arr[o + 1] = y; arr[o + 2] = z; arr[o + 3] = w;
+    // qd = 0.5 * ( t * qr.w + cross( t, qr.xyz ), -dot( t, qr.xyz ) )
+    arr[o + 4] = 0.5 * (tx * w + (ty * z - tz * y));
+    arr[o + 5] = 0.5 * (ty * w + (tz * x - tx * z));
+    arr[o + 6] = 0.5 * (tz * w + (tx * y - ty * x));
+    arr[o + 7] = -0.5 * (tx * x + ty * y + tz * z);
+    arr[o + 8] = sc;
+    arr[o + 9] = arr[o + 10] = arr[o + 11] = 0;
+  }
+}
+
+export class MorphProxy {
+  constructor() {
+    this.geometry = null; // source geometry the sparse lists were built from
+    this.renderGeo = null;
+    this.sig = '';
+    this.last = null; // influences the deltas were mixed for
+    this.updates = 0;
+  }
+
+  static _sig(g) {
+    const P = g.morphAttributes.position || [];
+    const N = g.morphAttributes.normal || [];
+    let v = `${P.length}/${N.length}`;
+    for (const a of P) v += `,${a.version}`;
+    for (const a of N) v += `,${a.version}`;
+    return v;
+  }
+
+  /** Render geometry for `mesh`, with deltas mixed for its current influences; null = leave it to three.js. */
+  sync(mesh) {
+    const g = mesh.geometry;
+    const P = g.morphAttributes.position;
+    const infl = mesh.morphTargetInfluences;
+    if (!P || !P.length || g.morphTargetsRelative === false || !infl || infl.length !== P.length) return null;
+    const sig = MorphProxy._sig(g);
+    if (this.geometry !== g || this.sig !== sig) this._build(g, sig);
+    const rg = this.renderGeo;
+    for (const name in g.attributes) {
+      if (rg.attributes[name] !== g.attributes[name]) rg.setAttribute(name, g.attributes[name]);
+    }
+    if (rg.index !== g.index) rg.setIndex(g.index);
+    let changed = false;
+    for (let i = 0; i < infl.length; i++) {
+      if (infl[i] !== this.last[i]) { changed = true; break; }
+    }
+    if (changed) this._mix(infl);
+    return rg;
+  }
+
+  _build(g, sig) {
+    const n = g.attributes.position.count;
+    const P = g.morphAttributes.position;
+    const N = g.morphAttributes.normal || [];
+    this.targets = P.map((pa, t) => {
+      const pArr = pa.array;
+      const nArr = N[t] ? N[t].array : null;
+      const idx = [];
+      for (let v = 0; v < n; v++) {
+        const k = v * 3;
+        if (pArr[k] || pArr[k + 1] || pArr[k + 2] || (nArr && (nArr[k] || nArr[k + 1] || nArr[k + 2]))) idx.push(v);
+      }
+      const vals = new Float32Array(idx.length * 6);
+      idx.forEach((v, j) => {
+        for (let c = 0; c < 3; c++) {
+          vals[j * 6 + c] = pArr[v * 3 + c];
+          vals[j * 6 + 3 + c] = nArr ? nArr[v * 3 + c] : 0;
+        }
+      });
+      return { idx: Int32Array.from(idx), vals };
+    });
+    const touched = new Uint8Array(n);
+    for (const t of this.targets) for (const v of t.idx) touched[v] = 1;
+    const union = [];
+    for (let v = 0; v < n; v++) if (touched[v]) union.push(v);
+    this.union = Int32Array.from(union);
+    this.range = union.length ? [union[0], union[union.length - 1] + 1] : [0, 0];
+    this.mixP = new Float64Array(n * 3);
+    this.mixN = new Float64Array(n * 3);
+    this.dispose();
+    const rg = new THREE.BufferGeometry();
+    rg.setIndex(g.index);
+    for (const name in g.attributes) rg.setAttribute(name, g.attributes[name]);
+    for (const grp of g.groups) rg.addGroup(grp.start, grp.count, grp.materialIndex);
+    rg.setDrawRange(g.drawRange.start, g.drawRange.count);
+    this.dPos = new THREE.BufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    this.dNrm = new THREE.BufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    rg.setAttribute('morphDeltaPos', this.dPos);
+    rg.setAttribute('morphDeltaNrm', this.dNrm);
+    this.renderGeo = rg;
+    this.geometry = g;
+    this.sig = sig;
+    this.last = new Float32Array(P.length).fill(NaN);
+  }
+
+  /**
+   * Free the proxy's own GPU buffers. The shared attributes are detached first: disposing a geometry makes
+   * three.js delete the GPU buffers of every attribute on it, and the body geometry still draws with them.
+   */
+  dispose() {
+    const rg = this.renderGeo;
+    if (!rg) return;
+    for (const name of Object.keys(rg.attributes)) {
+      if (name !== 'morphDeltaPos' && name !== 'morphDeltaNrm') rg.deleteAttribute(name);
+    }
+    rg.setIndex(null);
+    rg.dispose();
+    this.renderGeo = null;
+  }
+
+  /** Same sum three.js does per vertex (relative targets): sum_i influence_i x delta_i, in double precision. */
+  _mix(infl) {
+    const { mixP, mixN, union } = this;
+    for (let j = 0; j < union.length; j++) {
+      const k = union[j] * 3;
+      mixP[k] = mixP[k + 1] = mixP[k + 2] = 0;
+      mixN[k] = mixN[k + 1] = mixN[k + 2] = 0;
+    }
+    for (let t = 0; t < this.targets.length; t++) {
+      const w = infl[t];
+      if (!w) continue;
+      const { idx, vals } = this.targets[t];
+      for (let j = 0; j < idx.length; j++) {
+        const k = idx[j] * 3;
+        const o = j * 6;
+        mixP[k] += w * vals[o];
+        mixP[k + 1] += w * vals[o + 1];
+        mixP[k + 2] += w * vals[o + 2];
+        mixN[k] += w * vals[o + 3];
+        mixN[k + 1] += w * vals[o + 4];
+        mixN[k + 2] += w * vals[o + 5];
+      }
+    }
+    const dp = this.dPos.array;
+    const dn = this.dNrm.array;
+    for (let j = 0; j < union.length; j++) {
+      const k = union[j] * 3;
+      dp[k] = mixP[k]; dp[k + 1] = mixP[k + 1]; dp[k + 2] = mixP[k + 2];
+      dn[k] = mixN[k]; dn[k + 1] = mixN[k + 1]; dn[k + 2] = mixN[k + 2];
+    }
+    const [a, b] = this.range;
+    if (b <= a) {
+      this.last.set(infl);
+      return;
+    }
+    for (const attr of [this.dPos, this.dNrm]) {
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(a * 3, (b - a) * 3);
+      attr.needsUpdate = true;
+    }
+    this.last.set(infl);
+    this.updates++;
+  }
 }
 
 /** k-th largest value of a Map<bone, weight> (0 if it has fewer entries). */
@@ -252,6 +561,9 @@ export class MannequinManager {
   constructor(studioScene) {
     this.studioScene = studioScene;
     this.scene = studioScene.scene;
+    this.morphProxyEnabled = true;
+    this.boneDQEnabled = true;
+    this._installMorphProxy(studioScene.renderer);
     this.loader = new GLTFLoader();
     this.bufferCache = new Map();
     this.figures = [];
@@ -271,6 +583,42 @@ export class MannequinManager {
     this._elbowCache = new Map(); // modelKey -> [{ idx, pos, nrm }]
     this._overheadCache = new Map(); // modelKey -> { targets: [{ name, disp }], meta }
     this._atlasPromise = null;
+  }
+
+  /**
+   * Wrap renderer.render so every pass (main, shadow map, AO normals, outline, export) draws the figures with
+   * CPU-mixed correctives (MorphProxy). The swap lasts exactly one render call.
+   */
+  _installMorphProxy(renderer) {
+    if (!renderer || renderer._morphProxyInstalled) return;
+    renderer._morphProxyInstalled = true;
+    const render = renderer.render.bind(renderer);
+    let depth = 0;
+    renderer.render = (scene, camera) => {
+      if (depth > 0) return render(scene, camera);
+      const swapped = [];
+      for (const fig of this.figures) {
+        const mesh = fig.skinnedMesh;
+        if (!mesh) continue;
+        if (this.boneDQEnabled && mesh.skeleton) installBoneDQs(mesh.skeleton, mesh);
+        if (!fig.morphProxy) fig.morphProxy = new MorphProxy();
+        const rg = this.morphProxyEnabled ? fig.morphProxy.sync(mesh) : null;
+        if (!rg) continue;
+        for (const m of [mesh, fig.outline]) {
+          if (m && m.geometry === fig.morphProxy.geometry) {
+            swapped.push([m, m.geometry]);
+            m.geometry = rg;
+          }
+        }
+      }
+      depth++;
+      try {
+        return render(scene, camera);
+      } finally {
+        depth--;
+        for (const [m, g] of swapped) m.geometry = g;
+      }
+    };
   }
 
   _loadDetailAtlas() {
@@ -3269,6 +3617,9 @@ export class MannequinManager {
     // 1 where the skin lies inside a worn cloth garment (js/garments.js fills it per outfit): not drawn, so creases
     // that fold the skin outward (groin, hip flexors when seated) cannot show through the cloth
     skinnedMesh.geometry.setAttribute('garmentCover', new THREE.BufferAttribute(new Float32Array(skinnedMesh.geometry.attributes.position.count), 1));
+    // v10.8: the painted shorts / top are laid out on the loaded proportions; bone-length changes rebake
+    // `position`, so the garment pattern reads this untouched copy and stays on the same skin
+    if (!isClothed) skinnedMesh.geometry.setAttribute('restPos0', skinnedMesh.geometry.attributes.position.clone());
 
     const spec = MATERIAL_MODES[this.materialMode];
     const clothColorMix = spec.vertexColors ? 1.0 : 0.25;
@@ -3363,11 +3714,11 @@ export class MannequinManager {
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
-          '#include <common>\nvarying vec3 vRestPos;\nvarying float vTorsoMask;\nvarying float vCavityAO;\nvarying float vDetailKeep;\nattribute float garmentCover;\nvarying float vGarmentCover;'
+          '#include <common>\nvarying vec3 vRestPos;\nvarying float vTorsoMask;\nvarying float vCavityAO;\nvarying float vDetailKeep;\nattribute float garmentCover;\nvarying float vGarmentCover;\nattribute vec3 restPos0;'
         )
         .replace(
           '#include <color_vertex>',
-          '#include <color_vertex>\nvGarmentCover = garmentCover;\nvRestPos = position;\nvTorsoMask = 1.0;\nvCavityAO = 1.0;\nvDetailKeep = 1.0;\n#ifdef USE_COLOR\n  vTorsoMask = vColor.r;\n  vCavityAO = vColor.g;\n  vDetailKeep = vColor.b;\n  vColor = vec3(1.0);\n#endif'
+          '#include <color_vertex>\nvGarmentCover = garmentCover;\nvRestPos = restPos0;\nvTorsoMask = 1.0;\nvCavityAO = 1.0;\nvDetailKeep = 1.0;\n#ifdef USE_COLOR\n  vTorsoMask = vColor.r;\n  vCavityAO = vColor.g;\n  vDetailKeep = vColor.b;\n  vColor = vec3(1.0);\n#endif'
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
@@ -3547,6 +3898,7 @@ export class MannequinManager {
         disposeFigureOutfits(fig);
         fig.material.dispose();
         if (fig.outline && fig.outline.material) fig.outline.material.dispose();
+        if (fig.morphProxy) fig.morphProxy.dispose();
         this.figures.push(clothedFig);
         this.scene.add(clothedFig.rootGroup);
         this.activeFigureId = id;
@@ -3560,9 +3912,7 @@ export class MannequinManager {
   }
 
   async addFigure(modelKey = null, { id: forcedId = null } = {}) {
-    if (this.figures.length >= 4) {
-      return this.figures[this.figures.length - 1];
-    }
+    // v10.14: no figure cap (was 4); memory / frame cost grow with each figure, see PLAN.md 55
     const primary = this.figures[0];
     if (!modelKey) {
       const primaryBase = primary ? (primary.baseModelKey || primary.modelKey) : DEFAULT_MODEL;
@@ -3579,7 +3929,7 @@ export class MannequinManager {
       [-0.85, 0, -0.35],
       [0.85, 0, -0.35],
     ];
-    const slot = slots[this.figures.length] || [0.45 * this.figures.length, 0, -0.3];
+    const slot = slots[this.figures.length] || this._freeSlot();
     // undo / redo recreates figures under their saved id, so props held in their hands find them again
     const forcedNum = forcedId && !this.getFigure(forcedId) ? /^fig-(\d+)$/.exec(forcedId) : null;
     const id = forcedNum ? forcedId : `fig-${this._nextId++}`;
@@ -3594,6 +3944,7 @@ export class MannequinManager {
         disposeFigureOutfits(fig);
         fig.material.dispose();
         if (fig.outline && fig.outline.material) fig.outline.material.dispose();
+        if (fig.morphProxy) fig.morphProxy.dispose();
         fig = clothedFig;
       }
     }
@@ -3611,7 +3962,6 @@ export class MannequinManager {
    * source (to its right, else left / further out / behind) where no other figure stands.
    */
   async duplicateFigure(id = null) {
-    if (this.figures.length >= 4) return null;
     const src = this.getFigure(id || this.activeFigureId);
     if (!src) return null;
     const pose = this.exportFigurePose(src);
@@ -3659,7 +4009,28 @@ export class MannequinManager {
     this.updateDynamicMuscles(fig);
     this.activeFigureId = newId;
     this.updateSelectionHighlight(this.wholeSelectedFigureId);
+    if (this.onFigureDuplicated) this.onFigureDuplicated(src, fig); // v10.15: the painter copies the strokes
     return fig;
+  }
+
+  /**
+   * Floor spot for the 5th and later figure: rows behind the first four (0.85 m apart, centre first, then
+   * alternating sides), the first spot with no figure's pelvis within 0.5 m.
+   */
+  _freeSlot() {
+    const taken = this.figures.map((f) => {
+      const p = new THREE.Vector3();
+      (f.bones.pelvis || f.rootGroup).getWorldPosition(p);
+      return p;
+    });
+    const xs = [0, 0.85, -0.85, 1.7, -1.7, 2.55, -2.55];
+    for (let row = 1; row < 50; row++) {
+      const z = -0.35 - row * 0.85;
+      for (const x of xs) {
+        if (taken.every((p) => Math.hypot(p.x - x, p.z - z) > 0.5)) return [x, 0, z];
+      }
+    }
+    return [0, 0, -0.35 - 50 * 0.85];
   }
 
   async addSecondFigure(modelKey = null) {
@@ -3679,6 +4050,7 @@ export class MannequinManager {
     disposeFigureOutfits(fig);
     fig.material.dispose();
     if (fig.outline && fig.outline.material) fig.outline.material.dispose();
+    if (fig.morphProxy) fig.morphProxy.dispose();
     if (this.activeFigureId === targetId) {
       this.activeFigureId = this.figures[0].id;
     }
@@ -3697,6 +4069,7 @@ export class MannequinManager {
       disposeFigureOutfits(fig);
       fig.material.dispose();
       if (fig.outline && fig.outline.material) fig.outline.material.dispose();
+      if (fig.morphProxy) fig.morphProxy.dispose();
     }
     this.figures[0].rootGroup.position.x = 0;
     this.activeFigureId = this.figures[0].id;
@@ -3785,10 +4158,11 @@ export class MannequinManager {
     disposeFigureOutfits(cur);
     cur.material.dispose();
     if (cur.outline && cur.outline.material) cur.outline.material.dispose();
+    if (cur.morphProxy) cur.morphProxy.dispose();
 
     this.figures[idx] = nextFig;
     this.scene.add(nextFig.rootGroup);
-    this.applyFigurePose(nextFig, savedPose, { ignoreRoot: true });
+    this.applyFigurePose(nextFig, savedPose, { ignoreRoot: true, contacts: true });
     this.snapFeetToGround(nextFig);
     this.updateSelectionHighlight(this.wholeSelectedFigureId);
     return nextFig;
@@ -3978,6 +4352,210 @@ export class MannequinManager {
     fig.rootGroup.updateMatrixWorld(true);
   }
 
+  /**
+   * v10.8 bone lengths. Rebakes the rest (bind) pose instead of scaling bones, so skinning stays exactly
+   * what it was: every segment is stretched along its own rest axis (vertices of that segment by their
+   * position along it, everything below it rigidly), bone rest positions move by the same field and the
+   * bone inverses are rebuilt so the skin matrices are identity at rest again. Weights, correctives,
+   * joint limits and the DQS path are untouched. Always recomputed from the pristine copy (no drift).
+   */
+  setFigureProportions(fig, props) {
+    if (!fig || !fig.skinnedMesh) return false;
+    const next = normalizeProportions(props);
+    const cur = fig.proportions || defaultProportions();
+    if (fig._prop0 && Object.keys(next).every((k) => Math.abs(next[k] - cur[k]) < 1e-6)) return false;
+    const isDefault = Object.values(next).every((v) => Math.abs(v - 1) < 1e-6);
+    if (!fig._prop0 && isDefault) {
+      fig.proportions = next;
+      return false;
+    }
+    const mesh = fig.skinnedMesh;
+    const g = mesh.geometry;
+    const skel = mesh.skeleton;
+    const P = g.attributes.position;
+    const N = g.attributes.normal;
+    const BM = mesh.bindMatrix.clone();
+    const BMinv = BM.clone().invert();
+
+    // ---- pristine snapshot (taken once, while the figure still has its loaded proportions)
+    if (!fig._prop0) {
+      const M = new Map();
+      const local = new Map();
+      for (let i = 0; i < skel.bones.length; i++) {
+        const b = skel.bones[i];
+        if (/^garment_/.test(b.name)) continue; // skirt bones rebuild their inverses from the pelvis every frame
+        M.set(b, BMinv.clone().multiply(skel.boneInverses[i].clone().invert()));
+      }
+      for (const b of M.keys()) {
+        local.set(b, (fig.restPos[b.name] || b.position).clone());
+      }
+      fig._prop0 = {
+        pos: Float32Array.from(P.array),
+        nrm: N ? Float32Array.from(N.array) : null,
+        M,
+        local,
+      };
+    }
+    const P0 = fig._prop0;
+    const M = P0.M;
+    const pos0 = (b) => new THREE.Vector3().setFromMatrixPosition(M.get(b));
+
+    // ---- segment stretch vectors (mesh space)
+    const seg = new Map(); // base bone -> { p0, axis(unit), len, delta, u = delta/len }
+    for (const [baseName, endName, key] of PROPORTION_SEGMENTS) {
+      const base = fig.bones[baseName];
+      const end = fig.bones[endName];
+      if (!base || !end || !M.has(base) || !M.has(end)) continue;
+      const k = next[key];
+      const p0 = pos0(base);
+      const v = pos0(end).sub(p0);
+      const len = v.length();
+      if (len < 1e-5) continue;
+      const delta = v.clone().multiplyScalar(k - 1);
+      seg.set(base, { p0, axis: v.clone().divideScalar(len), len, delta, u: delta.clone().divideScalar(len), k });
+    }
+    const ownerOf = (b) => {
+      if (seg.has(b)) return b;
+      const on = PROPORTION_OWNER[b.name];
+      const ob = on && fig.bones[on];
+      return ob && seg.has(ob) ? ob : null;
+    };
+    const tOf = (s, p) => THREE.MathUtils.clamp(_pv.copy(p).sub(s.p0).dot(s.axis) / s.len, 0, 1);
+    const _pv = new THREE.Vector3();
+
+    // global lift keeps the soles where they were at rest
+    let liftY = 0;
+    {
+      let n = 0;
+      for (const sd of ['l', 'r']) {
+        const a = seg.get(fig.bones[`thigh_${sd}`]);
+        const c = seg.get(fig.bones[`calf_${sd}`]);
+        if (!a && !c) continue;
+        liftY -= (a ? a.delta.y : 0) + (c ? c.delta.y : 0);
+        n++;
+      }
+      if (n) liftY /= n;
+    }
+
+    // ---- per-bone translation T (mesh space), parents before children
+    const T = new Map();
+    const pelvis = fig.bones.pelvis;
+    const transOf = (b) => {
+      if (T.has(b)) return T.get(b);
+      let t;
+      const par = b.parent && b.parent.isBone && M.has(b.parent) ? b.parent : null;
+      if (b === pelvis) {
+        t = new THREE.Vector3(0, liftY, 0);
+      } else if (!par) {
+        t = new THREE.Vector3();
+      } else {
+        const ob = ownerOf(par);
+        if (ob) {
+          const s = seg.get(ob);
+          t = transOf(ob).clone().addScaledVector(s.delta, tOf(s, pos0(b)));
+        } else {
+          t = transOf(par).clone();
+        }
+      }
+      T.set(b, t);
+      return t;
+    };
+    for (const b of M.keys()) transOf(b);
+
+    // ---- vertices (+ normals by the inverse-transpose of the stretch, Sherman-Morrison)
+    const si = g.attributes.skinIndex;
+    const sw = g.attributes.skinWeight;
+    const boneInfo = skel.bones.map((b) => {
+      if (!M.has(b)) {
+        // skirt bones: rigid with the pelvis
+        return { t: pelvis && T.get(pelvis) ? T.get(pelvis) : new THREE.Vector3(), s: null };
+      }
+      const ob = ownerOf(b);
+      return ob ? { t: T.get(ob), s: seg.get(ob) } : { t: T.get(b), s: null };
+    });
+    const pos = P.array;
+    const nrm = N ? N.array : null;
+    const v = new THREE.Vector3();
+    const n0 = new THREE.Vector3();
+    const nAcc = new THREE.Vector3();
+    for (let i = 0; i < P.count; i++) {
+      const o = i * 3;
+      v.set(P0.pos[o], P0.pos[o + 1], P0.pos[o + 2]);
+      if (nrm) n0.set(P0.nrm[o], P0.nrm[o + 1], P0.nrm[o + 2]);
+      let dx = 0, dy = 0, dz = 0;
+      nAcc.set(0, 0, 0);
+      let wSum = 0;
+      for (let c = 0; c < 4; c++) {
+        const w = sw.getComponent(i, c);
+        if (w <= 0) continue;
+        const info = boneInfo[si.getComponent(i, c)];
+        if (!info) continue;
+        wSum += w;
+        let fx = info.t.x, fy = info.t.y, fz = info.t.z;
+        const s = info.s;
+        if (s) {
+          const tr = _pv.copy(v).sub(s.p0).dot(s.axis) / s.len;
+          const t = THREE.MathUtils.clamp(tr, 0, 1);
+          fx += s.delta.x * t; fy += s.delta.y * t; fz += s.delta.z * t;
+          if (nrm && tr > 0 && tr < 1) {
+            const f = n0.dot(s.u) / (1 + s.axis.dot(s.u));
+            nAcc.x += w * (n0.x - s.axis.x * f);
+            nAcc.y += w * (n0.y - s.axis.y * f);
+            nAcc.z += w * (n0.z - s.axis.z * f);
+          } else if (nrm) nAcc.addScaledVector(n0, w);
+        } else if (nrm) nAcc.addScaledVector(n0, w);
+        dx += w * fx; dy += w * fy; dz += w * fz;
+      }
+      if (wSum > 0 && Math.abs(wSum - 1) > 1e-4) { dx /= wSum; dy /= wSum; dz /= wSum; }
+      pos[o] = v.x + dx;
+      pos[o + 1] = v.y + dy;
+      pos[o + 2] = v.z + dz;
+      if (nrm) {
+        if (nAcc.lengthSq() < 1e-12) nAcc.copy(n0);
+        nAcc.normalize();
+        nrm[o] = nAcc.x; nrm[o + 1] = nAcc.y; nrm[o + 2] = nAcc.z;
+      }
+    }
+    P.needsUpdate = true;
+    if (N) N.needsUpdate = true;
+    g.boundingBox = null;
+    g.boundingSphere = null;
+    mesh.boundingBox = null;
+    mesh.boundingSphere = null;
+
+    // ---- bones: rest positions and inverse bind matrices
+    const linInv = new THREE.Matrix3();
+    const tr = new THREE.Matrix4();
+    for (const [b, Mb] of M) {
+      const par = b.parent && b.parent.isBone ? b.parent : null;
+      const tb = T.get(b);
+      let parM = par && M.get(par);
+      if (par && !parM) {
+        const rq = fig.restQuats[b.name] || b.quaternion;
+        parM = Mb.clone().multiply(new THREE.Matrix4().compose(P0.local.get(b), rq.clone(), new THREE.Vector3(1, 1, 1)).invert());
+      }
+      const dWorld = tb.clone().sub(par && T.has(par) ? T.get(par) : new THREE.Vector3());
+      const dLocal = parM ? dWorld.applyMatrix3(linInv.setFromMatrix4(parM).invert()) : dWorld;
+      const newLocal = P0.local.get(b).clone().add(dLocal);
+      if (fig.restPos[b.name]) {
+        const offset = b.position.clone().sub(fig.restPos[b.name]);
+        fig.restPos[b.name] = newLocal.clone();
+        b.position.copy(newLocal).add(b === pelvis ? offset : _pv.set(0, 0, 0));
+      } else {
+        b.position.copy(newLocal);
+      }
+      const idx = skel.bones.indexOf(b);
+      tr.makeTranslation(tb.x, tb.y, tb.z);
+      skel.boneInverses[idx].copy(BM).multiply(tr).multiply(Mb).invert();
+    }
+
+    fig.proportions = next;
+    fig._propVersion = (fig._propVersion || 0) + 1;
+    this.updateTwistBones(fig);
+    fig.rootGroup.updateMatrixWorld(true);
+    return true;
+  }
+
   setMuscleTension(fig, tension) {
     if (!fig) return;
     fig.muscleTension = Math.max(0, Math.min(1.6, tension));
@@ -4043,13 +4621,23 @@ export class MannequinManager {
       scale: fig.scale,
       headScale: fig.headScale,
       muscleTension: fig.muscleTension,
+      proportions: { ...(fig.proportions || defaultProportions()) },
       pelvisOffset,
       deltas,
+      // v10.9 接触锁定（js/contact.js）；以 _ 开头的是运行时缓存，不保存
+      contacts: JSON.parse(JSON.stringify(fig.contacts || [], (k, v) => (k.startsWith('_') ? undefined : v))),
     };
   }
 
-  applyFigurePose(fig, poseData, { ignoreRoot = false } = {}) {
+  /**
+   * opts.contacts：同时恢复接触锁定（撤销 / 工程快照、换模型时为 true；套用姿势文件、预设混合、复制人偶时不带过来，
+   * 因为里面引用的是别的场景 / 别的人偶）。
+   */
+  applyFigurePose(fig, poseData, { ignoreRoot = false, contacts = false } = {}) {
     if (!fig || !poseData) return;
+    if (contacts) {
+      fig.contacts = Array.isArray(poseData.contacts) ? JSON.parse(JSON.stringify(poseData.contacts)) : [];
+    }
     if (typeof poseData.visible === 'boolean') {
       this.setFigureVisible(fig, poseData.visible);
     }
@@ -4070,6 +4658,9 @@ export class MannequinManager {
     }
     if (typeof poseData.muscleTension === 'number') {
       fig.muscleTension = poseData.muscleTension;
+    }
+    if (poseData.proportions && typeof poseData.proportions === 'object') {
+      this.setFigureProportions(fig, poseData.proportions);
     }
 
     for (const [name, bone] of Object.entries(fig.bones)) {
@@ -4314,7 +4905,7 @@ export class MannequinManager {
       this.outfitKey = snap.outfitKey;
     }
     for (let i = 0; i < this.figures.length && i < snap.figures.length; i++) {
-      this.applyFigurePose(this.figures[i], snap.figures[i].pose);
+      this.applyFigurePose(this.figures[i], snap.figures[i].pose, { contacts: true });
       if (typeof snap.figures[i].visible === 'boolean') {
         this.setFigureVisible(this.figures[i], snap.figures[i].visible);
       }

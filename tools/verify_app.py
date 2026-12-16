@@ -48,6 +48,15 @@ def check_http_assets(base_url: str) -> None:
         "/js/thumb_baker.js",
         "/js/history.js",
         "/js/ui.js",
+        "/js/perspective_guides.js",
+        "/js/projects.js",
+        "/js/contact.js",
+        "/js/photo_pose.js",
+        "/js/photo_pose_ui.js",
+        "/vendor/mediapipe/vision_bundle.mjs",
+        "/vendor/mediapipe/wasm/vision_wasm_internal.js",
+        "/vendor/mediapipe/wasm/vision_wasm_internal.wasm",
+        "/vendor/mediapipe/pose_landmarker_full.task",
         "/assets/thumbs/atlas_meta.json",
         "/assets/thumbs/poses_atlas.webp",
         "/assets/thumbs/hands_atlas.webp",
@@ -139,7 +148,7 @@ def main() -> int:
             "--virtual-time-budget=16000",
             "--dump-dom",
             f"{base_url}?selftest=1",
-        ], timeout=70)
+        ], timeout=150)  # v10.10: the same HEAD measured 45-77 s on one machine depending on load
         m = re.search(r'<div id="selftest-result" data-status="(PASS|FAIL)">(.*?)</div>', dom_res.stdout, re.S)
         if not m:
             print("Edge stdout snippet:", dom_res.stdout[-1200:])

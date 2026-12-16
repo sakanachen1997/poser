@@ -6,9 +6,15 @@ import { MannequinManager, DEFAULT_MODEL, modelKeyFor, MODEL_CATALOG, patchShade
 import { JointController, composeSwingTwistY, decomposeSwingTwistY, hipJCSFromST } from './joints.js';
 import { PropManager, PROP_CATALOG } from './props.js';
 import { HistoryManager } from './history.js';
+import { TouchGestures, stopOrbitInertia } from './touch.js';
+import { Painter } from './paint.js';
 import { StudioUI } from './ui.js';
 import { POSE_PRESETS, HAND_PRESETS, applyPosePreset, blendPosePreset, applyHandState } from './presets.js';
 import { bakeAllThumbnailAtlases } from './thumb_baker.js';
+import { PerspectiveGuides } from './perspective_guides.js';
+import { createProjectStore, migrateBrowserProjectsToFiles, ProjectSession, HomeScreen } from './projects.js';
+import { ContactTools, skinnedVertexWorld, skinVerticesWorld } from './contact.js';
+import { PhotoPoseDialog } from './photo_pose_ui.js';
 
 function applyStressTestPose(mannequinMgr, fig, joints) {
   mannequinMgr.resetFigurePose(fig);
@@ -193,19 +199,41 @@ async function bootstrap() {
   const mannequinMgr = new MannequinManager(studioScene);
   const propMgr = new PropManager(studioScene);
   const history = new HistoryManager(60);
+  const guides = new PerspectiveGuides(document.getElementById('app'), studioScene, mannequinMgr);
 
   let ui = null;
   let lighting = null;
   let joints = null;
+  let contact = null;
+  let painter = null;
 
-  const captureSnapshot = () => ({
+  const captureSnapshot = () => {
+    // 先把接触锁定求解到位，撤销历史 / 工程里存的是贴合后的姿势（v10.9）
+    contact?.enforceLocks();
+    return captureSnapshotRaw();
+  };
+  const captureSnapshotRaw = () => ({
     mannequins: mannequinMgr.exportAllSnapshot(),
     props: propMgr.exportSnapshot(),
     lighting: lighting.getState(),
+    paint: painter ? painter.exportSnapshot() : undefined,
   });
 
   const applySnapshot = async (snap) => {
     if (!snap) return;
+    // 恢复过程中（人偶增删 / 换模型要 await）接触锁定暂停，全部恢复后再求解
+    if (contact) contact._suspend++;
+    try {
+      await applySnapshotInner(snap);
+    } finally {
+      if (contact) {
+        contact._suspend--;
+        contact.enforceLocks({ force: true });
+        ui?.syncContactList?.();
+      }
+    }
+  };
+  const applySnapshotInner = async (snap) => {
     if (snap.lighting) {
       lighting.setState(snap.lighting, false);
       if (ui) ui.syncLightingControls();
@@ -235,6 +263,8 @@ async function bootstrap() {
         ui.syncVisibilityList?.();
       }
     }
+    // v10.15 笔画：快照里没有 paint（旧工程 / 新建工程）= 没有笔画
+    if (painter) painter.applySnapshot(snap.paint);
     if (Array.isArray(snap.props)) {
       propMgr.applySnapshot(snap.props, mannequinMgr);
       if (ui) {
@@ -242,6 +272,112 @@ async function bootstrap() {
         ui.syncVisibilityList?.();
       }
     }
+  };
+
+  // ---- 工程的视图状态（镜头 / 透视辅助线 / 构图线 / 画面），不进撤销历史 ----
+  let defaultSceneSnapshot = null;
+  let defaultView = null;
+  const captureView = () => {
+    const cam = studioScene.camera;
+    return {
+      camera: {
+        pos: cam.position.toArray(),
+        target: studioScene.controls.target.toArray(),
+        fov: studioScene.perspCamera.fov,
+        ortho: !!studioScene.isOrtho,
+        zoom: cam.zoom || 1,
+      },
+      guides: guides.getState(),
+      thirds: !!document.getElementById('chk-thirds')?.checked,
+      display: {
+        mat: document.querySelector('#material-preset-grid .card-btn.active')?.dataset.mat || null,
+        study: document.querySelector('#study-mode-grid .active')?.dataset.study ?? null,
+      },
+    };
+  };
+  const setOrtho = (on) => {
+    if (!!studioScene.isOrtho === on) return;
+    const isO = studioScene.toggleProjection();
+    joints.updateCameraReference();
+    ui.btnOrtho.textContent = isO ? '正交' : '透视';
+    ui.btnOrtho.classList.toggle('active', isO);
+  };
+  const applyView = (view) => {
+    const v = view || defaultView;
+    if (!v) return;
+    const c = v.camera;
+    if (c && Array.isArray(c.pos) && Array.isArray(c.target)) {
+      setOrtho(false); // 先回到透视，按透视镜头设置位置
+      studioScene.tweenState = null;
+      if (typeof c.fov === 'number') {
+        studioScene.perspCamera.fov = c.fov;
+        studioScene.perspCamera.updateProjectionMatrix();
+      }
+      studioScene.camera.position.fromArray(c.pos);
+      studioScene.controls.target.fromArray(c.target);
+      studioScene.controls.update();
+      if (c.ortho) {
+        setOrtho(true);
+        if (typeof c.zoom === 'number') {
+          studioScene.camera.zoom = c.zoom;
+          studioScene.camera.updateProjectionMatrix();
+        }
+      }
+      ui._syncLensLabel?.();
+    }
+    guides.setState(v.guides || { horizon: false, vpMode: 'off', reference: 'world', density: 12 });
+    ui.syncPerspectiveGuides?.();
+    const thirds = document.getElementById('chk-thirds');
+    if (thirds && thirds.checked !== !!v.thirds) {
+      thirds.checked = !!v.thirds;
+      thirds.dispatchEvent(new Event('change'));
+    }
+    const d = v.display || {};
+    if (d.mat) {
+      const b = document.querySelector(`#material-preset-grid .card-btn[data-mat="${d.mat}"]`);
+      if (b && !b.classList.contains('active')) b.click();
+    }
+    if (d.study != null) {
+      const b = document.querySelector(`#study-mode-grid [data-study="${d.study}"]`);
+      if (b && !b.classList.contains('active')) b.click();
+    }
+  };
+  /** 工程缩略图：隐藏辅助手柄渲染一帧高质量画面，按 16:10 居中裁切到 480×300 WebP。 */
+  const makeProjectThumbnail = () => {
+    const prevTC = joints.transformControls.visible;
+    const prevLightGizmo = lighting.state.gizmoVisible;
+    joints.transformControls.visible = false;
+    mannequinMgr.setSelectionHighlightSuppressed(true);
+    lighting.setGizmoVisible(false);
+    contact.setHelpersHidden(true);
+    let url = null;
+    try {
+      studioScene.render();
+      const src = studioScene.canvas;
+      const W = 480;
+      const H = 300;
+      const sw0 = src.width;
+      const sh0 = src.height;
+      let sw = sw0;
+      let sh = (sw0 * H) / W;
+      if (sh > sh0) {
+        sh = sh0;
+        sw = (sh0 * W) / H;
+      }
+      const out = document.createElement('canvas');
+      out.width = W;
+      out.height = H;
+      out.getContext('2d').drawImage(src, (sw0 - sw) / 2, (sh0 - sh) / 2, sw, sh, 0, 0, W, H);
+      url = out.toDataURL('image/webp', 0.82);
+      if (!url.startsWith('data:image/webp')) url = out.toDataURL('image/jpeg', 0.85);
+    } finally {
+      joints.transformControls.visible = prevTC;
+      mannequinMgr.setSelectionHighlightSuppressed(false);
+      lighting.setGizmoVisible(prevLightGizmo);
+      contact.setHelpersHidden(false);
+      studioScene.render();
+    }
+    return url;
   };
 
   lighting = new StudioLighting(studioScene, (state, commit) => {
@@ -267,6 +403,24 @@ async function bootstrap() {
     },
   });
 
+  contact = new ContactTools({
+    studioScene,
+    mannequinMgr,
+    propMgr,
+    joints,
+    requestRender: () => markInput(),
+    applySeatedPose: (fig) => applyPosePreset(mannequinMgr, fig, 'seated', joints),
+    // 两条大腿都已前屈到接近水平（与向下方向夹角 > 55°）就算坐姿，不再套预设
+    isSeatedPose: (fig) =>
+      ['l', 'r'].every((s) => {
+        const t = fig.bones[`thigh_${s}`];
+        const c = fig.bones[`calf_${s}`];
+        if (!t || !c) return false;
+        const d = c.getWorldPosition(new THREE.Vector3()).sub(t.getWorldPosition(new THREE.Vector3())).normalize();
+        return d.dot(new THREE.Vector3(0, -1, 0)) < Math.cos(THREE.MathUtils.degToRad(55));
+      }),
+  });
+
   ui = new StudioUI({
     studioScene,
     lighting,
@@ -276,7 +430,16 @@ async function bootstrap() {
     history,
     captureSnapshot,
     applySnapshot,
+    guides,
+    contact,
   });
+  // 接触锁定（v10.9）：拖动 / 旋转被锁定的手脚时由 contact 接管；接触增删时刷新列表与浮动条
+  joints.contactLocks = contact;
+  contact.onContactsChanged = (message) => {
+    ui.syncContactList?.(true);
+    ui.syncJointBar();
+    if (message) ui.showToast(message, 4000);
+  };
 
   const params = new URLSearchParams(window.location.search);
   const initModelParam = params.get('model');
@@ -289,6 +452,9 @@ async function bootstrap() {
   try {
     await Promise.all([mannequinMgr.spawnPrimary(initModel), propMgr.preload()]);
     loadingEl.classList.add('hidden');
+    // 「新建项目」的起点：刚加载完、尚未套用任何 URL 参数 / 存档时的场景与镜头
+    defaultSceneSnapshot = JSON.parse(JSON.stringify(captureSnapshot()));
+    defaultView = captureView();
   } catch (err) {
     loadingText.textContent = `模型加载失败：${err.message}`;
     runtimeErrors.push(err.message);
@@ -489,41 +655,104 @@ async function bootstrap() {
   }
   if (params.get('open_tab')) ui.openPanel(params.get('open_tab'));
 
-  // Auto-restore last session only on clean URL (never interfere with ?selftest=1 or debug params)
-  const AUTOSAVE_KEY = 'posestudio_autosave_v7';
-  if (!window.location.search) {
+  // 工程系统（v10.5，js/projects.js）：无 URL 参数时先显示主页；打开的工程随编辑自动保存。
+  // 带调试参数（?selftest=1、?posefile= 等）时不显示主页、不写入任何工程；?home=1 可强制显示主页。
+  const projectStore = await createProjectStore();
+  const projectSession = new ProjectSession({
+    store: projectStore,
+    captureSnapshot,
+    applySnapshot: async (snap) => {
+      await applySnapshot(snap);
+      propMgr.updateAttachedProps(mannequinMgr);
+      ui.syncPropsPanel();
+      ui.syncLightingControls();
+      history.reset(captureSnapshot());
+    },
+    captureView,
+    applyView,
+    makeThumbnail: makeProjectThumbnail,
+    defaultSnapshot: () => JSON.parse(JSON.stringify(defaultSceneSnapshot)),
+    onChange: (meta) => {
+      document.title = meta ? `${meta.name} · PoseStudio` : 'PoseStudio · 3D 绘画参考人偶';
+      ui.syncProjectInfo?.(meta);
+    },
+    onSaveError: (err) => {
+      ui.showToast(
+        projectStore.kind === 'file'
+          ? '⚠ 保存失败：本地服务没有响应（start.bat 的窗口是否被关闭？）。重新运行 start.bat 后，下一次修改会自动补存'
+          : `⚠ 保存失败：${err.message || err}`,
+        7000
+      );
+    },
+  });
+  const homeScreen = new HomeScreen({
+    session: projectSession,
+    onOpen: async (id) => {
+      await projectSession.open(id);
+      homeScreen.hide();
+      ui.showToast(`已打开：${projectSession.current.name}`);
+    },
+    onNew: async () => {
+      await projectSession.create();
+      homeScreen.hide();
+      ui.showToast('已新建项目（自动保存）');
+    },
+    onError: (msg) => ui.showToast(msg),
+  });
+  ui.projectSession = projectSession;
+  ui.homeScreen = homeScreen;
+  if (!window.location.search || params.get('home') === '1') {
     try {
-      const savedRaw = localStorage.getItem(AUTOSAVE_KEY);
-      if (savedRaw) {
-        const saved = JSON.parse(savedRaw);
-        if (saved && saved.mannequins && Array.isArray(saved.mannequins.figures) && saved.mannequins.figures.length > 0) {
-          await applySnapshot(saved);
-          ui.showToast('已自动恢复上次编辑进度');
-        }
+      const migrated = await projectSession.migrateLegacy();
+      if (migrated) ui.showToast(`已把旧版存档迁移为 ${migrated} 个工程`);
+      if (projectStore.kind === 'file') {
+        const moved = await migrateBrowserProjectsToFiles(projectStore);
+        if (moved) ui.showToast(`已把浏览器里的 ${moved} 个工程转存为本机文件`);
       }
-    } catch {
-      // Ignore corrupt autosave
+    } catch (err) {
+      runtimeErrors.push(`project migration: ${err.message}`);
     }
+    await homeScreen.show();
   }
 
   history.reset(captureSnapshot());
-  if (!params.has('selftest')) {
-    let saveTimer = null;
-    history.onChange(() => {
-      if (history.index <= 0 && propMgr.props.length === 0) return;
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => {
-        try {
-          localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(captureSnapshot()));
-        } catch {
-          // Ignore quota exceeded
-        }
-      }, 600);
-    });
-  }
+  history.onChange(() => projectSession.scheduleSave());
+  // 镜头停下来、透视辅助线等视图设置改变时也保存（视图状态不进撤销历史）
+  studioScene.controls.addEventListener('end', () => projectSession.scheduleSave(1500));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') projectSession.flush();
+  });
+  window.addEventListener('pagehide', () => projectSession.flush());
 
   // Debug/automation handle (used by tools/verify_app.py and manual console inspection)
-  window.__poseStudio = { THREE, studioScene, mannequinMgr, propMgr, joints, history, ui, lighting };
+  // 从照片识别姿势（v10.7）：识别模块第一次打开对话框时才加载
+  const photoPose = new PhotoPoseDialog({
+    mannequinMgr,
+    joints,
+    studioScene,
+    propMgr,
+    showToast: (msg, ms) => ui.showToast(msg, ms),
+    onApplied: () => {
+      joints.deselectJoint?.();
+      propMgr.updateAttachedProps(mannequinMgr);
+      ui.syncJointBar?.();
+      history.push(captureSnapshot());
+      markInput();
+    },
+    onPreview: () => {
+      propMgr.updateAttachedProps(mannequinMgr);
+      markInput();
+    },
+  });
+  document.getElementById('btn-photo-pose')?.addEventListener('click', () => {
+    if (!mannequinMgr.getActiveFigure()) {
+      ui.showToast('请先添加或选择一个人偶');
+      return;
+    }
+    photoPose.open();
+  });
+
+  window.__poseStudio = { THREE, studioScene, mannequinMgr, propMgr, joints, history, ui, lighting, guides, projectSession, homeScreen, contact, photoPose };
   // ?probe=area_heatmap|weights|worst_edges -> dev diagnostics from tools/probes/ (see TROUBLESHOOTING.md);
   // the module's return value is written to <pre id="debug-out"> for headless --dump-dom runs.
   if (params.get('probe') && /^[a-z0-9_]+$/.test(params.get('probe'))) {
@@ -542,8 +771,39 @@ async function bootstrap() {
   ui.syncPropsPanel();
 
   // Keyboard shortcuts
+  // v10.13 iPad / 触屏手势：双指缩放平移（手指落在人偶或关节点上也行）、双指轻点撤销、三指轻点重做、双击
+  const touchGestures = new TouchGestures({
+    studioScene,
+    overlay: overlayEl,
+    transformControls: () => joints.transformControls,
+    history,
+    undo: () => {
+      const s = history.undo();
+      if (s) applySnapshot(s);
+    },
+    redo: () => {
+      const s = history.redo();
+      if (s) applySnapshot(s);
+    },
+    toast: (msg) => ui.showToast(msg),
+  });
+
+  // v10.15 画笔：在人偶表面画线（须在 TouchGestures 之后注册，双指手势才能先截走第二根手指并取消笔画）
+  painter = new Painter({
+    studioScene,
+    mannequinMgr,
+    joints,
+    onCommit: () => history.push(captureSnapshot()),
+    toast: (msg) => ui.showToast(msg),
+  });
+  painter.bindUI();
+  mannequinMgr.onFigureDuplicated = (src, dst) => painter.copyFigure(src.id, dst.id);
+  window.__poseStudio.painter = painter;
+
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT') return;
+    if (document.body.classList.contains('home-open')) return; // 主页打开时不响应编辑快捷键
+    if (document.body.classList.contains('modal-open')) return; // 照片识别对话框打开时同理
     const key = e.key.toLowerCase();
     if ((e.ctrlKey || e.metaKey) && key === 'z' && !e.shiftKey) {
       e.preventDefault();
@@ -605,6 +865,7 @@ async function bootstrap() {
     } else if (key === 'escape') {
       // close the topmost popover / side panel first; only then drop the selection
       if (ui.dismissTopmost()) return;
+      if (painter.active) return painter.setActive(false);
       if (joints.handFocusSide && !joints.selectedBoneName) {
         joints.exitHandFocus();
       } else {
@@ -615,6 +876,9 @@ async function bootstrap() {
       ui.frameActiveFigure();
     } else if (key === 'p' && !e.ctrlKey && !e.metaKey) {
       ui.setPanMode(!studioScene.panMode);
+    } else if (key === 'b' && !e.ctrlKey && !e.metaKey) {
+      painter.toggle();
+
     } else if (key === '0' || key === 'home') {
       studioScene.resetView();
     } else if (key.startsWith('arrow')) {
@@ -649,6 +913,10 @@ async function bootstrap() {
   let lastInputAt = performance.now();
   let lastActiveAt = performance.now();
   let qualityPending = true;
+  // v10.11 阴影贴图（2048² PCF）重画一次的显卡开销和整帧画面差不多：拖动时最多每 SHADOW_LIVE_MS 重画一次，
+  // 停下来后的高质量帧一定重画，所以静止画面的阴影和以前完全一样
+  const SHADOW_LIVE_MS = 100;
+  let lastShadowAt = 0;
   const markInput = () => {
     lastInputAt = performance.now();
   };
@@ -673,7 +941,7 @@ async function bootstrap() {
     const cam = studioScene.camera;
     const extraLights = lighting.state.lights || [];
     let n = 32 + 14 + 1 + propMgr.props.length * 18 + 3 + extraLights.length * 16;
-    for (const f of mannequinMgr.figures) n += 11 + Object.keys(f.bones).length * 7;
+    for (const f of mannequinMgr.figures) n += 12 + Object.keys(f.bones).length * 7;
     if (sigCur.length !== n) sigCur = new Float32Array(n);
     let i = 0;
     const me = cam.matrixWorld.elements;
@@ -710,6 +978,7 @@ async function bootstrap() {
       sigCur[i++] = f.outline && f.outline.visible ? 1 : 0;
       sigCur[i++] = f.outline && f.outline.material ? f.outline.material.color.getHex() : 0;
       sigCur[i++] = f.muscleTension ?? 1;
+      sigCur[i++] = f._propVersion || 0;
       for (const name in f.bones) {
         const b = f.bones[name];
         sigCur[i++] = b.quaternion.x;
@@ -784,7 +1053,7 @@ async function bootstrap() {
     slowFrames.length = 0;
     const median = sorted[Math.floor(sorted.length / 2)];
     if (median > Math.max(28, idleInterval * 1.5) && studioScene.degradeResolution()) {
-      ui.showToast(`画面较卡，已自动降低实时渲染分辨率（${studioScene.renderer.getPixelRatio().toFixed(2)}×）`);
+      ui.showToast(`画面较卡，拖动时改用较低分辨率（${studioScene.interactivePixelRatio().toFixed(2)}×），停下后恢复清晰`);
     }
   };
 
@@ -792,18 +1061,31 @@ async function bootstrap() {
     requestAnimationFrame(animate);
     studioScene.update();
     const now = performance.now();
+    // 接触锁定：任何操作改了姿势 / 位置后，锁定的手脚在这一帧渲染前回到目标上（没有接触时立即返回）
+    if (contact.enforceLocks()) ui.syncContactList?.();
     const { camChanged, sceneChanged } = sceneSignature();
-    if (sceneChanged) studioScene.renderer.shadowMap.needsUpdate = true;
-    const active = camChanged || sceneChanged || now - lastInputAt < 150;
+    if (sceneChanged) {
+      studioScene.shadowDirty = true;
+      if (contact.comVisible) contact.updateCom();
+    }
+    const paintChanged = painter.takeDirty();
+    const active = camChanged || sceneChanged || paintChanged || now - lastInputAt < 150;
+    if (studioScene.shadowDirty && (!active || now - lastShadowAt >= SHADOW_LIVE_MS)) {
+      studioScene.renderer.shadowMap.needsUpdate = true;
+      studioScene.shadowDirty = false;
+      lastShadowAt = now;
+    }
     if (active) {
       watchFrameRate(now);
       studioScene.renderFast();
       viewCube.render();
       joints.updateOverlay();
+      if (guides.enabled) guides.draw();
       lastActiveAt = now;
       qualityPending = true;
     } else if (qualityPending && now - lastActiveAt > 200) {
       qualityPending = false;
+      contact.flushCom();
       studioScene.render();
       prevFrameAt = 0;
     } else {
@@ -848,6 +1130,13 @@ async function bootstrap() {
       captureSnapshot,
       applySnapshot,
       runtimeErrors,
+      guides,
+      contact,
+      projectSession,
+      captureView,
+      applyView,
+      touchGestures,
+      painter,
     });
   }
 }
@@ -1914,6 +2203,1356 @@ async function runSelfTest(ctx) {
       figClean.rootGroup.updateMatrixWorld(true);
     }
 
+    // ---- v10.5：透视辅助线、接触与放置、重心、工程存储 ----
+    const v105 = {};
+    {
+      const cam = ctx.studioScene.camera;
+      const savedPos = cam.position.clone();
+      const savedTarget = ctx.studioScene.controls.target.clone();
+      // 1. 平视镜头：视平线必须穿过画面中心（镜头高度处），且水平
+      ctx.studioScene.tweenState = null;
+      ctx.studioScene.controls.target.set(0, 1.3, 0);
+      cam.position.set(0.8, 1.3, 2.6);
+      ctx.studioScene.controls.update();
+      cam.updateMatrixWorld(true);
+      ctx.guides.setState({ horizon: true, vpMode: 'three', reference: 'world' });
+      const W = 1000;
+      const H = 600;
+      const g1 = ctx.guides.compute(W, H);
+      const hy = g1.horizon ? (g1.horizon[0][1] + g1.horizon[1][1]) / 2 : NaN;
+      const tilt = g1.horizon ? Math.abs(g1.horizon[0][1] - g1.horizon[1][1]) : NaN;
+      if (!(Math.abs(hy - H / 2) < 0.5 && tilt < 0.5) || !g1.vps.x.finite || !g1.vps.z.finite || g1.vps.y.finite) {
+        throw new Error(`Horizon/VP check failed: y=${hy} tilt=${tilt} vpY.finite=${g1.vps.y.finite}`);
+      }
+      // 两个水平消失点都在视平线上
+      const onHorizon = (vp) => Math.abs(vp.p[1] - hy) < 0.5;
+      if (!onHorizon(g1.vps.x) || !onHorizon(g1.vps.z)) throw new Error('Horizontal vanishing points are off the horizon');
+      // 俯拍：视平线在画面上方，竖直消失点在画面下方
+      cam.position.set(0.8, 3.2, 2.6);
+      ctx.studioScene.controls.target.set(0, 0.9, 0);
+      ctx.studioScene.controls.update();
+      cam.updateMatrixWorld(true);
+      const g2 = ctx.guides.compute(W, H);
+      if (g2.horizon || g2.horizonSide !== 'above' || !g2.vps.y.finite || g2.vps.y.p[1] < H) {
+        throw new Error(`High-angle guides wrong: side=${g2.horizonSide} vpY=${g2.vps.y.p}`);
+      }
+      v105.horizonCenterPx = +hy.toFixed(2);
+      ctx.guides.setState({ horizon: false, vpMode: 'off' });
+      cam.position.copy(savedPos);
+      ctx.studioScene.controls.target.copy(savedTarget);
+      ctx.studioScene.controls.update();
+
+      // 2. 坐到椅子上：臀部落在坐面（±1.5 cm），朝向与椅子一致，双脚贴地（不穿地）
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean.rootGroup.position.set(0, 0, 0);
+      figClean.rootGroup.rotation.y = 0;
+      ctx.mannequinMgr.snapFeetToGround(figClean);
+      const chair = ctx.propMgr.addProp('wooden_chair');
+      ctx.propMgr.snapPropToGround(chair.id);
+      chair.mesh.position.x = 0.7;
+      chair.mesh.position.z = -0.3;
+      chair.mesh.rotation.y = 0.6;
+      chair.mesh.updateMatrixWorld(true);
+      const sit = ctx.contact.sitOnProp(figClean, chair);
+      if (!sit.ok) throw new Error(`sitOnProp failed: ${sit.message}`);
+      // 坐面下方 3 cm 内必须有身体（臀部压在坐面上），且不能有身体穿进坐面 2 cm 以上
+      const seatY = sit.seatY;
+      const seatM = ctx.contact._measureSeat(chair);
+      const seatLat = new THREE.Vector3(seatM.fwd.z, 0, -seatM.fwd.x);
+      let onSeat = 0;
+      let sunk = 0;
+      ctx.contact._sampleSkin(figClean, 3, (p) => {
+        // 只看坐面正上方（前沿往里 8 cm、左右 16 cm 内，避开垂下的小腿）
+        const d = p.clone().sub(seatM.center);
+        const f = d.dot(seatM.fwd);
+        if (f > seatM.frontDist - 0.08 || f < -seatM.backDist || Math.abs(d.dot(seatLat)) > 0.16) return;
+        if (Math.abs(p.y - seatY) < 0.03) onSeat++;
+        if (p.y < seatY - 0.02 && p.y > seatY - 0.12) sunk++;
+      });
+      const yawErr = Math.abs(figClean.rootGroup.rotation.y - 0.6);
+      if (onSeat < 20 || sunk > 5 || yawErr > 1e-6 || sit.footMin < -0.02 || sit.footMin > 0.05) {
+        throw new Error(`Seat contact wrong: onSeat=${onSeat} sunk=${sunk} yawErr=${yawErr} footMin=${sit.footMin}`);
+      }
+      v105.seatContactVerts = onSeat;
+      v105.seatFootMinCm = +(sit.footMin * 100).toFixed(1);
+      // 坐在椅子上时重心应落在支撑面（坐面 + 脚）内
+      ctx.contact.setComVisible(true);
+      ctx.contact.updateCom(true);
+      const comSeat = ctx.contact.lastCom.find((c) => c.figId === figClean.id);
+      if (!comSeat || !comSeat.inside || comSeat.onProp < 10) throw new Error(`Seated COM support wrong: ${JSON.stringify(comSeat)}`);
+      ctx.propMgr.clearAll();
+
+      // 3. A-Pose 站立：重心约在骨盆高度（0.5–0.6 H），投影在双脚支撑面内
+      ctx.mannequinMgr.resetFigurePose(figClean);
+      figClean.rootGroup.position.set(0, 0, 0);
+      figClean.rootGroup.rotation.y = 0;
+      ctx.mannequinMgr.snapFeetToGround(figClean);
+      ctx.contact.updateCom(true);
+      const comStand = ctx.contact.lastCom.find((c) => c.figId === figClean.id);
+      const comFrac = comStand.com[1] / 1.78;
+      if (!comStand.inside || comFrac < 0.5 || comFrac > 0.6) throw new Error(`Standing COM wrong: ${JSON.stringify(comStand)} frac=${comFrac}`);
+      v105.standingComHeightFrac = +comFrac.toFixed(3);
+      ctx.contact.setComVisible(false);
+
+      // 4. 手掌触碰（推墙）：右手掌心贴到身前约 38 cm、胸口高度的竖直面上（法线朝人偶），掌心中心离目标 < 2 cm，
+      //    掌心与墙面夹角 < 37°（推墙需要约 90° 腕背伸，解剖限位 65°，靠前臂旋前 + 换手指朝向补足）
+      const chest = figClean.bones.spine_03.getWorldPosition(new THREE.Vector3());
+      const touchPt = chest.clone().add(new THREE.Vector3(-0.12, 0.0, 0.38));
+      const tr = ctx.contact.placeLimbOn(figClean, 'hand_r', touchPt, new THREE.Vector3(0, 0, -1), '测试面');
+      const pf = ctx.contact._palmFrame(figClean, 'r');
+      const palmErr = pf.palmCenter.distanceTo(touchPt);
+      const palmFacing = pf.palm.dot(new THREE.Vector3(0, 0, 1));
+      if (!tr.ok || tr.partial || palmErr > 0.02 || palmFacing < 0.8) {
+        throw new Error(`Palm touch failed: ${tr.message} err=${palmErr.toFixed(3)} facing=${palmFacing.toFixed(2)}`);
+      }
+      v105.palmTouchErrMm = +(palmErr * 1000).toFixed(1);
+      ctx.mannequinMgr.resetFigurePose(figClean);
+
+      // 5. 工程存储：建临时工程 → 读回快照与视图 → 删除（不打开、不影响当前场景）
+      const meta = await ctx.projectSession.importFile(
+        { format: 'posestudio-project', version: 1, name: '__selftest__', snapshot: ctx.captureSnapshot(), view: ctx.captureView() },
+        '__selftest__'
+      );
+      const back = await ctx.projectSession.store.getData(meta.id);
+      const listed = (await ctx.projectSession.store.list()).some((m) => m.id === meta.id);
+      await ctx.projectSession.store.delete(meta.id, { purge: true });
+      const gone = !(await ctx.projectSession.store.getMeta(meta.id));
+      if (!back || !back.snapshot?.mannequins?.figures?.length || !back.view?.camera || !listed || !gone) {
+        throw new Error('Project store round-trip failed');
+      }
+      v105.projectStore = ctx.projectSession.store.kind;
+    }
+
+    // ---- v10.7 照片识别姿势：渲染已知姿势 → MediaPipe 识别 → 套回人偶，比较骨段方向 ----
+    const v107 = {};
+    {
+      const pp = await import('./photo_pose.js');
+      const THREEp = THREE;
+      const fig = figClean;
+      const SEG = [['upperarm_l', 'lowerarm_l'], ['lowerarm_l', 'hand_l'], ['upperarm_r', 'lowerarm_r'], ['lowerarm_r', 'hand_r'],
+        ['thigh_l', 'calf_l'], ['calf_l', 'foot_l'], ['thigh_r', 'calf_r'], ['calf_r', 'foot_r'], ['pelvis', 'spine_03'], ['spine_03', 'head']];
+      const wpos = (n) => fig.bones[n].getWorldPosition(new THREEp.Vector3());
+      const dirs = () => SEG.map(([a, c]) => wpos(c).sub(wpos(a)).normalize());
+      const cam = ctx.studioScene.camera;
+      const ctl = ctx.studioScene.controls;
+      const camPos = cam.position.clone();
+      const camTgt = ctl.target.clone();
+      cam.position.set(0, 1.05, 3.35);
+      ctl.target.set(0, 0.92, 0);
+      ctl.update();
+      ctx.mannequinMgr.resetFigurePose(fig);
+      const yaw0 = fig.rootGroup.rotation.y;
+      fig.rootGroup.rotation.y = THREEp.MathUtils.degToRad(35);
+      applyPosePreset(ctx.mannequinMgr, fig, 'walk_stride', ctx.joints);
+      ctx.mannequinMgr.snapFeetToGround(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+      const before = dirs();
+      ctx.joints.clearSelection();
+      ctx.studioScene.render();
+      const src = ctx.studioScene.renderer.domElement;
+      const shot = document.createElement('canvas');
+      shot.width = src.width;
+      shot.height = src.height;
+      shot.getContext('2d').drawImage(src, 0, 0);
+      const detector = new pp.PhotoPoseDetector();
+      const det = await detector.detectRefined(shot);
+      if (!det) throw new Error('Photo pose: no person detected in a rendered figure');
+      ctx.mannequinMgr.resetFigurePose(fig);
+      fig.rootGroup.rotation.y = 1.2;
+      const rep = pp.applyDetectionToFigure(fig, det, {
+        mannequinMgr: ctx.mannequinMgr, joints: ctx.joints, camera: cam, controlsTarget: ctl.target, faceCamera: true,
+      });
+      const after = dirs();
+      const errs = before.map((v, i) => THREEp.MathUtils.radToDeg(v.angleTo(after[i])));
+      const meanErr = errs.reduce((a, v) => a + v, 0) / errs.length;
+      if (rep.skipped.length || meanErr > 30) {
+        throw new Error(`Photo pose round-trip too far off: mean ${meanErr.toFixed(1)} deg, skipped ${rep.skipped.join(',')}`);
+      }
+      // 俯仰角 0 → 25°：骨盆应整体后仰约 25°（坐标系换算方向正确）
+      const pelvisUp = () => wpos('spine_03').sub(wpos('pelvis')).normalize();
+      const up0 = pelvisUp();
+      pp.applyDetectionToFigure(fig, det, {
+        mannequinMgr: ctx.mannequinMgr, joints: ctx.joints, camera: cam, controlsTarget: ctl.target, faceCamera: false, cameraPitchDeg: 25,
+      });
+      const tiltDeg = THREEp.MathUtils.radToDeg(pelvisUp().angleTo(up0));
+      if (tiltDeg < 15 || tiltDeg > 35) throw new Error(`Photo pose camera pitch: torso tilt ${tiltDeg.toFixed(1)} deg (expected ~25)`);
+      v107.photoPoseMeanDeg = +meanErr.toFixed(1);
+      v107.photoPoseMs = Math.round(det.ms);
+      v107.photoPosePitchTiltDeg = +tiltDeg.toFixed(1);
+      ctx.mannequinMgr.resetFigurePose(fig);
+      fig.rootGroup.rotation.y = yaw0;
+      cam.position.copy(camPos);
+      ctl.target.copy(camTgt);
+      ctl.update();
+    }
+
+    // v10.8 bone lengths: exact segment ratios, identity skin at rest, soles on the floor, stress pose no
+    // worse than stock, snapshot round trip, and an exact return to the loaded mesh
+    const v108 = {};
+    {
+      const M = ctx.mannequinMgr;
+      const fig = figClean;
+      const P = fig.skinnedMesh.geometry.attributes.position;
+      const pos0 = Float32Array.from(P.array);
+      const wpos = (n) => fig.bones[n].getWorldPosition(new THREE.Vector3());
+      const segLen = (a, b) => wpos(b).distanceTo(wpos(a));
+      M.resetFigurePose(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+      const before = { thigh: segLen('thigh_l', 'calf_l'), fore: segLen('lowerarm_r', 'hand_r'), neck: segLen('neck_01', 'head') };
+      const t0 = performance.now();
+      M.setFigureProportions(fig, { legs: 1.2, arms: 1.15, torso: 1.2, neck: 1.5, shoulders: 1.2 });
+      v108.proportionMs = Math.round(performance.now() - t0);
+      M.resetFigurePose(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+      const ratios = [segLen('thigh_l', 'calf_l') / before.thigh / 1.2, segLen('lowerarm_r', 'hand_r') / before.fore / 1.15, segLen('neck_01', 'head') / before.neck / 1.5];
+      if (ratios.some((r) => Math.abs(r - 1) > 0.002)) throw new Error(`Proportions: segment ratios off ${ratios.map((r) => r.toFixed(4))}`);
+      const restStretch = M.measureMaxEdgeStretch(fig);
+      if (restStretch.maxStretchMeters > 1e-4) throw new Error(`Proportions: rest skin not identity (${restStretch.maxStretchMeters} m)`);
+      let minY = Infinity;
+      const tv = new THREE.Vector3();
+      for (let i = 0; i < P.count; i += 9) {
+        fig.skinnedMesh.getVertexPosition(i, tv);
+        tv.applyMatrix4(fig.skinnedMesh.matrixWorld);
+        minY = Math.min(minY, tv.y);
+      }
+      if (Math.abs(minY) > 0.01) throw new Error(`Proportions: soles left the floor (${minY.toFixed(3)} m)`);
+      applyStressTestPose(M, fig, ctx.joints);
+      v108.proportionStressStretchCm = Number((M.measureMaxEdgeStretch(fig).maxStretchMeters * 100).toFixed(2));
+      if (v108.proportionStressStretchCm > stretchClamped.maxStretchMeters * 100 * 1.25 + 0.5) {
+        throw new Error(`Proportions: stress pose stretch ${v108.proportionStressStretchCm} cm vs ${(stretchClamped.maxStretchMeters * 100).toFixed(2)} cm stock`);
+      }
+      const snap = M.exportAllSnapshot();
+      M.setFigureProportions(fig, {});
+      M.applyAllSnapshot(snap);
+      if (Math.abs(fig.proportions.legs - 1.2) > 1e-6) throw new Error('Proportions: snapshot round trip lost the leg length');
+      M.setFigureProportions(fig, {});
+      let maxDiff = 0;
+      for (let i = 0; i < P.array.length; i++) maxDiff = Math.max(maxDiff, Math.abs(P.array[i] - pos0[i]));
+      if (maxDiff > 0) throw new Error(`Proportions: reset left the mesh ${maxDiff} m off`);
+      M.resetFigurePose(fig);
+      M.snapFeetToGround(fig);
+    }
+
+    // v10.9 contact locks: A's palm on B's shoulder stays put (within a few mm, palm flat on the skin) while B
+    // turns, B's arm / shoulder is dragged, B moves, gets a preset and new proportions, and A's own spine is dragged;
+    // survives snapshot + undo / redo; two figures holding each other converge; sliding re-anchors; a hidden target
+    // pauses the lock, a deleted one removes it; the same arm cannot be a target.
+    const v109 = {};
+    {
+      const M = ctx.mannequinMgr;
+      const C = ctx.contact;
+      const J = ctx.joints;
+      const A = figClean;
+      if (M.figures.length >= 4) M.removeFigure(M.figures.find((f) => f !== A).id);
+      const B = await M.addFigure('studio_male');
+      M.setActiveFigure(A.id);
+      for (const f of [A, B]) {
+        f.contacts = [];
+        M.resetFigurePose(f);
+      }
+      A.rootGroup.position.set(0, 0, 0);
+      A.rootGroup.rotation.y = 0;
+      B.rootGroup.position.set(0.15, 0, 0.5);
+      B.rootGroup.rotation.y = Math.PI;
+      M.snapFeetToGround(A);
+      M.snapFeetToGround(B);
+      // the top of a figure's shoulder, hit from above (same result object as clicking it in the viewport)
+      const shoulderHit = (fig, s) => {
+        fig.rootGroup.updateMatrixWorld(true);
+        const top = fig.bones[`clavicle_${s}`].getWorldPosition(new THREE.Vector3()).lerp(fig.bones[`upperarm_${s}`].getWorldPosition(new THREE.Vector3()), 0.6);
+        top.y += 0.4;
+        const ray = new THREE.Ray(top, new THREE.Vector3(0, -1, 0));
+        C.raycaster.ray.copy(ray);
+        C.raycaster.far = 2;
+        const h = C.raycaster.intersectObject(fig.skinnedMesh, false)[0];
+        if (!h) throw new Error(`Contact lock: no shoulder under the ray on ${fig.id}`);
+        return C._hitInfo(h, ray, 'test', { kind: 'figure', fig });
+      };
+      const r = C.touchAndLock(A, 'hand_r', shoulderHit(B, 'l'));
+      if (!r.ok || !r.locked) throw new Error(`Contact lock: touchAndLock failed: ${r.message}`);
+      const c = C.getContact(A, 'hand_r');
+      let worstPos = 0;
+      let worstTilt = 0;
+      let msSum = 0;
+      let msN = 0;
+      const check = (name, fig = A, cc = c) => {
+        fig.rootGroup.updateMatrixWorld(true);
+        const t = performance.now();
+        C.enforceLocks();
+        msSum += performance.now() - t;
+        msN++;
+        const e = C.contactError(fig, cc);
+        if (!e || e.posMm > 5 || e.tiltDeg > 10) {
+          throw new Error(`Contact lock after ${name}: ${e ? `${e.posMm.toFixed(1)} mm, palm tilt ${e.tiltDeg.toFixed(1)} deg` : 'target lost'}`);
+        }
+        worstPos = Math.max(worstPos, e.posMm);
+        worstTilt = Math.max(worstTilt, e.tiltDeg);
+        return e;
+      };
+      check('lock');
+      // 1. turn B (as a drag: 8 frames, 23 deg in all)
+      for (let i = 0; i < 8; i++) {
+        B.rootGroup.rotation.y += 0.05;
+        check('turning B');
+      }
+      // 2. drag B's left hand (the touched shoulder rises / rotates with it), then B's shoulder handle
+      J.beginHandleDrag(B, 'hand_l');
+      const hB = J.handleWorldPosition(B, 'hand_l');
+      for (let i = 1; i <= 6; i++) {
+        J.dragHandleTo(B, 'hand_l', hB.clone().add(new THREE.Vector3(0.03 * i, 0.05 * i, 0.02 * i)));
+        check("dragging B's arm");
+      }
+      J._drag = null;
+      J.beginHandleDrag(B, 'upperarm_l');
+      const sB = J.handleWorldPosition(B, 'upperarm_l');
+      for (let i = 1; i <= 4; i++) {
+        J.dragHandleTo(B, 'upperarm_l', sB.clone().add(new THREE.Vector3(0, 0.008 * i, -0.005 * i)));
+        check("dragging B's shoulder");
+      }
+      J._drag = null;
+      // 3. move B 8 cm sideways
+      for (let i = 0; i < 4; i++) {
+        B.rootGroup.position.x += 0.02;
+        check('moving B');
+      }
+      // 4. preset and proportions on B
+      applyPosePreset(M, B, 'hero_hips', J);
+      check('preset on B');
+      M.setFigureProportions(B, { shoulders: 1.15, torso: 1.1 });
+      check('proportions on B');
+      // 5. drag A's own chest
+      J.beginHandleDrag(A, 'spine_03');
+      const hs = J.handleWorldPosition(A, 'spine_03');
+      for (let i = 1; i <= 4; i++) {
+        J.dragHandleTo(A, 'spine_03', hs.clone().add(new THREE.Vector3(0.01 * i, -0.005 * i, 0.012 * i)));
+        check("dragging A's chest");
+      }
+      J._drag = null;
+      v109.lockMaxErrMm = +worstPos.toFixed(2);
+      v109.lockMaxTiltDeg = +worstTilt.toFixed(1);
+      v109.lockEnforceMs = +(msSum / msN).toFixed(2);
+      // the same arm cannot be the target
+      const fa = A.bones.lowerarm_r.getWorldPosition(new THREE.Vector3()).lerp(A.bones.hand_r.getWorldPosition(new THREE.Vector3()), 0.4);
+      const fRay = new THREE.Ray(fa.clone().add(new THREE.Vector3(0, 0, 0.4)), new THREE.Vector3(0, 0, -1));
+      C.raycaster.ray.copy(fRay);
+      const fh = C.raycaster.intersectObject(A.skinnedMesh, false)[0];
+      if (fh && C._lockAllowed(A, 'hand_r', C._hitInfo(fh, fRay, 'self', { kind: 'figure', fig: A })).ok) {
+        throw new Error('Contact lock: the hand was allowed to lock onto its own forearm');
+      }
+      // 6. snapshot + undo / redo
+      const snapLocked = ctx.captureSnapshot();
+      const poseA = snapLocked.mannequins.figures.find((f) => f.id === A.id).pose;
+      if (!poseA.contacts || poseA.contacts.length !== 1 || !poseA.contacts[0].target?.meshKey || '_last' in poseA.contacts[0]) {
+        throw new Error(`Contact lock: snapshot contacts wrong: ${JSON.stringify(poseA.contacts)}`);
+      }
+      ctx.history.push(snapLocked);
+      B.rootGroup.rotation.y -= 0.15;
+      ctx.history.push(ctx.captureSnapshot());
+      C.unlockAll();
+      ctx.history.push(ctx.captureSnapshot());
+      await ctx.applySnapshot(ctx.history.undo());
+      const cu = C.getContact(A, 'hand_r');
+      if (!cu) throw new Error('Contact lock: undo did not bring the contact back');
+      check('undo', A, cu);
+      await ctx.applySnapshot(ctx.history.redo());
+      if (A.contacts.length) throw new Error('Contact lock: redo did not remove the contact again');
+      await ctx.applySnapshot(ctx.history.undo());
+      const c2 = C.getContact(A, 'hand_r');
+      check('undo again', A, c2);
+      // 7. two figures holding each other (cycle): B's right hand on A's left shoulder, then A turns a bit
+      const rb = C.touchAndLock(B, 'hand_r', shoulderHit(A, 'l'));
+      if (!rb.ok || !rb.locked) throw new Error(`Contact lock: second lock failed: ${rb.message}`);
+      const cb = C.getContact(B, 'hand_r');
+      A.rootGroup.rotation.y += 0.12;
+      const tc = performance.now();
+      for (let i = 0; i < 3; i++) C.enforceLocks();
+      v109.lockCycleMs = +((performance.now() - tc) / 3).toFixed(1);
+      const ea = C.contactError(A, c2);
+      const eb = C.contactError(B, cb);
+      v109.lockCycleErrMm = +Math.max(ea.posMm, eb.posMm).toFixed(2);
+      if (v109.lockCycleErrMm > 5) throw new Error(`Contact lock: mutual holds did not converge (${ea.posMm.toFixed(1)} / ${eb.posMm.toFixed(1)} mm)`);
+      C.unlockContact(B, 'hand_r', { silent: true });
+      // 8. slide along B's shoulder toward the neck: re-anchored, still on the skin
+      const triBefore = c2.target.tri.join();
+      const neck = B.bones.neck_01.getWorldPosition(new THREE.Vector3());
+      const F0 = C._anchorFrame(c2.target);
+      const along = neck.clone().sub(F0.p);
+      along.addScaledVector(F0.n, -along.dot(F0.n)).setLength(0.03);
+      const g = F0.p.clone().add(along);
+      C.slideContactRay(A, 'hand_r', new THREE.Ray(g.clone().addScaledVector(F0.n, 0.3), F0.n.clone().negate()));
+      const cs = C.getContact(A, 'hand_r');
+      if (cs.target.tri.join() === triBefore) throw new Error('Contact lock: sliding did not move the contact');
+      v109.lockSlideErrMm = +check('slide', A, cs).posMm.toFixed(2);
+      // 9. hidden target pauses the lock; deleted target removes it
+      M.setFigureVisible(B, false);
+      B.rootGroup.rotation.y += 0.3;
+      C.enforceLocks();
+      if (!cs._state || !cs._state.suspended) throw new Error('Contact lock: hidden target did not pause the lock');
+      M.setFigureVisible(B, true);
+      check('unhide', A, cs);
+      M.removeFigure(B.id);
+      C.enforceLocks();
+      if (A.contacts.length) throw new Error('Contact lock: deleting the target figure left the contact behind');
+      // 10. palm side from hand chirality: with a fist the fingers curl toward the palm on both hands of both
+      //     models (studio_female's relaxed middle finger bends slightly backward, which flipped the old guess), and a
+      //     female hand placed on a male shoulder lands palm-down, not with the back of the hand
+      const Fm = await M.addFigure('studio_female');
+      M.setActiveFigure(A.id);
+      Fm.contacts = [];
+      const fist = HAND_PRESETS.find((h) => h.id === 'fist');
+      for (const f of [A, Fm]) {
+        M.resetFigurePose(f);
+        applyHandState(f, 'both', fist.fingers, fist.spread);
+        f.rootGroup.updateMatrixWorld(true);
+        for (const s of ['l', 'r']) {
+          const pf = C._palmFrame(f, s);
+          const name = (re) => Object.keys(f.bones).find((n) => re.test(n) && n.endsWith(`_${s}`));
+          const curl = f.bones[name(/^middle_03/)].getWorldPosition(new THREE.Vector3()).sub(f.bones[name(/^middle_01/)].getWorldPosition(new THREE.Vector3())).dot(pf.palm);
+          if (curl < 0.02) throw new Error(`Palm side wrong on ${f.modelKey} hand_${s}: fist curls ${(curl * 100).toFixed(1)} cm toward the computed palm`);
+        }
+        M.resetFigurePose(f);
+      }
+      A.rootGroup.position.set(0, 0, 0);
+      A.rootGroup.rotation.y = 0;
+      Fm.rootGroup.position.set(-0.15, 0, 0.5);
+      Fm.rootGroup.rotation.y = Math.PI;
+      M.snapFeetToGround(A);
+      M.snapFeetToGround(Fm);
+      const shA = shoulderHit(A, 'l');
+      const rf = C.touchAndLock(Fm, 'hand_r', shA);
+      const pfF = C._palmFrame(Fm, 'r');
+      v109.femalePalmFacing = +(-pfF.palm.dot(shA.normal)).toFixed(2);
+      const ef = C.contactError(Fm, C.getContact(Fm, 'hand_r'));
+      if (!rf.ok || !rf.locked || v109.femalePalmFacing < 0.8 || ef.posMm > 5) {
+        throw new Error(`Female palm on male shoulder: ${rf.message} facing=${v109.femalePalmFacing} err=${ef.posMm.toFixed(1)} mm`);
+      }
+      // 11. v10.10 three hand touch modes on the same shoulder (female hand on male shoulder): the contact point lies on
+      //     the hand's skin (gap 1.5 mm), heel lifts the fingers off the surface, palm lies flat, tips point the fingers
+      //     into it at an angle with the point carried by the middle fingertip bone; each stays locked when the target turns
+      let worstMode = 0;
+      const lean = {};
+      for (const mode of ['heel', 'palm', 'tips']) {
+        M.resetFigurePose(Fm); // also zeroes root y / z
+        Fm.contacts = [];
+        Fm.rootGroup.position.set(-0.15, 0, 0.5);
+        A.rootGroup.rotation.y = 0;
+        M.snapFeetToGround(Fm);
+        const hm = shoulderHit(A, 'l');
+        const rm = C.touchAndLock(Fm, 'hand_r', hm, mode);
+        const cm = C.getContact(Fm, 'hand_r');
+        if (!rm.ok || rm.partial || !rm.locked || cm?.mode !== mode) throw new Error(`Touch mode ${mode}: ${rm.message}`);
+        if (mode === 'tips' && cm.ptBone !== 'middle_03_r') throw new Error(`Touch mode tips: point carried by ${cm.ptBone}`);
+        lean[mode] = C._palmFrame(Fm, 'r').fingers.dot(hm.normal);
+        let em = C.contactError(Fm, cm).posMm;
+        A.rootGroup.rotation.y = 0.15;
+        C.enforceLocks({ force: true });
+        em = Math.max(em, C.contactError(Fm, cm).posMm);
+        worstMode = Math.max(worstMode, em);
+        if (em > 3) throw new Error(`Touch mode ${mode}: contact error ${em.toFixed(1)} mm`);
+      }
+      A.rootGroup.rotation.y = 0;
+      if (!(lean.heel > 0.15 && Math.abs(lean.palm) < 0.35 && lean.tips < -0.25)) {
+        throw new Error(`Touch modes wrong hand angle: ${JSON.stringify(lean)}`);
+      }
+      v109.touchModeMaxErrMm = +worstMode.toFixed(2);
+      v109.touchHeelFingersUp = +lean.heel.toFixed(2);
+      v109.touchPalmFingersN = +lean.palm.toFixed(2);
+      v109.touchTipsFingersDown = +(-lean.tips).toFixed(2);
+      // switching mode on a locked hand keeps the same target point
+      const tBefore = JSON.stringify(C.getContact(Fm, 'hand_r').target.tri);
+      const rs = C.changeTouchMode(Fm, 'hand_r', 'palm');
+      const cSw = C.getContact(Fm, 'hand_r');
+      if (!rs?.ok || cSw.mode !== 'palm' || JSON.stringify(cSw.target.tri) !== tBefore || cSw.ptBone || C.contactError(Fm, cSw).posMm > 3) {
+        throw new Error(`Touch mode switch failed: ${rs?.message}`);
+      }
+      M.removeFigure(Fm.id);
+      A.contacts = [];
+      M.setActiveFigure(A.id);
+      A.rootGroup.position.set(0, 0, 0);
+      A.rootGroup.rotation.y = 0;
+    }
+
+    // ---- v10.10 锁骨节律记录丢失后不再叠加；右侧面板可移动 / 缩放 / 半透明；打光预设已移除 ----
+    const v1010 = {};
+    {
+      const J = ctx.joints;
+      const M = ctx.mannequinMgr;
+      const f = figClean;
+      M.setActiveFigure(f.id);
+      M.resetFigurePose(f);
+      f.rootGroup.position.set(0, 0, 0);
+      f.rootGroup.rotation.y = 0;
+      f.rootGroup.updateMatrixWorld(true);
+      // arm forward at chest height, then 4 x (snapshot round trip = undo / redo / project load, then a small wrist drag)
+      J.beginHandleDrag(f, 'hand_r');
+      const hs = J.handleWorldPosition(f, 'hand_r');
+      const P0 = f.bones.spine_03.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(-0.2, 0, 0.35));
+      for (let k = 1; k <= 10; k++) J.dragHandleTo(f, 'hand_r', hs.clone().lerp(P0, k / 10));
+      J._drag = null;
+      f.rootGroup.updateMatrixWorld(true);
+      const clav0 = f.bones.clavicle_r.quaternion.clone();
+      const elbow0 = f.bones.lowerarm_r.getWorldPosition(new THREE.Vector3());
+      for (let i = 0; i < 4; i++) {
+        M.applyFigurePose(f, M.exportFigurePose(f));
+        M.updateTwistBones(f);
+        f.rootGroup.updateMatrixWorld(true);
+        J.beginHandleDrag(f, 'hand_r');
+        const h0 = J.handleWorldPosition(f, 'hand_r');
+        for (const k of [1, 2, 3, 4, 3, 2, 1, 0]) J.dragHandleTo(f, 'hand_r', h0.clone().add(new THREE.Vector3(0.004 * k, 0, 0)));
+        J._drag = null;
+        f.rootGroup.updateMatrixWorld(true);
+      }
+      const clavDrift = THREE.MathUtils.radToDeg(f.bones.clavicle_r.quaternion.angleTo(clav0));
+      const elbowDrift = f.bones.lowerarm_r.getWorldPosition(new THREE.Vector3()).distanceTo(elbow0);
+      if (clavDrift > 1 || elbowDrift > 0.005) {
+        throw new Error(`Clavicle rhythm stacks after a pose round trip: clavicle ${clavDrift.toFixed(1)} deg, elbow ${(elbowDrift * 100).toFixed(1)} cm`);
+      }
+      v1010.clavRhythmDriftDeg = +clavDrift.toFixed(2);
+      M.resetFigurePose(f);
+
+      // side panel: drag the header, drag the corner grip, double-click resets; translucent background; no light presets
+      const ui = ctx.ui;
+      const d = document.getElementById('studio-drawer');
+      const keyR = 'posestudio.drawerRect';
+      const keyA = 'posestudio.drawerAlpha';
+      const savedR = localStorage.getItem(keyR);
+      const savedA = localStorage.getItem(keyA);
+      ui.openPanel('lighting');
+      d.getAnimations().forEach((a) => a.finish()); // pop-in scales the panel for 0.14 s
+      const header = d.querySelector('.drawer-header');
+      const grip = d.querySelector('.frame-resize');
+      const ptr = (el, type, x, y) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 77, clientX: x, clientY: y }));
+      // shrink first with the corner grip (room to move in any window size), then drag the header
+      const b0 = d.getBoundingClientRect();
+      ptr(grip, 'pointerdown', b0.left + 4, b0.bottom - 4);
+      ptr(grip, 'pointermove', b0.left + 104, b0.bottom - 104);
+      ptr(grip, 'pointerup', b0.left + 104, b0.bottom - 104);
+      const b1 = d.getBoundingClientRect();
+      const resized = Math.abs(b1.width - b0.width + 100) < 2 && Math.abs(b1.height - b0.height + 100) < 2 && Math.abs(b1.right - b0.right) < 2;
+      const hx = b1.left + 30;
+      const hy = b1.top + 12;
+      ptr(header, 'pointerdown', hx, hy);
+      ptr(header, 'pointermove', hx - 60, hy - 40);
+      ptr(header, 'pointerup', hx - 60, hy - 40);
+      const b2 = d.getBoundingClientRect();
+      const moved = Math.abs(b2.left - b1.left + 60) < 2 && Math.abs(b2.top - b1.top + 40) < 2 && Math.abs(b2.width - b1.width) < 2;
+      const stored = !!localStorage.getItem(keyR);
+      header.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      const b3 = d.getBoundingClientRect();
+      const reset = !d.classList.contains('custom-rect') && Math.abs(b3.left - b0.left) < 2 && Math.abs(b3.width - b0.width) < 2;
+      document.getElementById('btn-drawer-opacity').click();
+      const alpha = parseFloat(getComputedStyle(d).getPropertyValue('--drawer-alpha'));
+      const bgAlpha = parseFloat((getComputedStyle(d).backgroundColor.match(/[\d.]+(?=\))/) || ['1'])[0]);
+      const noLightPresets = !document.getElementById('light-preset-grid');
+      if (savedR === null) localStorage.removeItem(keyR);
+      else localStorage.setItem(keyR, savedR);
+      if (savedA === null) localStorage.removeItem(keyA);
+      else localStorage.setItem(keyA, savedA);
+      ui.closePanel();
+      if (!moved || !resized || !stored || !reset || !(bgAlpha < 0.9) || !(alpha > 0 && alpha < 1) || !noLightPresets) {
+        throw new Error(`Side panel frame: ${JSON.stringify({ moved, resized, stored, reset, alpha, bgAlpha, noLightPresets })}`);
+      }
+      v1010.drawerBgAlpha = +bgAlpha.toFixed(2);
+    }
+
+    // ---- v10.11：拖动性能（IK 只刷新改动的骨骼段、接触求解就近搜索、阴影限频）+ 关节菜单可移动 + 灯光箭头可移动
+    const v1011 = {};
+    {
+      const J = ctx.joints;
+      const M = ctx.mannequinMgr;
+      const C = ctx.contact;
+      const f = figClean;
+      M.setActiveFigure(f.id);
+      // 1. 只刷新改动段的 IK / CCD 与每步整个人偶刷新的结果逐位一致
+      const script = () => {
+        M.resetFigurePose(f);
+        f.rootGroup.updateMatrixWorld(true);
+        for (const [bone, off] of [['spine_03', [0.12, -0.06, 0.08]], ['hand_r', [-0.25, 0.3, 0.3]], ['hand_l', [0.2, 0.45, 0.1]]]) {
+          J.beginHandleDrag(f, bone);
+          const h0 = J.effectorWorldPosition(f, bone).clone();
+          for (let k = 1; k <= 8; k++) J.dragHandleTo(f, bone, h0.clone().add(new THREE.Vector3(...off).multiplyScalar(k / 8)));
+          J._drag = null;
+        }
+        return Object.values(f.bones).map((b) => b.quaternion.clone());
+      };
+      let t0 = performance.now();
+      const qScoped = script();
+      const scopedMs = performance.now() - t0;
+      const refresh = J._refreshFrom;
+      J._refreshFrom = (fig) => fig.rootGroup.updateMatrixWorld(true);
+      t0 = performance.now();
+      const qFull = script();
+      const fullMs = performance.now() - t0;
+      J._refreshFrom = refresh;
+      const ikDiff = Math.max(...qScoped.map((q, i) => q.angleTo(qFull[i])));
+      if (!(ikDiff < 1e-6)) throw new Error(`Scoped matrix refresh changed the IK result: ${ikDiff}`);
+      v1011.ikScopedVsFullMs = `${scopedMs.toFixed(0)}/${fullMs.toFixed(0)}`;
+
+      // 2. 接触求解：目标只挪了 5 mm 时就近搜索（尝试次数少），结果和全范围搜索一样好
+      M.resetFigurePose(f);
+      J.beginHandleDrag(f, 'hand_r');
+      const hs = J.handleWorldPosition(f, 'hand_r');
+      const P0 = f.bones.spine_03.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(-0.2, 0, 0.35));
+      for (let k = 1; k <= 10; k++) J.dragHandleTo(f, 'hand_r', hs.clone().lerp(P0, k / 10));
+      J._drag = null;
+      f.rootGroup.updateMatrixWorld(true);
+      const hand = f.bones.hand_r;
+      const Pc = hand.localToWorld(new THREE.Vector3(0, 0.08, 0));
+      // 手腕屈到超过限位（腕自己转不到）：只能靠肘向 / 手指朝向搜索去凑
+      const Qh = hand.getWorldQuaternion(new THREE.Quaternion());
+      const axis = new THREE.Vector3(1, 0, 0).applyQuaternion(Qh);
+      const Qd = new THREE.Quaternion().setFromAxisAngle(axis, 1.7).multiply(Qh);
+      const cc = { bone: 'hand_r', limbPt: [0, 0.08, 0], relQ: Qd.toArray(), gap: 0, target: { kind: 'fixed', p: Pc.toArray(), n: [0, 1, 0] } };
+      let attempts = 0;
+      const ik = C._ikAttempt;
+      C._ikAttempt = function (...a) {
+        attempts++;
+        return ik.apply(this, a);
+      };
+      try {
+        C._solveContact(f, cc);
+        const firstAttempts = attempts;
+        cc.target.p = Pc.clone().add(new THREE.Vector3(0.005, 0, 0)).toArray();
+        const start = Object.values(f.bones).map((b) => b.quaternion.clone());
+        const rhythm = C._saveRhythm(f);
+        const restore = () => {
+          Object.values(f.bones).forEach((b, i) => b.quaternion.copy(start[i]));
+          f._clavRhythm = C._saveRhythm({ _clavRhythm: rhythm });
+          f.rootGroup.updateMatrixWorld(true);
+        };
+        attempts = 0;
+        cc._last = null;
+        C._solveContact(f, cc);
+        const localAttempts = attempts;
+        const local = C.contactError(f, cc);
+        restore();
+        attempts = 0;
+        cc._last = cc._wide = null;
+        C._solveContact(f, cc);
+        const wideAttempts = attempts;
+        const wide = C.contactError(f, cc);
+        if (!(firstAttempts >= 9) || !(localAttempts < wideAttempts) || local.posMm > wide.posMm + 1 || local.tiltDeg > wide.tiltDeg + 2) {
+          throw new Error(`Contact local search: ${JSON.stringify({ firstAttempts, localAttempts, wideAttempts, local, wide })}`);
+        }
+        v1011.contactAttemptsLocalWide = `${localAttempts}/${wideAttempts}`;
+        v1011.contactLocalExtraErrMm = +(local.posMm - wide.posMm).toFixed(2);
+      } finally {
+        C._ikAttempt = ik;
+      }
+      M.resetFigurePose(f);
+
+      // 3. 底部关节菜单：拖标题行移动、拖右下角调大小、双击复位、底色半透明（不模糊背后）
+      const ui = ctx.ui;
+      const bar = document.getElementById('joint-bar');
+      const keyR = 'posestudio.jointBarRect';
+      const keyA = 'posestudio.jointBarAlpha';
+      const savedR = localStorage.getItem(keyR);
+      const savedA = localStorage.getItem(keyA);
+      J.selectJoint('hand_r');
+      ui.syncJointBar?.();
+      const ptr = (el, type, x, y, extra = {}) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 78, clientX: x, clientY: y, ...extra }));
+      const head = bar.querySelector('.joint-bar-header');
+      const grip = bar.querySelector('.frame-resize');
+      const b0 = bar.getBoundingClientRect();
+      const tx = b0.left + 20;
+      const ty = b0.top + 10;
+      ptr(head, 'pointerdown', tx, ty);
+      ptr(head, 'pointermove', tx + 40, ty - 60);
+      ptr(head, 'pointerup', tx + 40, ty - 60);
+      const b1 = bar.getBoundingClientRect();
+      const barMoved = Math.abs(b1.left - b0.left - 40) < 2 && Math.abs(b1.top - b0.top + 60) < 2;
+      ptr(grip, 'pointerdown', b1.right - 4, b1.bottom - 4);
+      ptr(grip, 'pointermove', b1.right - 84, b1.bottom - 34);
+      ptr(grip, 'pointerup', b1.right - 84, b1.bottom - 34);
+      const b2 = bar.getBoundingClientRect();
+      const barResized = Math.abs(b2.width - b1.width + 80) < 2 && Math.abs(b2.left - b1.left) < 2 && Math.abs(b2.height - (b1.height - 30)) < 2;
+      const barStored = !!localStorage.getItem(keyR);
+      head.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      const b3 = bar.getBoundingClientRect();
+      const barReset = !bar.classList.contains('custom-rect') && Math.abs(b3.left - b0.left) < 2 && Math.abs(b3.width - b0.width) < 2;
+      document.getElementById('btn-bar-opacity').click();
+      const cs = getComputedStyle(bar);
+      const barBgAlpha = parseFloat((cs.backgroundColor.match(/[\d.]+(?=\))/) || ['1'])[0]);
+      const noBlur = !cs.backdropFilter || cs.backdropFilter === 'none';
+      if (savedR === null) localStorage.removeItem(keyR);
+      else localStorage.setItem(keyR, savedR);
+      if (savedA === null) localStorage.removeItem(keyA);
+      else localStorage.setItem(keyA, savedA);
+      J.clearSelection();
+      if (!barMoved || !barResized || !barStored || !barReset || !(barBgAlpha < 0.9) || !noBlur) {
+        throw new Error(`Joint bar frame: ${JSON.stringify({ barMoved, barResized, barStored, barReset, barBgAlpha, noBlur })}`);
+      }
+      v1011.jointBarBgAlpha = +barBgAlpha.toFixed(2);
+
+      // 4. 金色箭头：拖尾部小球只挪箭头、光的方向不变；拖箭头本身仍然改方向；复位回到默认位置
+      const L = ctx.lighting;
+      const S = ctx.studioScene;
+      const keyG = 'posestudio.lightGizmoPos';
+      const savedG = localStorage.getItem(keyG);
+      const lightBefore = { azimuth: L.state.azimuth, elevation: L.state.elevation };
+      L.setGizmoPosition(null, false);
+      S.update();
+      S.camera.updateMatrixWorld(true);
+      L.gizmoGroup.updateMatrixWorld(true);
+      const canvas = S.canvas;
+      const rect = canvas.getBoundingClientRect();
+      const toScreen = (p) => {
+        const v = p.clone().project(S.camera);
+        return { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((1 - v.y) / 2) * rect.height };
+      };
+      const gz0 = L.gizmoGroup.position.clone();
+      const knob = toScreen(L.moveKnob.getWorldPosition(new THREE.Vector3()));
+      const keyPos0 = L.keyLight.position.clone();
+      ptr(canvas, 'pointerdown', knob.x, knob.y);
+      ptr(canvas, 'pointermove', knob.x + 50, knob.y + 30);
+      ptr(canvas, 'pointerup', knob.x + 50, knob.y + 30);
+      const gz1 = L.gizmoGroup.position.clone();
+      const arrowMoved = gz1.distanceTo(gz0) > 0.05;
+      const lightKept = L.keyLight.position.distanceTo(keyPos0) < 1e-6 && L.state.azimuth === lightBefore.azimuth;
+      const gzStored = !!localStorage.getItem(keyG);
+      // 箭头杆中部（不是尾部小球）：拖动 = 改方向，箭头留在挪到的位置
+      L.gizmoGroup.updateMatrixWorld(true);
+      const mid = toScreen(L.gizmoGroup.localToWorld(new THREE.Vector3(0, 0, -0.08)));
+      ptr(canvas, 'pointerdown', mid.x, mid.y);
+      ptr(canvas, 'pointermove', mid.x + 40, mid.y);
+      ptr(canvas, 'pointerup', mid.x + 40, mid.y);
+      const rotated = L.state.azimuth !== lightBefore.azimuth;
+      const stayed = L.gizmoGroup.position.distanceTo(gz1) < 1e-6;
+      L.setGizmoPosition(null);
+      const resetOK = !L.gizmoPos && !localStorage.getItem(keyG);
+      L.setState(lightBefore, false);
+      const backHome = L.gizmoGroup.position.distanceTo(gz0) < 1e-6;
+      if (savedG === null) localStorage.removeItem(keyG);
+      else localStorage.setItem(keyG, savedG);
+      L.gizmoPos = undefined;
+      L.setState({}, false);
+      if (!arrowMoved || !lightKept || !gzStored || !rotated || !stayed || !resetOK || !backHome) {
+        throw new Error(`Light arrow move: ${JSON.stringify({ arrowMoved, lightKept, gzStored, rotated, stayed, resetOK, backHome })}`);
+      }
+      v1011.lightArrowMovedCm = +(gz1.distanceTo(gz0) * 100).toFixed(1);
+
+      // 5. 拖动中被限频跳过的阴影：高质量帧（停下来 / 导出）一定先重画
+      S.shadowDirty = true;
+      S.renderer.shadowMap.needsUpdate = false;
+      S.render();
+      if (S.shadowDirty || S.renderer.shadowMap.needsUpdate) throw new Error('Quality render skipped a pending shadow-map update');
+    }
+
+    // ---- v10.12：GitHub Pages 这类静态托管上没有 server.ps1 的 /api：工程退回浏览器 IndexedDB，存取删都能用
+    const v1012 = {};
+    {
+      const realFetch = window.fetch;
+      window.fetch = (u, o) => (String(u).includes('api/ping') ? Promise.resolve(new Response('not found', { status: 404 })) : realFetch(u, o));
+      let store;
+      try {
+        store = await createProjectStore();
+      } finally {
+        window.fetch = realFetch;
+      }
+      const id = 'p_selftest_static_host';
+      // 无头 Edge 的 --virtual-time-budget 下 IndexedDB 写事务的 oncomplete 不会触发（页面看起来空闲，虚拟时间直接走完），
+      // 整个自检就停在这里。限时 8 秒：无头浏览器里超时只记为跳过，正常浏览器里超时照样算失败。
+      const headless = /Headless/.test(navigator.userAgent);
+      const roundTrip = async () => {
+        await store.put({ id, name: 'selftest', createdAt: 0, updatedAt: 0, thumb: null, figures: 1 }, { snapshot: { selftest: 1 }, view: null });
+        const back = await store.getData(id);
+        const listed = (await store.list()).some((m) => m.id === id);
+        await store.delete(id);
+        const gone = !(await store.list()).some((m) => m.id === id);
+        return { back, listed, gone };
+      };
+      const res = await Promise.race([roundTrip(), new Promise((resolve) => setTimeout(() => resolve(null), 8000))]);
+      if (!res && headless && store.kind === 'indexeddb') {
+        v1012.staticHostStore = 'indexeddb (headless: write skipped)';
+      } else {
+        const { back, listed, gone } = res || {};
+        if (!res || store.kind === 'file' || !back || back.snapshot?.selftest !== 1 || !listed || !gone) {
+          throw new Error(`Static hosting project store: ${JSON.stringify({ kind: store.kind, timedOut: !res, back: !!back, listed, gone })}`);
+        }
+        v1012.staticHostStore = store.kind;
+      }
+    }
+
+    // ---- v10.12：矫正形变在 CPU 混合（MorphProxy）、每骨对偶四元数在 CPU 算好放进骨骼贴图；
+    //      画面必须和 three.js 自带形变 + 着色器内换算逐像素一致。拖动时降分辨率，停下的高质量帧不降。
+    {
+      const S = ctx.studioScene;
+      const M = ctx.mannequinMgr;
+      const r = S.renderer;
+      const gl = r.getContext();
+      const fig = figClean;
+      const mesh = fig.skinnedMesh;
+      const dict = mesh.morphTargetDictionary;
+      const infl = mesh.morphTargetInfluences;
+      const savedInfl = [...infl];
+      const set = { elbow_flex_l: 0.9, knee_flex_r: 0.7, overhead_l: 0.6, deltoid_r: 0.8, hip_flex_l: 0.5, spine_flex: 0.4 };
+      for (const [k, v] of Object.entries(set)) if (dict[k] != null) infl[dict[k]] = v;
+      v1012.morphActive = infl.filter((v) => Math.abs(v) > 1e-4).length;
+      // (1) mixed deltas = sum of influence x target, every vertex of the union
+      const rg = fig.morphProxy && fig.morphProxy.sync(mesh);
+      if (!rg) throw new Error('MorphProxy: no render geometry for the active figure');
+      const P = mesh.geometry.morphAttributes.position;
+      const Nm = mesh.geometry.morphAttributes.normal;
+      let mixErr = 0;
+      for (const v of fig.morphProxy.union) {
+        for (let c = 0; c < 3; c++) {
+          let ep = 0;
+          let en = 0;
+          for (let t = 0; t < P.length; t++) {
+            if (!infl[t]) continue;
+            ep += infl[t] * P[t].array[v * 3 + c];
+            if (Nm && Nm[t]) en += infl[t] * Nm[t].array[v * 3 + c];
+          }
+          mixErr = Math.max(mixErr, Math.abs(ep - fig.morphProxy.dPos.array[v * 3 + c]), Math.abs(en - fig.morphProxy.dNrm.array[v * 3 + c]));
+        }
+      }
+      v1012.morphMixErr = Number(mixErr.toExponential(1));
+      if (!(mixErr < 1e-5)) throw new Error(`MorphProxy mix error ${mixErr}`);
+      // (2) pixels: proxy + CPU DQs vs three.js morphs + in-shader conversion (16x16 bone texture = old path)
+      const figs = M.figures.filter((f) => f.skinnedMesh && f.skinnedMesh.skeleton);
+      const skels = [...new Set(figs.map((f) => f.skinnedMesh.skeleton))];
+      if (!skels.every((sk) => sk.boneTexture && sk.boneTexture.image.width === 32)) {
+        throw new Error(`Bone DQ texture not installed: ${skels.map((sk) => sk.boneTexture && sk.boneTexture.image.width)}`);
+      }
+      const big = skels.map((sk) => sk.boneTexture);
+      const ups = skels.map((sk) => sk.update);
+      const oldPath = () => {
+        M.morphProxyEnabled = false;
+        skels.forEach((sk) => {
+          const a = new Float32Array(16 * 16 * 4);
+          a.set(sk.boneMatrices.subarray(0, a.length));
+          const t = new THREE.DataTexture(a, 16, 16, THREE.RGBAFormat, THREE.FloatType);
+          t.needsUpdate = true;
+          sk.boneTexture = t;
+          sk.update = () => {};
+        });
+      };
+      const newPath = () => {
+        M.morphProxyEnabled = true;
+        skels.forEach((sk, i) => {
+          if (sk.boneTexture !== big[i]) sk.boneTexture.dispose();
+          sk.boneTexture = big[i];
+          big[i].needsUpdate = true;
+          sk.update = ups[i];
+        });
+      };
+      const W = S.canvas.width;
+      const H = S.canvas.height;
+      const grab = (quality) => {
+        if (quality) {
+          r.shadowMap.needsUpdate = true;
+          S.render();
+        } else {
+          S.renderFast();
+        }
+        const px = new Uint8Array(W * H * 4);
+        gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        return px;
+      };
+      const cmp = (a, b) => {
+        let mx = 0;
+        let n = 0;
+        for (let i = 0; i < a.length; i++) {
+          const d = Math.abs(a[i] - b[i]);
+          if (d > mx) mx = d;
+          if (d > 2) n++;
+        }
+        return [mx, n];
+      };
+      const outlineWas = figs.map((f) => f.outline && f.outline.visible);
+      figs.forEach((f) => { if (f.outline) f.outline.visible = true; });
+      r.shadowMap.needsUpdate = true; // the shadow map must already hold the test pose for the fast frames
+      S.renderFast();
+      const ratio0 = r.getPixelRatio();
+      const fastNew = grab(false);
+      const qualNew = grab(true);
+      oldPath();
+      const fastOld = grab(false);
+      const qualOld = grab(true);
+      newPath();
+      // (3) disposing the proxy must not free the body's own buffers (shared attributes are detached first)
+      fig.morphProxy.dispose();
+      fig.morphProxy = null;
+      const fastAfter = grab(false);
+      const [dispMax, dispBad] = cmp(fastNew, fastAfter);
+      if (dispBad > 0 || !fig.morphProxy || !fig.morphProxy.renderGeo) {
+        throw new Error(`MorphProxy dispose broke rendering: ${dispMax}/${dispBad}px`);
+      }
+      figs.forEach((f, i) => { if (f.outline) f.outline.visible = outlineWas[i]; });
+      const [fastMax, fastBad] = cmp(fastNew, fastOld);
+      const [qualMax, qualBad] = cmp(qualNew, qualOld);
+      v1012.proxyPixelMaxDiff = Math.max(fastMax, qualMax);
+      if (fastBad > 0 || qualBad > 0) {
+        throw new Error(`MorphProxy / bone DQ pixels differ: fast ${fastMax}/${fastBad}px, quality ${qualMax}/${qualBad}px`);
+      }
+      // (4) timing (not gated: GPU noise), GPU-synchronised
+      const px1 = new Uint8Array(4);
+      const time = (k) => {
+        S.renderFast();
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px1);
+        const t0 = performance.now();
+        for (let i = 0; i < k; i++) {
+          S.renderFast();
+          gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px1);
+        }
+        return (performance.now() - t0) / k;
+      };
+      const tNew = [];
+      const tOld = [];
+      for (let k = 0; k < 3; k++) {
+        tNew.push(time(4));
+        oldPath();
+        tOld.push(time(4));
+        newPath();
+      }
+      const med = (a) => Number(a.sort((x, y) => x - y)[1].toFixed(1));
+      v1012.fastFrameMs = med(tNew);
+      v1012.fastFrameOldPathMs = med(tOld);
+      for (let i = 0; i < infl.length; i++) infl[i] = savedInfl[i];
+      // (5) interactive vs settled pixel ratio
+      const cap0 = S.liveRatioCap;
+      S.liveRatioCap = 1.0;
+      S.renderFast();
+      const prMoving = r.getPixelRatio();
+      S.render();
+      const prSettled = r.getPixelRatio();
+      S.liveRatioCap = Infinity;
+      S.renderFast();
+      const prMovingUncapped = r.getPixelRatio();
+      S.liveRatioCap = cap0;
+      S.render();
+      if (prMoving !== Math.min(1.0, prSettled) || prSettled !== S._livePixelRatio() || prMovingUncapped !== prSettled) {
+        throw new Error(`Pixel ratio split: ${JSON.stringify({ prMoving, prSettled, prMovingUncapped })}`);
+      }
+      v1012.settledPixelRatio = prSettled;
+      v1012.touchDevice = S.touchDevice;
+      v1012.pixelRatioBefore = ratio0;
+    }
+
+    // ---- v10.13：iPad 触屏手势。双指缩放 / 平移（第一根手指落在关节点上、已经拖动了关节也行，那一下会撤回）、
+    //      双指轻点撤销、三指轻点重做、双击关节点 = 钉住
+    const v1013 = {};
+    {
+      const S = ctx.studioScene;
+      const J = ctx.joints;
+      const H = ctx.history;
+      const TG = ctx.touchGestures;
+      const canvas = S.canvas;
+      const overlay = document.getElementById('joint-overlay');
+      const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+      const fire = (el, type, id, x, y, primary) =>
+        el.dispatchEvent(
+          new PointerEvent(type, {
+            pointerId: id,
+            pointerType: 'touch',
+            isPrimary: !!primary,
+            clientX: x,
+            clientY: y,
+            button: 0,
+            buttons: type === 'pointerup' ? 0 : 1,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      const settleView = () => {
+        S.tweenState = null;
+        stopOrbitInertia(S.controls);
+        S.camera.position.copy(S.homeView.position);
+        S.controls.target.copy(S.homeView.target);
+        S.controls.update();
+      };
+      const camDist = () => S.camera.position.distanceTo(S.controls.target);
+      const camDir = () => S.camera.position.clone().sub(S.controls.target).normalize();
+      const poseKey = () => Object.values(figClean.bones).map((b) => b.quaternion.toArray().map((v) => v.toFixed(5)).join(',')).join('|');
+      J.clearSelection();
+      settleView();
+      const rect = canvas.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+
+      // (A) pinch apart on the canvas: closer, same viewing direction, history untouched
+      const histA = H.index;
+      const d0 = camDist();
+      const dir0 = camDir();
+      fire(canvas, 'pointerdown', 1, cx - 60, cy, true);
+      fire(canvas, 'pointerdown', 2, cx + 60, cy, false);
+      for (let k = 1; k <= 10; k++) {
+        fire(canvas, 'pointermove', 1, cx - 60 - k * 10, cy);
+        fire(canvas, 'pointermove', 2, cx + 60 + k * 10, cy);
+      }
+      fire(canvas, 'pointerup', 1, cx - 160, cy);
+      fire(canvas, 'pointerup', 2, cx + 160, cy);
+      const d1 = camDist();
+      const dirDeg = THREE.MathUtils.radToDeg(dir0.angleTo(camDir()));
+      v1013.touchPinchDistRatio = Number((d1 / d0).toFixed(3));
+      if (!(d1 < d0 * 0.8) || dirDeg > 0.5 || H.index !== histA || !S.controls.enabled) {
+        throw new Error(`Touch pinch: ${JSON.stringify({ d0, d1, dirDeg, hist: [histA, H.index], orbit: S.controls.enabled })}`);
+      }
+
+      // (B) two-finger pan: the orbit target moves, distance stays
+      const t0 = S.controls.target.clone();
+      const dB = camDist();
+      fire(canvas, 'pointerdown', 1, cx - 60, cy, true);
+      fire(canvas, 'pointerdown', 2, cx + 60, cy, false);
+      for (let k = 1; k <= 8; k++) {
+        fire(canvas, 'pointermove', 1, cx - 60 + k * 10, cy);
+        fire(canvas, 'pointermove', 2, cx + 60 + k * 10, cy);
+      }
+      fire(canvas, 'pointerup', 1, cx + 20, cy);
+      fire(canvas, 'pointerup', 2, cx + 140, cy);
+      const panCm = S.controls.target.distanceTo(t0) * 100;
+      v1013.touchPanCm = Number(panCm.toFixed(1));
+      if (!(panCm > 1) || Math.abs(camDist() / dB - 1) > 0.01) {
+        throw new Error(`Touch pan: ${JSON.stringify({ panCm, distRatio: camDist() / dB })}`);
+      }
+
+      // (C) first finger on a joint handle drags the arm, then a second finger lands: the drag is taken back
+      settleView();
+      S.update();
+      J.updateOverlay();
+      const handle = overlay.querySelector('[data-bone="lowerarm_r"]') || overlay.querySelector('.joint-handle');
+      const hr = handle.getBoundingClientRect();
+      const hx = hr.left + hr.width / 2;
+      const hy = hr.top + hr.height / 2;
+      const histC = H.index;
+      const poseC = poseKey();
+      fire(handle, 'pointerdown', 1, hx, hy, true);
+      for (let k = 1; k <= 6; k++) fire(handle, 'pointermove', 1, hx + k * 8, hy - k * 6);
+      const draggedAway = poseKey() !== poseC;
+      const dC = camDist();
+      fire(canvas, 'pointerdown', 2, hx + 200, hy, false);
+      await wait(60); // undo -> applySnapshot is async
+      const restored = poseKey() === poseC && H.index === histC;
+      for (let k = 1; k <= 6; k++) {
+        fire(handle, 'pointermove', 1, hx + 48 - k * 10, hy - 36);
+        fire(canvas, 'pointermove', 2, hx + 200 + k * 10, hy);
+      }
+      fire(handle, 'pointerup', 1, hx - 12, hy - 36);
+      fire(canvas, 'pointerup', 2, hx + 260, hy);
+      await wait(30);
+      v1013.touchCancelRestored = restored;
+      v1013.touchZoomAfterHandle = Number((camDist() / dC).toFixed(3));
+      if (!draggedAway || !restored || poseKey() !== poseC || H.index !== histC || !(camDist() < dC * 0.95) || !S.controls.enabled) {
+        throw new Error(
+          `Touch on handle then pinch: ${JSON.stringify({ draggedAway, restored, poseNow: poseKey() === poseC, hist: [histC, H.index], zoom: camDist() / dC, orbit: S.controls.enabled })}`
+        );
+      }
+
+      // (D) two-finger tap = undo, three-finger tap = redo
+      J.clearSelection();
+      const b = figClean.bones.head;
+      const qHead = b.quaternion.clone();
+      b.rotateY(0.2);
+      figClean.rootGroup.updateMatrixWorld(true);
+      H.push(ctx.captureSnapshot());
+      const histD = H.index;
+      fire(canvas, 'pointerdown', 1, cx - 40, cy, true);
+      fire(canvas, 'pointerdown', 2, cx + 40, cy, false);
+      fire(canvas, 'pointerup', 1, cx - 40, cy);
+      fire(canvas, 'pointerup', 2, cx + 40, cy);
+      await wait(60);
+      const afterUndo = H.index;
+      const headBack = figClean.bones.head.quaternion.angleTo(qHead) < 1e-4;
+      fire(canvas, 'pointerdown', 1, cx - 40, cy, true);
+      fire(canvas, 'pointerdown', 2, cx + 40, cy, false);
+      fire(canvas, 'pointerdown', 3, cx, cy + 40, false);
+      fire(canvas, 'pointerup', 1, cx - 40, cy);
+      fire(canvas, 'pointerup', 2, cx + 40, cy);
+      fire(canvas, 'pointerup', 3, cx, cy + 40);
+      await wait(60);
+      const afterRedo = H.index;
+      if (afterUndo !== histD - 1 || !headBack || afterRedo !== histD) {
+        throw new Error(`Touch tap undo/redo: ${JSON.stringify({ histD, afterUndo, headBack, afterRedo })}`);
+      }
+      v1013.touchTapUndoRedo = `${histD}->${afterUndo}->${afterRedo}`;
+      const sUndo = H.undo();
+      if (sUndo) await ctx.applySnapshot(sUndo);
+
+      // (E) double tap on the left wrist handle pins it (exactly once)
+      J.updateOverlay();
+      const wrist = overlay.querySelector('[data-bone="hand_l"]');
+      const pinWas = J.pins.hand_l;
+      const wr = wrist.getBoundingClientRect();
+      const wx = wr.left + wr.width / 2;
+      const wy = wr.top + wr.height / 2;
+      for (let k = 0; k < 2; k++) {
+        fire(wrist, 'pointerdown', 1, wx, wy, true);
+        fire(wrist, 'pointerup', 1, wx, wy);
+      }
+      await wait(40);
+      const pinNow = J.pins.hand_l;
+      if (pinNow === pinWas) throw new Error(`Touch double tap did not toggle the wrist pin (${pinWas} -> ${pinNow})`);
+      J.togglePin('hand_l');
+      v1013.touchDoubleTapPin = `${pinWas}->${pinNow}`;
+      v1013.touchStats = JSON.stringify(TG.stats);
+      J.clearSelection();
+      settleView();
+    }
+
+    // ---- v10.14：不再限制 4 个人偶。加到 7 个（按钮不会变灰，第 5 个起排在后面几排、互不重叠），再删回原样
+    const v1014 = {};
+    {
+      const M = ctx.mannequinMgr;
+      const keep = new Set(M.figures.map((f) => f.id));
+      const addBtn = document.getElementById('btn-add-second');
+      while (M.figures.length < 7) {
+        const n0 = M.figures.length;
+        await M.addFigure();
+        ctx.ui.syncGenderButtons();
+        if (M.figures.length !== n0 + 1 || addBtn.disabled) {
+          throw new Error(`Figure cap: adding #${n0 + 1} gave ${M.figures.length} figures, add button disabled=${addBtn.disabled}`);
+        }
+      }
+      const stand = M.figures.map((f) => {
+        const p = new THREE.Vector3();
+        f.bones.pelvis.getWorldPosition(p);
+        return p;
+      });
+      let minGap = Infinity;
+      for (let i = 0; i < stand.length; i++) {
+        for (let j = i + 1; j < stand.length; j++) minGap = Math.min(minGap, Math.hypot(stand[i].x - stand[j].x, stand[i].z - stand[j].z));
+      }
+      const dup = await M.duplicateFigure(M.figures[0].id);
+      const count = M.figures.length;
+      for (const f of [...M.figures]) if (!keep.has(f.id)) M.removeFigure(f.id);
+      M.setActiveFigure(figClean.id);
+      ctx.ui.syncGenderButtons();
+      if (!dup || count !== 8 || !(minGap > 0.45) || M.figures.length !== keep.size) {
+        throw new Error(`Figure cap: ${JSON.stringify({ dup: !!dup, count, minGap, left: M.figures.length })}`);
+      }
+      v1014.figuresAdded = count;
+      v1014.figureMinGapM = Number(minGap.toFixed(2));
+    }
+
+    // ---- v10.15 画笔：在人偶表面画线，笔画跟着姿势 / 换衣服 / 撤销 / 橡皮 / 复制 / 双指取消
+    const v1015 = {};
+    {
+      const P = ctx.painter;
+      const M = ctx.mannequinMgr;
+      const S = ctx.studioScene;
+      const H = ctx.history;
+      const cv = S.renderer.domElement;
+      let fig = M.getActiveFigure();
+      M.resetFigurePose(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+      P.applySnapshot({ strokes: [] });
+
+      // 1) 批量 CPU 蒙皮与逐顶点版一致（弯着手肘，有形变目标）
+      const la = fig.bones.lowerarm_l;
+      const la0 = la.quaternion.clone();
+      la.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.9));
+      M.updateTwistBones(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+      {
+        const m = fig.skinnedMesh;
+        const n = m.geometry.attributes.position.count;
+        const out = new Float32Array(n * 3);
+        const t0 = performance.now();
+        skinVerticesWorld(m, out);
+        v1015.paintSkinAllMs = Number((performance.now() - t0).toFixed(1));
+        let md = 0;
+        const v = new THREE.Vector3();
+        for (let i = 0; i < n; i += 13) {
+          skinnedVertexWorld(m, i, v);
+          md = Math.max(md, Math.hypot(v.x - out[i * 3], v.y - out[i * 3 + 1], v.z - out[i * 3 + 2]));
+        }
+        v1015.paintSkinBatchDiffMm = Number((md * 1000).toFixed(4));
+        if (md > 1e-4) throw new Error(`Paint: batch skinning differs from per-vertex by ${md * 1000} mm`);
+      }
+      la.quaternion.copy(la0);
+      M.updateTwistBones(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+
+      // 正面看胸口
+      const wp = (b) => new THREE.Vector3().setFromMatrixPosition(fig.bones[b].matrixWorld);
+      const yaw = fig.rootGroup.rotation.y;
+      const fwd = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+      const chest = wp('spine_03');
+      S.controls.target.copy(chest);
+      S.camera.position.copy(chest).addScaledVector(fwd, 1.5);
+      S.controls.update();
+      stopOrbitInertia(S.controls);
+      S.camera.updateMatrixWorld();
+      S.render();
+      const rect = cv.getBoundingClientRect();
+      const toScreen = (v) => {
+        const q = v.clone().project(S.camera);
+        return [rect.left + (q.x * 0.5 + 0.5) * rect.width, rect.top + (0.5 - q.y * 0.5) * rect.height];
+      };
+      let pid = 900;
+      const fire = (type, x, y, extra = {}) =>
+        cv.dispatchEvent(
+          new PointerEvent(type, { pointerId: pid, pointerType: 'mouse', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y, bubbles: true, cancelable: true, ...extra })
+        );
+      const drag = (a, b, steps = 24) => {
+        pid++;
+        fire('pointerdown', a[0], a[1]);
+        for (let k = 1; k <= steps; k++) fire('pointermove', a[0] + ((b[0] - a[0]) * k) / steps, a[1] + ((b[1] - a[1]) * k) / steps);
+        fire('pointerup', b[0], b[1]);
+      };
+      P.setActive(true);
+      P.setMode('draw');
+      P.setColor('#e5484d');
+      P.setWidthMm(5);
+
+      // 2) 横穿胸口画一笔：每个点投回屏幕都落在拖动的直线上
+      const shL = toScreen(wp('upperarm_l'));
+      const shR = toScreen(wp('upperarm_r'));
+      const yC = (shL[1] + shR[1]) / 2 + 0.35 * Math.abs(shL[0] - shR[0]);
+      const A = [shL[0] + (shR[0] - shL[0]) * 0.25, yC];
+      const B = [shL[0] + (shR[0] - shL[0]) * 0.75, yC];
+      const h0 = H.index;
+      drag(A, B);
+      if (P.strokes.length !== 1 || H.index !== h0 + 1) throw new Error(`Paint: chest stroke ${P.strokes.length}, history ${h0}->${H.index}`);
+      S.render();
+      const chestStroke = P.strokes[0];
+      let lineErr = 0;
+      {
+        const W = P._fs.get(fig.id).world.get(chestStroke.id);
+        for (let i = 0; i < chestStroke.f.length; i++) {
+          const [x, y] = toScreen(new THREE.Vector3(W[i * 3], W[i * 3 + 1], W[i * 3 + 2]));
+          lineErr = Math.max(lineErr, Math.abs(y - yC));
+        }
+      }
+      v1015.paintChestPoints = chestStroke.f.length;
+      v1015.paintLineErrPx = Number(lineErr.toFixed(2));
+      if (chestStroke.f.length < 8 || lineErr > 1.5) throw new Error(`Paint: chest stroke ${chestStroke.f.length} pts, off the drag line by ${lineErr}px`);
+
+      // 3) 沿左前臂画一笔，弯手肘：笔画点在前臂骨骼坐标里几乎不动（跟着肌肉走），世界坐标明显移动
+      const el = toScreen(wp('lowerarm_l'));
+      const hd = toScreen(wp('hand_l'));
+      const lerp2 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      drag(lerp2(el, hd, 0.35), lerp2(el, hd, 0.75), 16);
+      if (P.strokes.length !== 2) throw new Error(`Paint: forearm stroke not created (${P.strokes.length})`);
+      S.render();
+      const armStroke = P.strokes[1];
+      const local = (W, bone) => {
+        const inv = bone.matrixWorld.clone().invert();
+        const out = [];
+        for (let i = 0; i < W.length / 3; i++) out.push(new THREE.Vector3(W[i * 3], W[i * 3 + 1], W[i * 3 + 2]).applyMatrix4(inv));
+        return out;
+      };
+      const W0 = P._fs.get(fig.id).world.get(armStroke.id).slice();
+      const L0 = local(W0, la);
+      la.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.9));
+      M.updateTwistBones(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+      const ts = performance.now();
+      P.sync();
+      v1015.paintSyncMs = Number((performance.now() - ts).toFixed(2));
+      const W1 = P._fs.get(fig.id).world.get(armStroke.id);
+      const L1 = local(W1, la);
+      let follow = 0;
+      let moved = 0;
+      for (let i = 0; i < L0.length; i++) {
+        follow = Math.max(follow, L0[i].distanceTo(L1[i]));
+        moved = Math.max(moved, Math.hypot(W1[i * 3] - W0[i * 3], W1[i * 3 + 1] - W0[i * 3 + 1], W1[i * 3 + 2] - W0[i * 3 + 2]));
+      }
+      la.quaternion.copy(la0);
+      M.updateTwistBones(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+      P.sync();
+      v1015.paintArmPoints = armStroke.f.length;
+      v1015.paintFollowErrMm = Number((follow * 1000).toFixed(1));
+      v1015.paintFollowMovedCm = Number((moved * 100).toFixed(1));
+      if (follow > 0.006 || moved < 0.05) throw new Error(`Paint: forearm stroke follow err ${follow * 1000} mm, moved ${moved * 100} cm`);
+
+      // 4) 撤销 / 重做
+      await ctx.applySnapshot(H.undo());
+      const afterUndo = P.strokes.length;
+      await ctx.applySnapshot(H.redo());
+      fig = M.getActiveFigure();
+      v1015.paintUndoRedo = `2->${afterUndo}->${P.strokes.length}`;
+      if (afterUndo !== 1 || P.strokes.length !== 2) throw new Error(`Paint undo/redo: ${v1015.paintUndoRedo}`);
+
+      // 5) 橡皮竖着擦过胸口那一笔的中间：一笔变两笔，前臂那笔不动
+      S.render();
+      P.setMode('erase');
+      const mid = [(A[0] + B[0]) / 2, yC];
+      drag([mid[0], yC - 25], [mid[0], yC + 25], 10);
+      P.setMode('draw');
+      const chestPieces = P.strokes.filter((s) => s.id !== armStroke.id).length;
+      v1015.paintEraseSplit = `1->${chestPieces}`;
+      if (chestPieces !== 2 || !P.strokes.some((s) => s.id === armStroke.id)) throw new Error(`Paint erase: ${v1015.paintEraseSplit}, strokes ${P.strokes.length}`);
+
+      // 6) 工程存取：JSON 往返后完全一样
+      const json = JSON.stringify(P.exportSnapshot());
+      P.applySnapshot(JSON.parse(json));
+      v1015.paintJsonBytesPerPoint = Math.round(json.length / P.strokes.reduce((a, s) => a + s.f.length, 0));
+      if (JSON.stringify(P.exportSnapshot()) !== json) throw new Error('Paint: snapshot JSON round trip changed');
+
+      // 7) 换衣服：笔画投到衣服表面（相对骨盆偏移 < 2.5 cm），换回裸体回到原处
+      S.render();
+      const pelvisRel = () => {
+        const f = M.getActiveFigure();
+        const pv = new THREE.Vector3().setFromMatrixPosition(f.bones.pelvis.matrixWorld);
+        const st = P._fs.get(f.id);
+        const out = [];
+        for (const s of P.strokes) {
+          const W = st.world.get(s.id);
+          if (!W) continue;
+          for (let i = 0; i < W.length / 3; i++) out.push(new THREE.Vector3(W[i * 3], W[i * 3 + 1], W[i * 3 + 2]).sub(pv));
+        }
+        return out;
+      };
+      const R0 = pelvisRel();
+      await M.setOutfit('tee_shorts');
+      S.render();
+      const R1 = pelvisRel();
+      await M.setOutfit('none');
+      S.render();
+      const R2 = pelvisRel();
+      fig = M.getActiveFigure();
+      let shift = 0;
+      let back = 0;
+      for (let i = 0; i < R0.length; i++) {
+        if (R1[i]) shift = Math.max(shift, R0[i].distanceTo(R1[i]));
+        if (R2[i]) back = Math.max(back, R0[i].distanceTo(R2[i]));
+      }
+      v1015.paintOutfitShiftMm = Number((shift * 1000).toFixed(1));
+      v1015.paintOutfitBackMm = Number((back * 1000).toFixed(2));
+      if (R1.length !== R0.length || R2.length !== R0.length || shift > 0.025 || back > 0.0005) {
+        throw new Error(`Paint outfit remap: ${R0.length}/${R1.length}/${R2.length} pts, shift ${shift * 1000} mm, back ${back * 1000} mm`);
+      }
+
+      // 8) 复制人偶带着笔画
+      const nSrc = P.strokesOf(fig.id).length;
+      const dup = await M.duplicateFigure(fig.id);
+      const nDup = P.strokesOf(dup.id).length;
+      M.removeFigure(dup.id);
+      M.setActiveFigure(fig.id);
+      P.exportSnapshot();
+      v1015.paintDuplicate = `${nSrc}->${nDup}`;
+      if (nDup !== nSrc || P.strokes.length !== nSrc) throw new Error(`Paint duplicate: ${v1015.paintDuplicate}, left ${P.strokes.length}`);
+
+      // 9) 触屏：一根手指在画，第二根手指落下 = 双指手势，这一笔取消
+      {
+        const before = P.strokes.length;
+        const hb = H.index;
+        const t = (type, id, x, y, primary) =>
+          cv.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: primary, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+        t('pointerdown', 501, A[0], yC + 30, true);
+        for (let k = 1; k <= 8; k++) t('pointermove', 501, A[0] + k * 6, yC + 30, true);
+        const drawing = !!P._live;
+        t('pointerdown', 502, B[0], yC + 80, false);
+        const cancelled = !P._live;
+        t('pointerup', 502, B[0], yC + 80, false);
+        t('pointerup', 501, A[0] + 48, yC + 30, true);
+        v1015.paintTouchCancel = drawing && cancelled && P.strokes.length === before && H.index === hb;
+        if (!v1015.paintTouchCancel) throw new Error(`Paint touch cancel: drawing ${drawing}, cancelled ${cancelled}, strokes ${before}->${P.strokes.length}, history ${hb}->${H.index}`);
+      }
+
+      v1015.paintGridMs = P.stats.gridMs;
+      const nClr = P.clear(fig.id);
+      P.setActive(false);
+      if (nClr < 3 || P.strokes.length) throw new Error(`Paint clear: ${nClr}, left ${P.strokes.length}`);
+      S.tweenState = null;
+      stopOrbitInertia(S.controls);
+      S.camera.position.copy(S.homeView.position);
+      S.controls.target.copy(S.homeView.target);
+      S.controls.update();
+    }
+
     ctx.mannequinMgr.resetFigurePose(figClean);
     ctx.joints.clearSelection();
     ctx.studioScene.update();
@@ -1949,6 +3588,16 @@ async function runSelfTest(ctx) {
       stressStretchCm: Number((stretchClamped.maxStretchMeters * 100).toFixed(2)),
       unclamped170StretchCm: Number((stretchUnclamped.maxStretchMeters * 100).toFixed(2)),
       ...v86,
+      ...v105,
+      ...v107,
+      ...v108,
+      ...v109,
+      ...v1010,
+      ...v1011,
+      ...v1012,
+      ...v1013,
+      ...v1014,
+      ...v1015,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';
