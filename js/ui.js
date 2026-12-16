@@ -1696,15 +1696,12 @@ export class StudioUI {
     });
 
     document.getElementById('btn-add-second').addEventListener('click', async () => {
-      if (this.mannequinMgr.figures.length >= 4) {
-        this.showToast('最多支持 4 个人偶同框');
-        return;
-      }
       await this.mannequinMgr.addFigure();
       this.syncGenderButtons();
       this.joints.selectWholeFigure(this.mannequinMgr.activeFigureId, 'translate');
       this.history.push(this.captureSnapshot());
       this.showToast('已添加新人偶，可在视口直接拖动平移或旋转');
+      this._hintManyFigures();
     });
 
     document.getElementById('btn-dup-figure')?.addEventListener('click', () => this.duplicateActiveFigure());
@@ -1811,15 +1808,20 @@ export class StudioUI {
       : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.77 21.77 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 7 11 7a21.8 21.8 0 0 1-3.16 4.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
   }
 
+  /** v10.14: no figure cap any more; past 6 figures say once that the view will get slower. */
+  _hintManyFigures() {
+    const n = this.mannequinMgr.figures.length;
+    if (n > 6 && !this._manyFiguresHinted) {
+      this._manyFiguresHinted = true;
+      this.showToast(`已有 ${n} 个人偶：人偶越多越卡，不需要的可以隐藏或删除`);
+    }
+  }
+
   /** Copy the active figure (outfit, pose, facing, scales, muscle tension) plus the props held in its hands. */
   async duplicateActiveFigure() {
     if (this._duplicating) return;
     const src = this.mannequinMgr.getActiveFigure();
     if (!src) return;
-    if (this.mannequinMgr.figures.length >= 4) {
-      this.showToast('最多支持 4 个人偶同框');
-      return;
-    }
     this._duplicating = true;
     try {
       const fig = await this.mannequinMgr.duplicateFigure(src.id);
@@ -1845,6 +1847,7 @@ export class StudioUI {
       this.joints.selectWholeFigure(fig.id, 'translate');
       this.history.push(this.captureSnapshot());
       this.showToast('已复制人偶（服装、姿势、手持道具都已保留），可直接拖动摆放');
+      this._hintManyFigures();
     } finally {
       this._duplicating = false;
     }
@@ -1939,8 +1942,8 @@ export class StudioUI {
     const addBtn = document.getElementById('btn-add-second');
     const dupBtn = document.getElementById('btn-dup-figure');
     const rmBtn = document.getElementById('btn-remove-second');
-    if (addBtn) addBtn.disabled = n >= 4;
-    if (dupBtn) dupBtn.disabled = n >= 4;
+    if (addBtn) addBtn.disabled = false; // v10.14: no figure cap
+    if (dupBtn) dupBtn.disabled = n < 1;
     if (rmBtn) rmBtn.disabled = n <= 1;
     this.syncVisibilityList();
   }

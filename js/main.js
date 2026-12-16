@@ -3266,6 +3266,41 @@ async function runSelfTest(ctx) {
       settleView();
     }
 
+    // ---- v10.14：不再限制 4 个人偶。加到 7 个（按钮不会变灰，第 5 个起排在后面几排、互不重叠），再删回原样
+    const v1014 = {};
+    {
+      const M = ctx.mannequinMgr;
+      const keep = new Set(M.figures.map((f) => f.id));
+      const addBtn = document.getElementById('btn-add-second');
+      while (M.figures.length < 7) {
+        const n0 = M.figures.length;
+        await M.addFigure();
+        ctx.ui.syncGenderButtons();
+        if (M.figures.length !== n0 + 1 || addBtn.disabled) {
+          throw new Error(`Figure cap: adding #${n0 + 1} gave ${M.figures.length} figures, add button disabled=${addBtn.disabled}`);
+        }
+      }
+      const stand = M.figures.map((f) => {
+        const p = new THREE.Vector3();
+        f.bones.pelvis.getWorldPosition(p);
+        return p;
+      });
+      let minGap = Infinity;
+      for (let i = 0; i < stand.length; i++) {
+        for (let j = i + 1; j < stand.length; j++) minGap = Math.min(minGap, Math.hypot(stand[i].x - stand[j].x, stand[i].z - stand[j].z));
+      }
+      const dup = await M.duplicateFigure(M.figures[0].id);
+      const count = M.figures.length;
+      for (const f of [...M.figures]) if (!keep.has(f.id)) M.removeFigure(f.id);
+      M.setActiveFigure(figClean.id);
+      ctx.ui.syncGenderButtons();
+      if (!dup || count !== 8 || !(minGap > 0.45) || M.figures.length !== keep.size) {
+        throw new Error(`Figure cap: ${JSON.stringify({ dup: !!dup, count, minGap, left: M.figures.length })}`);
+      }
+      v1014.figuresAdded = count;
+      v1014.figureMinGapM = Number(minGap.toFixed(2));
+    }
+
     ctx.mannequinMgr.resetFigurePose(figClean);
     ctx.joints.clearSelection();
     ctx.studioScene.update();
@@ -3309,6 +3344,7 @@ async function runSelfTest(ctx) {
       ...v1011,
       ...v1012,
       ...v1013,
+      ...v1014,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';
