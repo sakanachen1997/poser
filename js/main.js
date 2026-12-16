@@ -6,6 +6,7 @@ import { MannequinManager, DEFAULT_MODEL, modelKeyFor, MODEL_CATALOG, patchShade
 import { JointController, composeSwingTwistY, decomposeSwingTwistY, hipJCSFromST } from './joints.js';
 import { PropManager, PROP_CATALOG } from './props.js';
 import { HistoryManager } from './history.js';
+import { TouchGestures, stopOrbitInertia } from './touch.js';
 import { StudioUI } from './ui.js';
 import { POSE_PRESETS, HAND_PRESETS, applyPosePreset, blendPosePreset, applyHandState } from './presets.js';
 import { bakeAllThumbnailAtlases } from './thumb_baker.js';
@@ -765,6 +766,23 @@ async function bootstrap() {
   ui.syncPropsPanel();
 
   // Keyboard shortcuts
+  // v10.13 iPad / 触屏手势：双指缩放平移（手指落在人偶或关节点上也行）、双指轻点撤销、三指轻点重做、双击
+  const touchGestures = new TouchGestures({
+    studioScene,
+    overlay: overlayEl,
+    transformControls: () => joints.transformControls,
+    history,
+    undo: () => {
+      const s = history.undo();
+      if (s) applySnapshot(s);
+    },
+    redo: () => {
+      const s = history.redo();
+      if (s) applySnapshot(s);
+    },
+    toast: (msg) => ui.showToast(msg),
+  });
+
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT') return;
     if (document.body.classList.contains('home-open')) return; // 主页打开时不响应编辑快捷键
@@ -1095,6 +1113,7 @@ async function bootstrap() {
       projectSession,
       captureView,
       applyView,
+      touchGestures,
     });
   }
 }
@@ -3087,6 +3106,166 @@ async function runSelfTest(ctx) {
       v1012.pixelRatioBefore = ratio0;
     }
 
+    // ---- v10.13：iPad 触屏手势。双指缩放 / 平移（第一根手指落在关节点上、已经拖动了关节也行，那一下会撤回）、
+    //      双指轻点撤销、三指轻点重做、双击关节点 = 钉住
+    const v1013 = {};
+    {
+      const S = ctx.studioScene;
+      const J = ctx.joints;
+      const H = ctx.history;
+      const TG = ctx.touchGestures;
+      const canvas = S.canvas;
+      const overlay = document.getElementById('joint-overlay');
+      const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+      const fire = (el, type, id, x, y, primary) =>
+        el.dispatchEvent(
+          new PointerEvent(type, {
+            pointerId: id,
+            pointerType: 'touch',
+            isPrimary: !!primary,
+            clientX: x,
+            clientY: y,
+            button: 0,
+            buttons: type === 'pointerup' ? 0 : 1,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      const settleView = () => {
+        S.tweenState = null;
+        stopOrbitInertia(S.controls);
+        S.camera.position.copy(S.homeView.position);
+        S.controls.target.copy(S.homeView.target);
+        S.controls.update();
+      };
+      const camDist = () => S.camera.position.distanceTo(S.controls.target);
+      const camDir = () => S.camera.position.clone().sub(S.controls.target).normalize();
+      const poseKey = () => Object.values(figClean.bones).map((b) => b.quaternion.toArray().map((v) => v.toFixed(5)).join(',')).join('|');
+      J.clearSelection();
+      settleView();
+      const rect = canvas.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+
+      // (A) pinch apart on the canvas: closer, same viewing direction, history untouched
+      const histA = H.index;
+      const d0 = camDist();
+      const dir0 = camDir();
+      fire(canvas, 'pointerdown', 1, cx - 60, cy, true);
+      fire(canvas, 'pointerdown', 2, cx + 60, cy, false);
+      for (let k = 1; k <= 10; k++) {
+        fire(canvas, 'pointermove', 1, cx - 60 - k * 10, cy);
+        fire(canvas, 'pointermove', 2, cx + 60 + k * 10, cy);
+      }
+      fire(canvas, 'pointerup', 1, cx - 160, cy);
+      fire(canvas, 'pointerup', 2, cx + 160, cy);
+      const d1 = camDist();
+      const dirDeg = THREE.MathUtils.radToDeg(dir0.angleTo(camDir()));
+      v1013.touchPinchDistRatio = Number((d1 / d0).toFixed(3));
+      if (!(d1 < d0 * 0.8) || dirDeg > 0.5 || H.index !== histA || !S.controls.enabled) {
+        throw new Error(`Touch pinch: ${JSON.stringify({ d0, d1, dirDeg, hist: [histA, H.index], orbit: S.controls.enabled })}`);
+      }
+
+      // (B) two-finger pan: the orbit target moves, distance stays
+      const t0 = S.controls.target.clone();
+      const dB = camDist();
+      fire(canvas, 'pointerdown', 1, cx - 60, cy, true);
+      fire(canvas, 'pointerdown', 2, cx + 60, cy, false);
+      for (let k = 1; k <= 8; k++) {
+        fire(canvas, 'pointermove', 1, cx - 60 + k * 10, cy);
+        fire(canvas, 'pointermove', 2, cx + 60 + k * 10, cy);
+      }
+      fire(canvas, 'pointerup', 1, cx + 20, cy);
+      fire(canvas, 'pointerup', 2, cx + 140, cy);
+      const panCm = S.controls.target.distanceTo(t0) * 100;
+      v1013.touchPanCm = Number(panCm.toFixed(1));
+      if (!(panCm > 1) || Math.abs(camDist() / dB - 1) > 0.01) {
+        throw new Error(`Touch pan: ${JSON.stringify({ panCm, distRatio: camDist() / dB })}`);
+      }
+
+      // (C) first finger on a joint handle drags the arm, then a second finger lands: the drag is taken back
+      settleView();
+      S.update();
+      J.updateOverlay();
+      const handle = overlay.querySelector('[data-bone="lowerarm_r"]') || overlay.querySelector('.joint-handle');
+      const hr = handle.getBoundingClientRect();
+      const hx = hr.left + hr.width / 2;
+      const hy = hr.top + hr.height / 2;
+      const histC = H.index;
+      const poseC = poseKey();
+      fire(handle, 'pointerdown', 1, hx, hy, true);
+      for (let k = 1; k <= 6; k++) fire(handle, 'pointermove', 1, hx + k * 8, hy - k * 6);
+      const draggedAway = poseKey() !== poseC;
+      const dC = camDist();
+      fire(canvas, 'pointerdown', 2, hx + 200, hy, false);
+      await wait(60); // undo -> applySnapshot is async
+      const restored = poseKey() === poseC && H.index === histC;
+      for (let k = 1; k <= 6; k++) {
+        fire(handle, 'pointermove', 1, hx + 48 - k * 10, hy - 36);
+        fire(canvas, 'pointermove', 2, hx + 200 + k * 10, hy);
+      }
+      fire(handle, 'pointerup', 1, hx - 12, hy - 36);
+      fire(canvas, 'pointerup', 2, hx + 260, hy);
+      await wait(30);
+      v1013.touchCancelRestored = restored;
+      v1013.touchZoomAfterHandle = Number((camDist() / dC).toFixed(3));
+      if (!draggedAway || !restored || poseKey() !== poseC || H.index !== histC || !(camDist() < dC * 0.95) || !S.controls.enabled) {
+        throw new Error(
+          `Touch on handle then pinch: ${JSON.stringify({ draggedAway, restored, poseNow: poseKey() === poseC, hist: [histC, H.index], zoom: camDist() / dC, orbit: S.controls.enabled })}`
+        );
+      }
+
+      // (D) two-finger tap = undo, three-finger tap = redo
+      J.clearSelection();
+      const b = figClean.bones.head;
+      const qHead = b.quaternion.clone();
+      b.rotateY(0.2);
+      figClean.rootGroup.updateMatrixWorld(true);
+      H.push(ctx.captureSnapshot());
+      const histD = H.index;
+      fire(canvas, 'pointerdown', 1, cx - 40, cy, true);
+      fire(canvas, 'pointerdown', 2, cx + 40, cy, false);
+      fire(canvas, 'pointerup', 1, cx - 40, cy);
+      fire(canvas, 'pointerup', 2, cx + 40, cy);
+      await wait(60);
+      const afterUndo = H.index;
+      const headBack = figClean.bones.head.quaternion.angleTo(qHead) < 1e-4;
+      fire(canvas, 'pointerdown', 1, cx - 40, cy, true);
+      fire(canvas, 'pointerdown', 2, cx + 40, cy, false);
+      fire(canvas, 'pointerdown', 3, cx, cy + 40, false);
+      fire(canvas, 'pointerup', 1, cx - 40, cy);
+      fire(canvas, 'pointerup', 2, cx + 40, cy);
+      fire(canvas, 'pointerup', 3, cx, cy + 40);
+      await wait(60);
+      const afterRedo = H.index;
+      if (afterUndo !== histD - 1 || !headBack || afterRedo !== histD) {
+        throw new Error(`Touch tap undo/redo: ${JSON.stringify({ histD, afterUndo, headBack, afterRedo })}`);
+      }
+      v1013.touchTapUndoRedo = `${histD}->${afterUndo}->${afterRedo}`;
+      const sUndo = H.undo();
+      if (sUndo) await ctx.applySnapshot(sUndo);
+
+      // (E) double tap on the left wrist handle pins it (exactly once)
+      J.updateOverlay();
+      const wrist = overlay.querySelector('[data-bone="hand_l"]');
+      const pinWas = J.pins.hand_l;
+      const wr = wrist.getBoundingClientRect();
+      const wx = wr.left + wr.width / 2;
+      const wy = wr.top + wr.height / 2;
+      for (let k = 0; k < 2; k++) {
+        fire(wrist, 'pointerdown', 1, wx, wy, true);
+        fire(wrist, 'pointerup', 1, wx, wy);
+      }
+      await wait(40);
+      const pinNow = J.pins.hand_l;
+      if (pinNow === pinWas) throw new Error(`Touch double tap did not toggle the wrist pin (${pinWas} -> ${pinNow})`);
+      J.togglePin('hand_l');
+      v1013.touchDoubleTapPin = `${pinWas}->${pinNow}`;
+      v1013.touchStats = JSON.stringify(TG.stats);
+      J.clearSelection();
+      settleView();
+    }
+
     ctx.mannequinMgr.resetFigurePose(figClean);
     ctx.joints.clearSelection();
     ctx.studioScene.update();
@@ -3129,6 +3308,7 @@ async function runSelfTest(ctx) {
       ...v1010,
       ...v1011,
       ...v1012,
+      ...v1013,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';
