@@ -234,6 +234,129 @@ body {
   border-radius: 50%;
 }
 
+/* v10.15 画笔 */
+#btn-paint {
+  top: 18px;
+  left: 130px;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+}
+
+#btn-paint.active {
+  background: var(--accent-cyan);
+  border-color: transparent;
+  color: #0b1220;
+}
+
+#paint-bar {
+  pointer-events: auto;
+  position: absolute;
+  bottom: 84px;
+  left: 0;
+  right: 0;
+  margin: 0 auto;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 14px;
+  background: var(--hud-bg);
+  border: 1px solid var(--hud-border);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-float);
+  color: var(--hud-text);
+  font-size: 13px;
+  z-index: 3;
+}
+
+#paint-bar[hidden] {
+  display: none;
+}
+
+.paint-swatches {
+  display: flex;
+  gap: 4px;
+}
+
+.paint-swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  background: var(--sw);
+  cursor: pointer;
+  padding: 0;
+}
+
+.paint-swatch.active {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px var(--accent-cyan);
+}
+
+#paint-color {
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+.paint-width {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.paint-width input {
+  width: 96px;
+}
+
+#paint-width-val {
+  min-width: 46px;
+  font-variant-numeric: tabular-nums;
+}
+
+.paint-tool {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--hud-border);
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+.paint-tool.active {
+  background: var(--accent-cyan);
+  border-color: transparent;
+  color: #0b1220;
+}
+
+.paint-tool.paint-done {
+  font-weight: 600;
+}
+
+body.paint-mode #joint-overlay {
+  visibility: hidden;
+}
+
+body.paint-mode #webgl-canvas {
+  cursor: crosshair;
+}
+
+body.paint-mode #webgl-canvas.paint-erase {
+  cursor: cell;
+}
+
 /* Top-Center Undo/Redo Capsule */
 #history-pill {
   pointer-events: auto;

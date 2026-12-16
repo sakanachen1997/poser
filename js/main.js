@@ -7,12 +7,13 @@ import { JointController, composeSwingTwistY, decomposeSwingTwistY, hipJCSFromST
 import { PropManager, PROP_CATALOG } from './props.js';
 import { HistoryManager } from './history.js';
 import { TouchGestures, stopOrbitInertia } from './touch.js';
+import { Painter } from './paint.js';
 import { StudioUI } from './ui.js';
 import { POSE_PRESETS, HAND_PRESETS, applyPosePreset, blendPosePreset, applyHandState } from './presets.js';
 import { bakeAllThumbnailAtlases } from './thumb_baker.js';
 import { PerspectiveGuides } from './perspective_guides.js';
 import { createProjectStore, migrateBrowserProjectsToFiles, ProjectSession, HomeScreen } from './projects.js';
-import { ContactTools } from './contact.js';
+import { ContactTools, skinnedVertexWorld, skinVerticesWorld } from './contact.js';
 import { PhotoPoseDialog } from './photo_pose_ui.js';
 
 function applyStressTestPose(mannequinMgr, fig, joints) {
@@ -204,6 +205,7 @@ async function bootstrap() {
   let lighting = null;
   let joints = null;
   let contact = null;
+  let painter = null;
 
   const captureSnapshot = () => {
     // 先把接触锁定求解到位，撤销历史 / 工程里存的是贴合后的姿势（v10.9）
@@ -214,6 +216,7 @@ async function bootstrap() {
     mannequins: mannequinMgr.exportAllSnapshot(),
     props: propMgr.exportSnapshot(),
     lighting: lighting.getState(),
+    paint: painter ? painter.exportSnapshot() : undefined,
   });
 
   const applySnapshot = async (snap) => {
@@ -260,6 +263,8 @@ async function bootstrap() {
         ui.syncVisibilityList?.();
       }
     }
+    // v10.15 笔画：快照里没有 paint（旧工程 / 新建工程）= 没有笔画
+    if (painter) painter.applySnapshot(snap.paint);
     if (Array.isArray(snap.props)) {
       propMgr.applySnapshot(snap.props, mannequinMgr);
       if (ui) {
@@ -783,6 +788,18 @@ async function bootstrap() {
     toast: (msg) => ui.showToast(msg),
   });
 
+  // v10.15 画笔：在人偶表面画线（须在 TouchGestures 之后注册，双指手势才能先截走第二根手指并取消笔画）
+  painter = new Painter({
+    studioScene,
+    mannequinMgr,
+    joints,
+    onCommit: () => history.push(captureSnapshot()),
+    toast: (msg) => ui.showToast(msg),
+  });
+  painter.bindUI();
+  mannequinMgr.onFigureDuplicated = (src, dst) => painter.copyFigure(src.id, dst.id);
+  window.__poseStudio.painter = painter;
+
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT') return;
     if (document.body.classList.contains('home-open')) return; // 主页打开时不响应编辑快捷键
@@ -848,6 +865,7 @@ async function bootstrap() {
     } else if (key === 'escape') {
       // close the topmost popover / side panel first; only then drop the selection
       if (ui.dismissTopmost()) return;
+      if (painter.active) return painter.setActive(false);
       if (joints.handFocusSide && !joints.selectedBoneName) {
         joints.exitHandFocus();
       } else {
@@ -858,6 +876,9 @@ async function bootstrap() {
       ui.frameActiveFigure();
     } else if (key === 'p' && !e.ctrlKey && !e.metaKey) {
       ui.setPanMode(!studioScene.panMode);
+    } else if (key === 'b' && !e.ctrlKey && !e.metaKey) {
+      painter.toggle();
+
     } else if (key === '0' || key === 'home') {
       studioScene.resetView();
     } else if (key.startsWith('arrow')) {
@@ -1047,7 +1068,8 @@ async function bootstrap() {
       studioScene.shadowDirty = true;
       if (contact.comVisible) contact.updateCom();
     }
-    const active = camChanged || sceneChanged || now - lastInputAt < 150;
+    const paintChanged = painter.takeDirty();
+    const active = camChanged || sceneChanged || paintChanged || now - lastInputAt < 150;
     if (studioScene.shadowDirty && (!active || now - lastShadowAt >= SHADOW_LIVE_MS)) {
       studioScene.renderer.shadowMap.needsUpdate = true;
       studioScene.shadowDirty = false;
@@ -1114,6 +1136,7 @@ async function bootstrap() {
       captureView,
       applyView,
       touchGestures,
+      painter,
     });
   }
 }
@@ -3301,6 +3324,235 @@ async function runSelfTest(ctx) {
       v1014.figureMinGapM = Number(minGap.toFixed(2));
     }
 
+    // ---- v10.15 画笔：在人偶表面画线，笔画跟着姿势 / 换衣服 / 撤销 / 橡皮 / 复制 / 双指取消
+    const v1015 = {};
+    {
+      const P = ctx.painter;
+      const M = ctx.mannequinMgr;
+      const S = ctx.studioScene;
+      const H = ctx.history;
+      const cv = S.renderer.domElement;
+      let fig = M.getActiveFigure();
+      M.resetFigurePose(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+      P.applySnapshot({ strokes: [] });
+
+      // 1) 批量 CPU 蒙皮与逐顶点版一致（弯着手肘，有形变目标）
+      const la = fig.bones.lowerarm_l;
+      const la0 = la.quaternion.clone();
+      la.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.9));
+      M.updateTwistBones(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+      {
+        const m = fig.skinnedMesh;
+        const n = m.geometry.attributes.position.count;
+        const out = new Float32Array(n * 3);
+        const t0 = performance.now();
+        skinVerticesWorld(m, out);
+        v1015.paintSkinAllMs = Number((performance.now() - t0).toFixed(1));
+        let md = 0;
+        const v = new THREE.Vector3();
+        for (let i = 0; i < n; i += 13) {
+          skinnedVertexWorld(m, i, v);
+          md = Math.max(md, Math.hypot(v.x - out[i * 3], v.y - out[i * 3 + 1], v.z - out[i * 3 + 2]));
+        }
+        v1015.paintSkinBatchDiffMm = Number((md * 1000).toFixed(4));
+        if (md > 1e-4) throw new Error(`Paint: batch skinning differs from per-vertex by ${md * 1000} mm`);
+      }
+      la.quaternion.copy(la0);
+      M.updateTwistBones(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+
+      // 正面看胸口
+      const wp = (b) => new THREE.Vector3().setFromMatrixPosition(fig.bones[b].matrixWorld);
+      const yaw = fig.rootGroup.rotation.y;
+      const fwd = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+      const chest = wp('spine_03');
+      S.controls.target.copy(chest);
+      S.camera.position.copy(chest).addScaledVector(fwd, 1.5);
+      S.controls.update();
+      stopOrbitInertia(S.controls);
+      S.camera.updateMatrixWorld();
+      S.render();
+      const rect = cv.getBoundingClientRect();
+      const toScreen = (v) => {
+        const q = v.clone().project(S.camera);
+        return [rect.left + (q.x * 0.5 + 0.5) * rect.width, rect.top + (0.5 - q.y * 0.5) * rect.height];
+      };
+      let pid = 900;
+      const fire = (type, x, y, extra = {}) =>
+        cv.dispatchEvent(
+          new PointerEvent(type, { pointerId: pid, pointerType: 'mouse', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y, bubbles: true, cancelable: true, ...extra })
+        );
+      const drag = (a, b, steps = 24) => {
+        pid++;
+        fire('pointerdown', a[0], a[1]);
+        for (let k = 1; k <= steps; k++) fire('pointermove', a[0] + ((b[0] - a[0]) * k) / steps, a[1] + ((b[1] - a[1]) * k) / steps);
+        fire('pointerup', b[0], b[1]);
+      };
+      P.setActive(true);
+      P.setMode('draw');
+      P.setColor('#e5484d');
+      P.setWidthMm(5);
+
+      // 2) 横穿胸口画一笔：每个点投回屏幕都落在拖动的直线上
+      const shL = toScreen(wp('upperarm_l'));
+      const shR = toScreen(wp('upperarm_r'));
+      const yC = (shL[1] + shR[1]) / 2 + 0.35 * Math.abs(shL[0] - shR[0]);
+      const A = [shL[0] + (shR[0] - shL[0]) * 0.25, yC];
+      const B = [shL[0] + (shR[0] - shL[0]) * 0.75, yC];
+      const h0 = H.index;
+      drag(A, B);
+      if (P.strokes.length !== 1 || H.index !== h0 + 1) throw new Error(`Paint: chest stroke ${P.strokes.length}, history ${h0}->${H.index}`);
+      S.render();
+      const chestStroke = P.strokes[0];
+      let lineErr = 0;
+      {
+        const W = P._fs.get(fig.id).world.get(chestStroke.id);
+        for (let i = 0; i < chestStroke.f.length; i++) {
+          const [x, y] = toScreen(new THREE.Vector3(W[i * 3], W[i * 3 + 1], W[i * 3 + 2]));
+          lineErr = Math.max(lineErr, Math.abs(y - yC));
+        }
+      }
+      v1015.paintChestPoints = chestStroke.f.length;
+      v1015.paintLineErrPx = Number(lineErr.toFixed(2));
+      if (chestStroke.f.length < 8 || lineErr > 1.5) throw new Error(`Paint: chest stroke ${chestStroke.f.length} pts, off the drag line by ${lineErr}px`);
+
+      // 3) 沿左前臂画一笔，弯手肘：笔画点在前臂骨骼坐标里几乎不动（跟着肌肉走），世界坐标明显移动
+      const el = toScreen(wp('lowerarm_l'));
+      const hd = toScreen(wp('hand_l'));
+      const lerp2 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      drag(lerp2(el, hd, 0.35), lerp2(el, hd, 0.75), 16);
+      if (P.strokes.length !== 2) throw new Error(`Paint: forearm stroke not created (${P.strokes.length})`);
+      S.render();
+      const armStroke = P.strokes[1];
+      const local = (W, bone) => {
+        const inv = bone.matrixWorld.clone().invert();
+        const out = [];
+        for (let i = 0; i < W.length / 3; i++) out.push(new THREE.Vector3(W[i * 3], W[i * 3 + 1], W[i * 3 + 2]).applyMatrix4(inv));
+        return out;
+      };
+      const W0 = P._fs.get(fig.id).world.get(armStroke.id).slice();
+      const L0 = local(W0, la);
+      la.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.9));
+      M.updateTwistBones(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+      const ts = performance.now();
+      P.sync();
+      v1015.paintSyncMs = Number((performance.now() - ts).toFixed(2));
+      const W1 = P._fs.get(fig.id).world.get(armStroke.id);
+      const L1 = local(W1, la);
+      let follow = 0;
+      let moved = 0;
+      for (let i = 0; i < L0.length; i++) {
+        follow = Math.max(follow, L0[i].distanceTo(L1[i]));
+        moved = Math.max(moved, Math.hypot(W1[i * 3] - W0[i * 3], W1[i * 3 + 1] - W0[i * 3 + 1], W1[i * 3 + 2] - W0[i * 3 + 2]));
+      }
+      la.quaternion.copy(la0);
+      M.updateTwistBones(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+      P.sync();
+      v1015.paintArmPoints = armStroke.f.length;
+      v1015.paintFollowErrMm = Number((follow * 1000).toFixed(1));
+      v1015.paintFollowMovedCm = Number((moved * 100).toFixed(1));
+      if (follow > 0.006 || moved < 0.05) throw new Error(`Paint: forearm stroke follow err ${follow * 1000} mm, moved ${moved * 100} cm`);
+
+      // 4) 撤销 / 重做
+      await ctx.applySnapshot(H.undo());
+      const afterUndo = P.strokes.length;
+      await ctx.applySnapshot(H.redo());
+      fig = M.getActiveFigure();
+      v1015.paintUndoRedo = `2->${afterUndo}->${P.strokes.length}`;
+      if (afterUndo !== 1 || P.strokes.length !== 2) throw new Error(`Paint undo/redo: ${v1015.paintUndoRedo}`);
+
+      // 5) 橡皮竖着擦过胸口那一笔的中间：一笔变两笔，前臂那笔不动
+      S.render();
+      P.setMode('erase');
+      const mid = [(A[0] + B[0]) / 2, yC];
+      drag([mid[0], yC - 25], [mid[0], yC + 25], 10);
+      P.setMode('draw');
+      const chestPieces = P.strokes.filter((s) => s.id !== armStroke.id).length;
+      v1015.paintEraseSplit = `1->${chestPieces}`;
+      if (chestPieces !== 2 || !P.strokes.some((s) => s.id === armStroke.id)) throw new Error(`Paint erase: ${v1015.paintEraseSplit}, strokes ${P.strokes.length}`);
+
+      // 6) 工程存取：JSON 往返后完全一样
+      const json = JSON.stringify(P.exportSnapshot());
+      P.applySnapshot(JSON.parse(json));
+      v1015.paintJsonBytesPerPoint = Math.round(json.length / P.strokes.reduce((a, s) => a + s.f.length, 0));
+      if (JSON.stringify(P.exportSnapshot()) !== json) throw new Error('Paint: snapshot JSON round trip changed');
+
+      // 7) 换衣服：笔画投到衣服表面（相对骨盆偏移 < 2.5 cm），换回裸体回到原处
+      S.render();
+      const pelvisRel = () => {
+        const f = M.getActiveFigure();
+        const pv = new THREE.Vector3().setFromMatrixPosition(f.bones.pelvis.matrixWorld);
+        const st = P._fs.get(f.id);
+        const out = [];
+        for (const s of P.strokes) {
+          const W = st.world.get(s.id);
+          if (!W) continue;
+          for (let i = 0; i < W.length / 3; i++) out.push(new THREE.Vector3(W[i * 3], W[i * 3 + 1], W[i * 3 + 2]).sub(pv));
+        }
+        return out;
+      };
+      const R0 = pelvisRel();
+      await M.setOutfit('tee_shorts');
+      S.render();
+      const R1 = pelvisRel();
+      await M.setOutfit('none');
+      S.render();
+      const R2 = pelvisRel();
+      fig = M.getActiveFigure();
+      let shift = 0;
+      let back = 0;
+      for (let i = 0; i < R0.length; i++) {
+        if (R1[i]) shift = Math.max(shift, R0[i].distanceTo(R1[i]));
+        if (R2[i]) back = Math.max(back, R0[i].distanceTo(R2[i]));
+      }
+      v1015.paintOutfitShiftMm = Number((shift * 1000).toFixed(1));
+      v1015.paintOutfitBackMm = Number((back * 1000).toFixed(2));
+      if (R1.length !== R0.length || R2.length !== R0.length || shift > 0.025 || back > 0.0005) {
+        throw new Error(`Paint outfit remap: ${R0.length}/${R1.length}/${R2.length} pts, shift ${shift * 1000} mm, back ${back * 1000} mm`);
+      }
+
+      // 8) 复制人偶带着笔画
+      const nSrc = P.strokesOf(fig.id).length;
+      const dup = await M.duplicateFigure(fig.id);
+      const nDup = P.strokesOf(dup.id).length;
+      M.removeFigure(dup.id);
+      M.setActiveFigure(fig.id);
+      P.exportSnapshot();
+      v1015.paintDuplicate = `${nSrc}->${nDup}`;
+      if (nDup !== nSrc || P.strokes.length !== nSrc) throw new Error(`Paint duplicate: ${v1015.paintDuplicate}, left ${P.strokes.length}`);
+
+      // 9) 触屏：一根手指在画，第二根手指落下 = 双指手势，这一笔取消
+      {
+        const before = P.strokes.length;
+        const hb = H.index;
+        const t = (type, id, x, y, primary) =>
+          cv.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: primary, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+        t('pointerdown', 501, A[0], yC + 30, true);
+        for (let k = 1; k <= 8; k++) t('pointermove', 501, A[0] + k * 6, yC + 30, true);
+        const drawing = !!P._live;
+        t('pointerdown', 502, B[0], yC + 80, false);
+        const cancelled = !P._live;
+        t('pointerup', 502, B[0], yC + 80, false);
+        t('pointerup', 501, A[0] + 48, yC + 30, true);
+        v1015.paintTouchCancel = drawing && cancelled && P.strokes.length === before && H.index === hb;
+        if (!v1015.paintTouchCancel) throw new Error(`Paint touch cancel: drawing ${drawing}, cancelled ${cancelled}, strokes ${before}->${P.strokes.length}, history ${hb}->${H.index}`);
+      }
+
+      v1015.paintGridMs = P.stats.gridMs;
+      const nClr = P.clear(fig.id);
+      P.setActive(false);
+      if (nClr < 3 || P.strokes.length) throw new Error(`Paint clear: ${nClr}, left ${P.strokes.length}`);
+      S.tweenState = null;
+      stopOrbitInertia(S.controls);
+      S.camera.position.copy(S.homeView.position);
+      S.controls.target.copy(S.homeView.target);
+      S.controls.update();
+    }
+
     ctx.mannequinMgr.resetFigurePose(figClean);
     ctx.joints.clearSelection();
     ctx.studioScene.update();
@@ -3345,6 +3597,7 @@ async function runSelfTest(ctx) {
       ...v1012,
       ...v1013,
       ...v1014,
+      ...v1015,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';
