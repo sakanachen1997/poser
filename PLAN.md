@@ -1432,3 +1432,37 @@ iPad 版走 PWA 路线（同一套网页 + 描述文件 + 离线缓存，Safari�
 - **顺带修正（v10.12 第一步引入的问题）**：第 52 节加的「静态托管存储」自检在无头 Edge（`--virtual-time-budget`）里会卡死：IndexedDB 写事务的 `oncomplete` 不触发，页面看起来空闲，虚拟时间直接走完，`verify_app.py` 拿不到 `#selftest-result`。用 v10.11 的 main.js 对照：同环境 83 s PASS，确认是这一项。现在这一项限时 8 秒：无头浏览器里超时记为 `indexeddb (headless: write skipped)`，正常浏览器里超时仍算失败（浏览器面板里完整存取删照常通过，`staticHostStore: indexeddb`）。改后无头自检 63 s PASS，像素对比在 SwiftShader 软件渲染下同样最大差 1/255。
 - `verify_app.py` 全流程：GLB / HTTP 检查和无头自检 PASS；之后的截图步骤照旧偶发卡到 150 s 超时。单独跑「姿势页截图」：新代码 2 次里 1 次超时（另一次 5 s，画面正常），HEAD 2 次里也是 1 次超时，属第 51 节记过的老问题，与本次改动无关。
 - 没有在真 iPad 上测过：iPad 的 GPU 与这台集显的瓶颈比例不同，实际提升要用户实测。下一步（模型减面 + 高精度烘焙）预计收益更大。
+
+## 54. v10.13 iPad 触屏手势：双指缩放平移、双指 / 三指轻点撤销重做、双击
+
+起因：用户在 iPad 上实测，v10.12 后速度明显好转；要求适配 iPad 手势，例如双指缩放。
+
+### 54.1 原来的问题
+
+OrbitControls 本来就把双指映射成缩放 + 平移，但只在两根手指都落在空白画布上时才生效。手指落在人偶身上或关节点上时，第一根手指先开始了关节拖动 / 整体拖动，把镜头控制关掉了（`controls.enabled = false`），第二根手指就没人管。人偶占满屏幕时几乎每次都会这样。另外 iPadOS Safari 不认 `user-scalable=no`，双指可能把整个网页放大；双击（设旋转中心、钉住手腕脚踝、复位浮动面板）在 iPad 上也不可靠。
+
+### 54.2 做法（新文件 `js/touch.js`，`TouchGestures`）
+
+- 在 `window` 的捕获阶段监听所有 `pointerType === 'touch'` 的指针，比所有其他监听器都早。单指照旧交给原来的逻辑（转镜头、拖关节、点选）。
+- 第二根手指落在 3D 视图（画布或关节点层，不算面板和按钮）时进入双指手势：
+  - 给第一根手指的目标和画布各发一个 `pointercancel`（结束关节拖动、整体拖动、灯光拖动、OrbitControls 的单指旋转）；旋转环拖动用 `TransformControls.pointerUp()` 结束；释放指针捕获。
+  - 如果第一根手指已经拖动并提交了历史，就撤销到第一根手指落下之前，所以「捏合时不小心带动了胳膊」不会留下改动。
+  - 停掉 OrbitControls 的惯性（关一次阻尼、update 一次再打开）。
+  - 手势期间所有触点事件都被拦下，别的监听器看不到。
+- 捏合：透视镜头按两指距离比例改相机到旋转中心的距离（范围同 OrbitControls 的 minDistance / maxDistance），正交镜头改 `zoom`。两指中点移动：在旋转中心的深度上平移镜头，画面跟手。手指移动累计 4 px 以上才开始跟随，免得轻点时镜头抖一下；跟随从手势开始时的手指位置算起（两根手指的移动事件是一根一根来的，在中途重定基准会把半步误差算进缩放）。
+- 轻点（全部手指 280 ms 内抬起，每根移动 < 10 px）：双指 = 撤销，三指 = 重做（Procreate / Clip Studio 的习惯），并弹提示。
+- 单指双击（350 ms、30 px 内）：在点到的元素上补发一个 `dblclick`，原有双击功能全部可用；500 ms 内浏览器自己发的 `dblclick` 会被拦掉，避免触发两次。
+- 拦截 Safari 的 `gesturestart / gesturechange / gestureend`，网页本身不会被放大。
+- 设置面板的「快捷键与鼠标操作」里加了「iPad / 触屏」一节。
+
+### 54.3 实测
+
+- `?selftest=1`（浏览器面板）PASS，新增合成触摸事件检查：
+  - 画布上双指张开（120 → 320 px）：镜头距离比 `touchPinchDistRatio 0.375`（正好 120/320），视线方向不变（< 0.5°），历史不变，结束后镜头控制恢复。
+  - 双指一起平移 80 px：旋转中心移动 `touchPanCm 9`，距离不变（误差 < 1%）。
+  - 第一根手指在右前臂关节点上拖动 48 px（姿势确实改了），第二根手指落下：姿势和历史回到拖动之前（`touchCancelRestored true`），接着捏合照常缩放（`touchZoomAfterHandle 0.569`）。
+  - 双指轻点撤销、三指轻点重做：历史 `9 → 8 → 9`，头部旋转回到原值。
+  - 左手腕关节点上双击：钉住状态切换且只切换一次（`touchDoubleTapPin false->true`）。
+  - 蒙皮与之前各项指标不变：`stressStretchCm 4.17`、`helperWeightJump 0.31`、`clothedReachHighStretchCm 3.29`、`seatContactVerts 45`、`palmTouchErrMm 3.6`、`lockMaxErrMm 1.86`、`proxyPixelMaxDiff 1`。
+- 第 53 节后出现的验证环境问题：本机无头 Edge（158.0.4370.45）现在对任何页面（包括 `data:` 小页面、全新配置目录、新旧两种 headless 模式）都在 0.1 s 内退出、没有任何输出，`verify_app.py` 这次没法跑；先清掉了之前超时残留的无头 Edge 进程（只限测试用的配置目录），仍然如此。属于本机 Edge 的问题，与代码无关，这次的自检以浏览器面板为准。
+- 浏览器面板只能模拟鼠标，不能真的多指操作；真机手感要用户在 iPad 上确认。
