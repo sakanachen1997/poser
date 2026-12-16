@@ -23,10 +23,22 @@ export const MODEL_CATALOG = {
   male_pro: { key: 'male_pro', gender: 'male', label: '写实男性 Pro', file: 'male_pro.glb', pro: true, family: 'pro' },
   female_pro: { key: 'female_pro', gender: 'female', label: '写实女性 Pro', file: 'female_pro.glb', pro: true, family: 'pro' },
   male: { key: 'male', gender: 'male', label: '经典男性', file: 'male.glb', pro: false, family: 'classic' },
+  // v10.16 children (tools/build_child_mannequins.py): MakeHuman / MPFB2 CC0 age targets, one GLB per gender
+  // covering ages 3-14; the age is baked into the rest pose at load time (_applyChildAge). No outfits.
+  child_male: { key: 'child_male', gender: 'male', label: '儿童 男孩', file: 'child_male.glb', pro: false, family: 'child', child: true, garmentAnchor: 'crotch' },
+  child_female: { key: 'child_female', gender: 'female', label: '儿童 女孩', file: 'child_female.glb', pro: false, family: 'child', child: true, garmentAnchor: 'crotch' },
   female: { key: 'female', gender: 'female', label: '经典女性', file: 'female.glb', pro: false, family: 'classic' },
 };
 
 export const DEFAULT_MODEL = 'studio_male';
+
+/** v10.16 child models: integer ages, default when a child figure is first created. */
+export const CHILD_AGE_RANGE = [3, 14];
+export const CHILD_DEFAULT_AGE = 8;
+export function clampChildAge(a) {
+  const v = Math.round(Number(a));
+  return Number.isFinite(v) ? Math.min(CHILD_AGE_RANGE[1], Math.max(CHILD_AGE_RANGE[0], v)) : CHILD_DEFAULT_AGE;
+}
 
 /** Same model family (studio / anat / pro / classic) in the other gender. */
 export function modelKeyFor(gender, family) {
@@ -101,6 +113,8 @@ export const PROPORTION_KEYS = {
   torso: { label: '躯干长（腰腹）', range: [0.85, 1.2] },
   neck: { label: '脖子长', range: [0.7, 1.5] },
   shoulders: { label: '肩宽', range: [0.85, 1.2] },
+  // v10.16: not a bone length; a smooth swell around each breast apex baked into the same rest rebake
+  bust: { label: '胸围', range: [0.7, 1.5], adultOnly: true },
 };
 const PROPORTION_SEGMENTS = [
   ['thigh_l', 'calf_l', 'legs'], ['calf_l', 'foot_l', 'legs'],
@@ -3456,7 +3470,96 @@ export class MannequinManager {
     return buf;
   }
 
-  async _instantiateFigure(modelKey, id) {
+  /**
+   * v10.16 child models. The GLB holds the reference age; `_age_baby / _age_child / _age_young` are the
+   * MakeHuman age basis shapes (normalized int16 x ageRig.deltaScale, metres, before the height scale) and
+   * extras.ageRig.ages[n] the basis weights, WHO-median height scale, ground offset and the 59 bones' local
+   * TRS for every integer age. Rewrites positions / normals / bone rest transforms / bone inverses so the
+   * skin is identity at the new rest pose; everything after (weights, head rig, proportions) runs on it.
+   */
+  _applyChildAge(rootGroup, mesh, bones, restQuats, restPos, age) {
+    const rig = mesh.userData && mesh.userData.ageRig;
+    const g = mesh.geometry;
+    const A = clampChildAge(age ?? CHILD_DEFAULT_AGE);
+    const basis = rig ? rig.basis.map((k) => g.attributes[`_age_${k}`]) : [];
+    const smp = rig && rig.ages[String(A)];
+    if (!rig || !smp || basis.some((b) => !b)) return rig ? rig.refAge : null;
+    if (A !== rig.refAge) {
+      const P = g.attributes.position;
+      const pos = P.array;
+      const n = P.count;
+      const dw = smp.w.map((w, k) => (w - rig.refW[k]) * rig.deltaScale);
+      const s0 = rig.refScale;
+      const o0 = rig.refOffY;
+      const s1 = smp.scale;
+      const o1 = smp.offY;
+      const D = basis.map((b) => b.array);
+      const norm = basis.map((b) => (b.normalized ? 1 / 32767 : 1));
+      for (let i = 0; i < n; i++) {
+        const o = i * 3;
+        for (let c = 0; c < 3; c++) {
+          let raw = (pos[o + c] - (c === 1 ? o0 : 0)) / s0;
+          for (let k = 0; k < D.length; k++) raw += dw[k] * D[k][o + c] * norm[k];
+          pos[o + c] = raw * s1 + (c === 1 ? o1 : 0);
+        }
+      }
+      P.needsUpdate = true;
+      // smooth normals over welded positions (UV seams split vertices)
+      const N = g.attributes.normal;
+      if (N) {
+        const key = new Map();
+        const wid = new Int32Array(n);
+        for (let i = 0; i < n; i++) {
+          const o = i * 3;
+          const k = `${Math.round(pos[o] * 1e5)},${Math.round(pos[o + 1] * 1e5)},${Math.round(pos[o + 2] * 1e5)}`;
+          let id = key.get(k);
+          if (id === undefined) { id = key.size; key.set(k, id); }
+          wid[i] = id;
+        }
+        const acc = new Float64Array(key.size * 3);
+        const idx = g.index ? g.index.array : null;
+        const tri = idx ? idx.length / 3 : n / 3;
+        for (let t = 0; t < tri; t++) {
+          const a = idx ? idx[t * 3] : t * 3, b = idx ? idx[t * 3 + 1] : t * 3 + 1, c = idx ? idx[t * 3 + 2] : t * 3 + 2;
+          const ax = pos[a * 3], ay = pos[a * 3 + 1], az = pos[a * 3 + 2];
+          const e1x = pos[b * 3] - ax, e1y = pos[b * 3 + 1] - ay, e1z = pos[b * 3 + 2] - az;
+          const e2x = pos[c * 3] - ax, e2y = pos[c * 3 + 1] - ay, e2z = pos[c * 3 + 2] - az;
+          const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+          for (const v of [a, b, c]) {
+            const w = wid[v] * 3;
+            acc[w] += nx; acc[w + 1] += ny; acc[w + 2] += nz;
+          }
+        }
+        const nrm = N.array;
+        for (let i = 0; i < n; i++) {
+          const w = wid[i] * 3;
+          const l = Math.hypot(acc[w], acc[w + 1], acc[w + 2]) || 1;
+          nrm[i * 3] = acc[w] / l; nrm[i * 3 + 1] = acc[w + 1] / l; nrm[i * 3 + 2] = acc[w + 2] / l;
+        }
+        N.needsUpdate = true;
+      }
+      g.boundingBox = null;
+      g.boundingSphere = null;
+
+      for (const [name, trs] of Object.entries(smp.bones)) {
+        const b = bones[name];
+        if (!b) continue;
+        b.position.set(trs[0], trs[1], trs[2]);
+        b.quaternion.set(trs[3], trs[4], trs[5], trs[6]).normalize();
+        restQuats[name] = b.quaternion.clone();
+        restPos[name] = b.position.clone();
+      }
+      rootGroup.updateMatrixWorld(true);
+      const skel = mesh.skeleton;
+      for (let i = 0; i < skel.bones.length; i++) {
+        skel.boneInverses[i].copy(skel.bones[i].matrixWorld).invert();
+      }
+    }
+    for (const k of rig.basis) g.deleteAttribute(`_age_${k}`);
+    return A;
+  }
+
+  async _instantiateFigure(modelKey, id, { age = null } = {}) {
     const entry = MODEL_CATALOG[modelKey] || MODEL_CATALOG[DEFAULT_MODEL];
     const gender = entry.gender;
     const buffer = await this._fetchBuffer(entry.key);
@@ -3490,6 +3593,8 @@ export class MannequinManager {
     if (!skinnedMesh) {
       throw new Error(`No SkinnedMesh found in ${entry.file}`);
     }
+    // v10.16: bake the child's age into the rest pose before any rig processing (it all reads rest data)
+    const childAge = entry.child ? this._applyChildAge(rootGroup, skinnedMesh, bones, restQuats, restPos, age) : null;
 
     const isClothed = !!entry.clothed;
     // v9.2: clothed GLBs take over the processed naked model's rig (bones, weights, helpers, correctives).
@@ -3509,7 +3614,7 @@ export class MannequinManager {
       }
     }
     if (!isClothed) {
-      this._refineBodyWeights(skinnedMesh, bones, entry.key, shoulderFixed);
+      this._refineBodyWeights(skinnedMesh, bones, childAge ? `${entry.key}@${childAge}` : entry.key, shoulderFixed);
       if (shoulderFixed) this._addDeltoidTargets(skinnedMesh, bones);
       if (shoulderFixed) this._addTrapeziusTargets(skinnedMesh, bones);
     }
@@ -3595,12 +3700,17 @@ export class MannequinManager {
     // ended ~7 cm above the crotch and exposed the glutes. Anchor the rise to the measured crotch instead
     // (trunk rise ~0.13H male / ~0.115H female, i.e. the band sits a hand-width under the navel).
     const waistY = entry.garmentAnchor === 'crotch' && crotchY
-      ? THREE.MathUtils.clamp(crotchY + (gender === 'female' ? 0.115 : 0.13), 0.50, 0.60)
+      ? THREE.MathUtils.clamp(crotchY + (entry.child ? 0.10 : gender === 'female' ? 0.115 : 0.13), entry.child ? 0.44 : 0.50, 0.60)
       : THREE.MathUtils.clamp(pelvisRy + 0.032, 0.485, 0.548);
-    const legY = THREE.MathUtils.clamp(kneeRy + (thighRy - kneeRy) * 0.60, 0.370, 0.440);
+    const legY = THREE.MathUtils.clamp(kneeRy + (thighRy - kneeRy) * 0.60, entry.child ? 0.30 : 0.370, 0.440);
     // Anchor sports top to pelvis->neck torso span so internal spine placement differences (e.g. MHR vs Studio) stay aligned to the bust
-    const topBot = THREE.MathUtils.clamp(pelvisRy + torsoSpan * 0.525, 0.640, 0.715);
-    const topTop = THREE.MathUtils.clamp(pelvisRy + torsoSpan * 0.835, 0.742, 0.805);
+    // children: bigger head, shorter legs -> the neck sits lower (0.76-0.80 H) than the adult clamps allow
+    const topBot = entry.child
+      ? THREE.MathUtils.clamp(pelvisRy + torsoSpan * 0.525, 0.58, 0.70)
+      : THREE.MathUtils.clamp(pelvisRy + torsoSpan * 0.525, 0.640, 0.715);
+    const topTop = entry.child
+      ? THREE.MathUtils.clamp(pelvisRy + torsoSpan * 0.835, 0.68, 0.79)
+      : THREE.MathUtils.clamp(pelvisRy + torsoSpan * 0.835, 0.742, 0.805);
 
     let detailTex = null;
     if (entry.detailMap) {
@@ -3870,6 +3980,8 @@ export class MannequinManager {
       headScale: 1.0,
       scale: 1.0,
       muscleTension: 1.0,
+      isChild: !!entry.child,
+      age: childAge,
     };
     if (rigDonor) {
       // correctives came with the transplanted rig; only their driving metadata is per figure
@@ -3886,9 +3998,9 @@ export class MannequinManager {
     return figure;
   }
 
-  async spawnPrimary(modelKey = DEFAULT_MODEL) {
+  async spawnPrimary(modelKey = DEFAULT_MODEL, { age = null } = {}) {
     const id = `fig-${this._nextId++}`;
-    const fig = await this._instantiateFigure(modelKey, id);
+    const fig = await this._instantiateFigure(modelKey, id, { age });
     if (this.outfitKey !== 'none' && !MODEL_CATALOG[fig.modelKey]?.clothed) {
       const target = resolveClothedModelKey(fig, this.outfitKey);
       if (target !== fig.modelKey) {
@@ -3911,7 +4023,7 @@ export class MannequinManager {
     return fig;
   }
 
-  async addFigure(modelKey = null, { id: forcedId = null } = {}) {
+  async addFigure(modelKey = null, { id: forcedId = null, age = null } = {}) {
     // v10.14: no figure cap (was 4); memory / frame cost grow with each figure, see PLAN.md 55
     const primary = this.figures[0];
     if (!modelKey) {
@@ -3919,6 +4031,7 @@ export class MannequinManager {
       const fam = MODEL_CATALOG[primaryBase] ? MODEL_CATALOG[primaryBase].family : 'studio';
       const oppGender = primary && primary.gender === 'female' ? 'male' : 'female';
       modelKey = this.figures.length % 2 === 1 ? modelKeyFor(oppGender, fam) : primaryBase;
+      if (age == null && primary && primary.isChild) age = primary.age;
     }
     if (this.figures.length === 1 && primary && Math.abs(primary.rootGroup.position.x) < 0.05) {
       primary.rootGroup.position.x = -0.45;
@@ -3934,7 +4047,7 @@ export class MannequinManager {
     const forcedNum = forcedId && !this.getFigure(forcedId) ? /^fig-(\d+)$/.exec(forcedId) : null;
     const id = forcedNum ? forcedId : `fig-${this._nextId++}`;
     if (forcedNum) this._nextId = Math.max(this._nextId, Number(forcedNum[1]) + 1);
-    let fig = await this._instantiateFigure(modelKey, id);
+    let fig = await this._instantiateFigure(modelKey, id, { age });
     if (this.outfitKey !== 'none' && !MODEL_CATALOG[fig.modelKey]?.clothed) {
       const target = resolveClothedModelKey(fig, this.outfitKey);
       if (target !== fig.modelKey) {
@@ -3967,7 +4080,7 @@ export class MannequinManager {
     const pose = this.exportFigurePose(src);
     pose.visible = true;
     const newId = `fig-${this._nextId++}`;
-    const fig = await this._instantiateFigure(src.modelKey, newId);
+    const fig = await this._instantiateFigure(src.modelKey, newId, { age: src.age });
     fig.baseModelKey = src.baseModelKey;
     fig.outfitKey = src.outfitKey;
     this._syncPaintedGarment(fig);
@@ -4112,10 +4225,12 @@ export class MannequinManager {
     return fig.gender === 'female' ? 'studio_female' : 'studio_male';
   }
 
-  async _swapFigureModel(cur, targetModelKey, { baseModelKey = null, outfitKey = null } = {}) {
+  async _swapFigureModel(cur, targetModelKey, { baseModelKey = null, outfitKey = null, age = null } = {}) {
     const idx = this.figures.indexOf(cur);
     if (idx < 0) return cur;
-    if (cur.modelKey === targetModelKey) {
+    // a child keeps its age across boy <-> girl and undo / redo; `age` asks for another one
+    const nextAge = MODEL_CATALOG[targetModelKey]?.child ? clampChildAge(age ?? cur.age ?? CHILD_DEFAULT_AGE) : null;
+    if (cur.modelKey === targetModelKey && (nextAge === null || nextAge === cur.age)) {
       if (baseModelKey) cur.baseModelKey = baseModelKey;
       if (outfitKey !== null) cur.outfitKey = outfitKey;
       return cur;
@@ -4123,7 +4238,7 @@ export class MannequinManager {
 
     const savedPose = this.exportFigurePose(cur);
     const wasVisible = cur.visible !== false;
-    const nextFig = await this._instantiateFigure(targetModelKey, cur.id);
+    const nextFig = await this._instantiateFigure(targetModelKey, cur.id, { age: nextAge });
     if (baseModelKey) nextFig.baseModelKey = baseModelKey;
     if (outfitKey !== null) nextFig.outfitKey = outfitKey;
     nextFig.visible = wasVisible;
@@ -4168,7 +4283,7 @@ export class MannequinManager {
     return nextFig;
   }
 
-  async switchActiveModel(newModelKey, { keepOutfit = false } = {}) {
+  async switchActiveModel(newModelKey, { keepOutfit = false, age = null } = {}) {
     const cur = this.getActiveFigure();
     const baseKey = MODEL_CATALOG[newModelKey] ? newModelKey : DEFAULT_MODEL;
     if (!cur) return cur;
@@ -4188,14 +4303,26 @@ export class MannequinManager {
         : 'none';
     const swapped = await this._swapFigureModel(cur, targetKey, {
       baseModelKey: nextBaseKey,
-      outfitKey: nextOutfitKey,
+      outfitKey: baseEntry.child ? 'none' : nextOutfitKey,
+      age,
     });
+    if (baseEntry.child) this._syncPaintedGarment(swapped);
     if (!keepOutfit && !baseEntry.clothed) {
       if (this.figures.every((f) => !f.clothed)) {
         this.outfitKey = 'none';
       }
     }
     return swapped;
+  }
+
+  /** v10.16: a child's age is baked into its rest pose, so changing it rebuilds the figure (pose kept). */
+  async setFigureAge(fig, age) {
+    if (!fig || !fig.isChild) return fig;
+    const a = clampChildAge(age);
+    if (a === fig.age) return fig;
+    const next = await this._swapFigureModel(fig, fig.modelKey, { age: a });
+    this._syncPaintedGarment(next);
+    return next;
   }
 
   async switchActiveGender(newGender) {
@@ -4228,6 +4355,12 @@ export class MannequinManager {
     for (let i = 0; i < this.figures.length; i++) {
       if (this._outfitReqId !== reqId) return;
       const fig = this.figures[i];
+      if (fig.isChild) {
+        // no outfits are modelled for children: they keep the painted shorts / top
+        fig.outfitKey = 'none';
+        this._syncPaintedGarment(fig);
+        continue;
+      }
       const safeBase = this._safeBaseModelKey(fig);
       fig.baseModelKey = safeBase;
       const targetKey = resolveClothedModelKey(fig, this.outfitKey);
@@ -4399,6 +4532,9 @@ export class MannequinManager {
     const P0 = fig._prop0;
     const M = P0.M;
     const pos0 = (b) => new THREE.Vector3().setFromMatrixPosition(M.get(b));
+    const kBust = next.bust ?? 1;
+    if (Math.abs(kBust - 1) > 1e-6 && !P0.bust) P0.bust = this._buildBustField(fig, g, P0, pos0);
+    const bust = Math.abs(kBust - 1) > 1e-6 ? P0.bust : null;
 
     // ---- segment stretch vectors (mesh space)
     const seg = new Map(); // base bone -> { p0, axis(unit), len, delta, u = delta/len }
@@ -4482,6 +4618,11 @@ export class MannequinManager {
       const o = i * 3;
       v.set(P0.pos[o], P0.pos[o + 1], P0.pos[o + 2]);
       if (nrm) n0.set(P0.nrm[o], P0.nrm[o + 1], P0.nrm[o + 2]);
+      if (bust && bust.f[i] > 0) {
+        const kb = kBust - 1;
+        v.x += kb * bust.d[o]; v.y += kb * bust.d[o + 1]; v.z += kb * bust.d[o + 2];
+        if (nrm) n0.set(n0.x + kb * bust.dn[o], n0.y + kb * bust.dn[o + 1], n0.z + kb * bust.dn[o + 2]).normalize();
+      }
       let dx = 0, dy = 0, dz = 0;
       nAcc.set(0, 0, 0);
       let wSum = 0;
@@ -4556,6 +4697,114 @@ export class MannequinManager {
     return true;
   }
 
+  /**
+   * v10.16 bust field (unit strength, mesh space, at the pristine rest pose). For each side: the apex is the
+   * most forward front-facing point near the nipple line (half the shoulder-joint width out, 0.1 H under it);
+   * its protrusion p is measured against the sternum at that height. Vertices within R = 0.042 H of the apex
+   * are scaled about a point (p + 1 cm) behind it (slightly raised, so the swell also drops a little), with a
+   * gaussian radial falloff, front-facing skin only and arm-weighted vertices masked out. So slider k moves the apex by 1.6 (k - 1)(p + 1 cm):
+   * a flat chest is never pushed through itself. Normal deltas come from welded face normals at k = 1 and 2.
+   */
+  _buildBustField(fig, g, P0, pos0) {
+    const pos = P0.pos;
+    const n = pos.length / 3;
+    const nrm = P0.nrm;
+    let minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < n; i++) { const y = pos[i * 3 + 1]; if (y < minY) minY = y; if (y > maxY) maxY = y; }
+    const H = maxY - minY;
+    const d = new Float32Array(n * 3);
+    const f = new Float32Array(n);
+    const dn = new Float32Array(n * 3);
+    const skel = fig.skinnedMesh.skeleton;
+    const isArm = skel.bones.map((b) => /^(upperarm|lowerarm|hand|thumb|index|middle|ring|pinky|shoulder_helper)/.test(b.name));
+    const si = g.attributes.skinIndex;
+    const sw = g.attributes.skinWeight;
+    const R = 0.042 * H;
+    const ss = (a, b, x) => { const t = THREE.MathUtils.clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+    for (const side of ['l', 'r']) {
+      const ua = fig.bones[`upperarm_${side}`];
+      if (!ua || !P0.M.has(ua)) continue;
+      const sh = pos0(ua);
+      const cx = 0.5 * sh.x;
+      const cy = sh.y - 0.1 * H;
+      let apex = null;
+      let az = -Infinity;
+      let sz = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const o = i * 3;
+        const x = pos[o], y = pos[o + 1], z = pos[o + 2];
+        if (nrm && nrm[o + 2] < 0.3) continue;
+        if (Math.abs(x - cx) < 0.02 * H && Math.abs(y - cy) < 0.03 * H && z > az) { az = z; apex = [x, y, z]; }
+      }
+      if (!apex) continue;
+      for (let i = 0; i < n; i++) {
+        const o = i * 3;
+        if (nrm && nrm[o + 2] < 0.3) continue;
+        if (Math.abs(pos[o]) < 0.006 * H && Math.abs(pos[o + 1] - apex[1]) < 0.012 * H && pos[o + 2] > sz) sz = pos[o + 2];
+      }
+      const p = Number.isFinite(sz) ? THREE.MathUtils.clamp(apex[2] - sz, 0.004, 0.08) : 0.01;
+      const depth = p + 0.01;
+      const c = [apex[0], apex[1] + 0.3 * depth, apex[2] - depth];
+      for (let i = 0; i < n; i++) {
+        const o = i * 3;
+        const x = pos[o], y = pos[o + 1], z = pos[o + 2];
+        const r = Math.hypot(x - apex[0], (y - apex[1]) * 0.9);
+        if (r >= R || z < c[2] - 0.04) continue;
+        // gaussian mound (no flat top, no rim), faded to 0 at R; front-facing skin only
+        let w = Math.exp(-((r / (0.5 * R)) ** 2)) * (1 - ss(0.75 * R, R, r));
+        w *= ss(c[2] - 0.04, c[2], z);
+        if (nrm) w *= ss(-0.2, 0.35, nrm[o + 2]);
+        let arm = 0;
+        for (let k = 0; k < 4; k++) if (isArm[si.getComponent(i, k)]) arm += sw.getComponent(i, k);
+        w *= 1 - ss(0.1, 0.5, arm);
+        if (w <= 0) continue;
+        f[i] += w;
+        const gw = 1.6 * w; // k = 1.5 moves the apex 0.8 (p + 1 cm) forward, k = 0.7 about half of it back
+        d[o] += gw * (x - c[0]); d[o + 1] += gw * (y - c[1]); d[o + 2] += gw * (z - c[2]);
+      }
+    }
+    // normal deltas: welded smooth normals of the rest mesh vs. the mesh at unit strength
+    const idx = g.index ? g.index.array : null;
+    const tri = idx ? idx.length / 3 : n / 3;
+    const key = new Map();
+    const wid = new Int32Array(n);
+    for (let i = 0; i < n; i++) {
+      const o = i * 3;
+      const k = `${Math.round(pos[o] * 1e5)},${Math.round(pos[o + 1] * 1e5)},${Math.round(pos[o + 2] * 1e5)}`;
+      let id = key.get(k);
+      if (id === undefined) { id = key.size; key.set(k, id); }
+      wid[i] = id;
+    }
+    const touched = new Uint8Array(key.size);
+    for (let i = 0; i < n; i++) if (f[i] > 0) touched[wid[i]] = 1;
+    const smoothN = (P) => {
+      const acc = new Float64Array(key.size * 3);
+      for (let t = 0; t < tri; t++) {
+        const a = idx ? idx[t * 3] : t * 3, b = idx ? idx[t * 3 + 1] : t * 3 + 1, cc = idx ? idx[t * 3 + 2] : t * 3 + 2;
+        if (!touched[wid[a]] && !touched[wid[b]] && !touched[wid[cc]]) continue;
+        const ax = P[a * 3], ay = P[a * 3 + 1], az2 = P[a * 3 + 2];
+        const e1x = P[b * 3] - ax, e1y = P[b * 3 + 1] - ay, e1z = P[b * 3 + 2] - az2;
+        const e2x = P[cc * 3] - ax, e2y = P[cc * 3 + 1] - ay, e2z = P[cc * 3 + 2] - az2;
+        const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+        for (const v of [a, b, cc]) { const w = wid[v] * 3; acc[w] += nx; acc[w + 1] += ny; acc[w + 2] += nz; }
+      }
+      return acc;
+    };
+    const P1 = Float32Array.from(pos);
+    for (let i = 0; i < n * 3; i++) P1[i] += d[i];
+    const a0 = smoothN(pos);
+    const a1 = smoothN(P1);
+    for (let i = 0; i < n; i++) {
+      const w = wid[i] * 3;
+      if (!touched[wid[i]]) continue;
+      const l0 = Math.hypot(a0[w], a0[w + 1], a0[w + 2]) || 1;
+      const l1 = Math.hypot(a1[w], a1[w + 1], a1[w + 2]) || 1;
+      for (let c = 0; c < 3; c++) dn[i * 3 + c] = a1[w + c] / l1 - a0[w + c] / l0;
+      if (f[i] === 0) f[i] = 1e-6; // 1-ring outside the field: normals still change
+    }
+    return { d, f, dn };
+  }
+
   setMuscleTension(fig, tension) {
     if (!fig) return;
     fig.muscleTension = Math.max(0, Math.min(1.6, tension));
@@ -4621,6 +4870,7 @@ export class MannequinManager {
       scale: fig.scale,
       headScale: fig.headScale,
       muscleTension: fig.muscleTension,
+      ...(fig.isChild ? { age: fig.age } : {}),
       proportions: { ...(fig.proportions || defaultProportions()) },
       pelvisOffset,
       deltas,

@@ -47,6 +47,15 @@ FILES = [
     "src/mpfb/data/targets/head/head-fat-decr.target.gz",
     "src/mpfb/data/targets/chin/chin-bones-incr.target.gz",
     "src/mpfb/data/targets/chin/chin-prominent-incr.target.gz",
+    # v10.16 child models (tools/build_child_mannequins.py): age basis shapes, CC0
+    "src/mpfb/data/targets/macrodetails/caucasian-male-baby.target.gz",
+    "src/mpfb/data/targets/macrodetails/caucasian-male-child.target.gz",
+    "src/mpfb/data/targets/macrodetails/asian-male-baby.target.gz",
+    "src/mpfb/data/targets/macrodetails/asian-male-child.target.gz",
+    "src/mpfb/data/targets/macrodetails/caucasian-female-baby.target.gz",
+    "src/mpfb/data/targets/macrodetails/caucasian-female-child.target.gz",
+    "src/mpfb/data/targets/macrodetails/asian-female-baby.target.gz",
+    "src/mpfb/data/targets/macrodetails/asian-female-child.target.gz",
 ]
 
 

@@ -77,6 +77,8 @@ def check_http_assets(base_url: str) -> None:
         "/assets/models/female_pro.glb",
         "/assets/models/male_anat.glb",
         "/assets/models/female_anat.glb",
+        "/assets/models/child_male.glb",
+        "/assets/models/child_female.glb",
         "/assets/models/manifest.json",
     ]
     # every prop GLB listed in the props manifest (Kenney + Poly Haven CC0)

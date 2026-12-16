@@ -1,4 +1,4 @@
-"""Verify binary GLB structure for all 8 models (Blender Studio CC0 and legacy MakeHuman)."""
+"""Verify binary GLB structure for every model (Blender Studio CC0, legacy MakeHuman, MakeHuman children)."""
 import json
 import math
 import struct
@@ -21,8 +21,10 @@ def audit_glb(path: Path, expected_morphs: int = 0, min_verts: int = 40000):
 
     bvs = gltf["bufferViews"]
     accs = gltf["accessors"]
-    pos_count = accs[0]["count"]
-    bone_count = accs[7]["count"]
+    attrs = gltf["meshes"][0]["primitives"][0]["attributes"]
+    ibm_acc = gltf["skins"][0]["inverseBindMatrices"]
+    pos_count = accs[attrs["POSITION"]]["count"]
+    bone_count = accs[ibm_acc]["count"]
     assert pos_count >= min_verts, f"{path.name}: expected >= {min_verts} verts, got {pos_count}"
     assert bone_count == 59, f"{path.name}: expected 59 biomechanical bones, got {bone_count}"
 
@@ -36,10 +38,14 @@ def audit_glb(path: Path, expected_morphs: int = 0, min_verts: int = 40000):
                 acc = accs[t[key]]
                 assert "sparse" in acc and acc["count"] == pos_count
 
-    pos = struct.unpack_from(f"<{pos_count*3}f", data, bin_off + bvs[0]["byteOffset"])
-    norms = struct.unpack_from(f"<{pos_count*3}f", data, bin_off + bvs[1]["byteOffset"])
-    weights = struct.unpack_from(f"<{pos_count*4}f", data, bin_off + bvs[5]["byteOffset"])
-    ibms = struct.unpack_from(f"<{bone_count*16}f", data, bin_off + bvs[7]["byteOffset"])
+    def view_off(acc_idx):
+        acc = accs[acc_idx]
+        return bin_off + bvs[acc["bufferView"]]["byteOffset"] + acc.get("byteOffset", 0)
+
+    pos = struct.unpack_from(f"<{pos_count*3}f", data, view_off(attrs["POSITION"]))
+    norms = struct.unpack_from(f"<{pos_count*3}f", data, view_off(attrs["NORMAL"]))
+    weights = struct.unpack_from(f"<{pos_count*4}f", data, view_off(attrs["WEIGHTS_0"]))
+    ibms = struct.unpack_from(f"<{bone_count*16}f", data, view_off(ibm_acc))
 
     ys = pos[1::3]
     min_y, max_y = min(ys), max(ys)
@@ -76,6 +82,15 @@ def main():
     audit_glb(MODELS_DIR / "female_pro.glb", expected_morphs=16)
     audit_glb(MODELS_DIR / "male_anat.glb", expected_morphs=18)
     audit_glb(MODELS_DIR / "female_anat.glb", expected_morphs=18)
+    # v10.16 children: age basis shapes + per-age skeletons (tools/build_child_mannequins.py)
+    for key in ("child_male", "child_female"):
+        gltf, _, _ = audit_glb(MODELS_DIR / f"{key}.glb", expected_morphs=0)
+        attrs = gltf["meshes"][0]["primitives"][0]["attributes"]
+        for k in ("_AGE_BABY", "_AGE_CHILD", "_AGE_YOUNG"):
+            assert k in attrs, f"{key}: missing {k}"
+        rig = next(n for n in gltf["nodes"] if "mesh" in n)["extras"]["ageRig"]
+        assert sorted(int(a) for a in rig["ages"]) == list(range(3, 15)), f"{key}: ages {list(rig['ages'])}"
+        assert all(len(v["bones"]) == 59 for v in rig["ages"].values()), f"{key}: per-age skeleton incomplete"
 
 
 if __name__ == "__main__":
