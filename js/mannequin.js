@@ -4023,16 +4023,76 @@ export class MannequinManager {
     return fig;
   }
 
+  /** v10.17: run prewarmNextFigure once the app is idle (debounced; off until main.js enables it). */
+  schedulePrewarm(delayMs = 1200) {
+    if (!this.prewarmEnabled) return;
+    clearTimeout(this._prewarmTimer);
+    this._prewarmTimer = setTimeout(() => {
+      const go = () => this.prewarmNextFigure();
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(go, { timeout: 4000 });
+      else go();
+    }, delayMs);
+  }
+
+  /** Model / age the "添加人偶" button would add next (alternates gender within the primary's family). */
+  _nextAddSpec() {
+    const primary = this.figures[0];
+    const primaryBase = primary ? (primary.baseModelKey || primary.modelKey) : DEFAULT_MODEL;
+    const fam = MODEL_CATALOG[primaryBase] ? MODEL_CATALOG[primaryBase].family : 'studio';
+    const oppGender = primary && primary.gender === 'female' ? 'male' : 'female';
+    const modelKey = this.figures.length % 2 === 1 ? modelKeyFor(oppGender, fam) : primaryBase;
+    return { modelKey, age: primary && primary.isChild ? primary.age : null };
+  }
+
+  /**
+   * v10.17: the first "添加人偶" used to stall for 1–3 s: it downloaded the other gender's GLB and ran its
+   * one-off rig processing (weight refinement, elbow / overhead corrective bakes) on the click. Those
+   * results are cached per model, so build the figure the next add would create once, off screen,
+   * and throw it away: the real add then only clones cached data. Called in idle time.
+   */
+  prewarmNextFigure() {
+    if (this._prewarmP || !this.figures.length) return this._prewarmP || Promise.resolve(false);
+    const { modelKey, age } = this._nextAddSpec();
+    const entry = MODEL_CATALOG[modelKey];
+    const key = entry ? entry.key : modelKey;
+    const tag = `${key}@${age ?? ''}@${this.outfitKey}`;
+    this._prewarmed = this._prewarmed || new Set();
+    if (this._prewarmed.has(tag)) return Promise.resolve(false);
+    const drop = (fig) => {
+      if (!fig) return;
+      disposeFigureOutfits(fig);
+      fig.material.dispose();
+      if (fig.outline && fig.outline.material) fig.outline.material.dispose();
+      if (fig.morphProxy) fig.morphProxy.dispose();
+    };
+    const run = async () => {
+      const t0 = performance.now();
+      const fig = await this._instantiateFigure(key, '__prewarm', { age });
+      if (this.outfitKey !== 'none' && !MODEL_CATALOG[fig.modelKey]?.clothed) {
+        const target = resolveClothedModelKey(fig, this.outfitKey);
+        if (target !== fig.modelKey) drop(await this._instantiateFigure(target, '__prewarm'));
+      }
+      drop(fig);
+      this._prewarmed.add(tag);
+      console.info(`[prewarm] ${tag} ready in ${(performance.now() - t0).toFixed(0)} ms`);
+      return true;
+    };
+    this._prewarmP = run()
+      .catch((err) => { console.warn('[prewarm] failed', err); return false; })
+      .finally(() => { this._prewarmP = null; });
+    return this._prewarmP;
+  }
+
   async addFigure(modelKey = null, { id: forcedId = null, age = null } = {}) {
     // v10.14: no figure cap (was 4); memory / frame cost grow with each figure, see PLAN.md 55
     const primary = this.figures[0];
     if (!modelKey) {
-      const primaryBase = primary ? (primary.baseModelKey || primary.modelKey) : DEFAULT_MODEL;
-      const fam = MODEL_CATALOG[primaryBase] ? MODEL_CATALOG[primaryBase].family : 'studio';
-      const oppGender = primary && primary.gender === 'female' ? 'male' : 'female';
-      modelKey = this.figures.length % 2 === 1 ? modelKeyFor(oppGender, fam) : primaryBase;
-      if (age == null && primary && primary.isChild) age = primary.age;
+      const next = this._nextAddSpec();
+      modelKey = next.modelKey;
+      if (age == null) age = next.age;
     }
+    // v10.17: a prewarm still running fills the same caches this add needs; let it finish first
+    if (this._prewarmP) await this._prewarmP;
     if (this.figures.length === 1 && primary && Math.abs(primary.rootGroup.position.x) < 0.05) {
       primary.rootGroup.position.x = -0.45;
     }
@@ -4066,6 +4126,7 @@ export class MannequinManager {
     this.scene.add(fig.rootGroup);
     this.activeFigureId = id;
     this.updateSelectionHighlight(this.wholeSelectedFigureId);
+    this.schedulePrewarm();
     return fig;
   }
 
@@ -4171,6 +4232,7 @@ export class MannequinManager {
       this.figures[0].rootGroup.position.x = 0;
     }
     this.updateSelectionHighlight(null);
+    this.schedulePrewarm();
     return true;
   }
 
@@ -4312,6 +4374,7 @@ export class MannequinManager {
         this.outfitKey = 'none';
       }
     }
+    this.schedulePrewarm();
     return swapped;
   }
 
@@ -4322,6 +4385,7 @@ export class MannequinManager {
     if (a === fig.age) return fig;
     const next = await this._swapFigureModel(fig, fig.modelKey, { age: a });
     this._syncPaintedGarment(next);
+    this.schedulePrewarm();
     return next;
   }
 
@@ -4375,6 +4439,7 @@ export class MannequinManager {
         this._syncPaintedGarment(fig);
       }
     }
+    this.schedulePrewarm();
   }
 
   /** Painted shorts/top apply to naked figures; clothed figures modulate cloth color mix per material mode. */

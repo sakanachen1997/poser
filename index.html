@@ -333,13 +333,14 @@
           </span>
         </div>
         <div class="joint-bar-actions">
+          <span class="icon-bar-chip" id="icon-bar-chip" aria-hidden="true"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5.2" r="2.2"/><path d="M12 8.6v6.2M7.6 11.2 12 9.6l4.4 1.6M9.6 21l2.4-6.2 2.4 6.2"/></svg><b id="icon-bar-chip-text"></b></span>
           <div class="tool-group">
             <button id="btn-back-from-hand" class="mini-btn active" style="display:none;">← 返回全身</button>
           </div>
           <div class="tool-group seg-inline" title="拖动人偶 / 道具时的操作">
-            <button id="btn-obj-move" class="mini-btn" style="display:none;">平移 <kbd>W</kbd></button>
-            <button id="btn-obj-rotate" class="mini-btn" style="display:none;">旋转 <kbd>E</kbd></button>
-            <button id="btn-obj-scale" class="mini-btn" style="display:none;">缩放</button>
+            <button id="btn-obj-move" class="mini-btn" style="display:none;" data-tip="平移 (W)" aria-label="平移"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M3 12h18"/><path d="M9.2 5.8 12 3l2.8 2.8M9.2 18.2 12 21l2.8-2.8M5.8 9.2 3 12l2.8 2.8M18.2 9.2 21 12l-2.8 2.8"/></svg><span class="lbl">平移</span> <kbd>W</kbd></button>
+            <button id="btn-obj-rotate" class="mini-btn" style="display:none;" data-tip="水平旋转 (E)" aria-label="旋转"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v17" stroke-dasharray="1.6 2.4"/><path d="M8.2 9.1C5.1 9.8 3 11.2 3 12.8c0 2.4 4 4.3 9 4.3s9-1.9 9-4.3c0-1.7-2.1-3.1-5.2-3.8"/><path d="m13.4 6.6 2.6 2.6-2.8 2.2"/></svg><span class="lbl">旋转</span> <kbd>E</kbd></button>
+            <button id="btn-obj-scale" class="mini-btn" style="display:none;" data-tip="缩放" aria-label="缩放"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l6.5-6.5M4 20v-5.2M4 20h5.2M20 4l-6.5 6.5M20 4v5.2M20 4h-5.2"/></svg><span class="lbl">缩放</span></button>
           </div>
           <div class="tool-group">
             <button id="btn-joint-gizmo" class="mini-btn" style="display:none;" title="在视口显示/隐藏三色旋转环 (R)">旋转环 <kbd>R</kbd></button>
@@ -355,16 +356,19 @@
           </div>
           <div class="tool-group">
             <button id="btn-joint-mirror" class="mini-btn" title="把这个关节的角度复制到对侧">镜像到对侧</button>
-            <button id="btn-body-flip" class="mini-btn" title="整个姿势左右翻转">全身镜像</button>
+            <button id="btn-body-flip" class="mini-btn" title="整个姿势左右翻转" data-tip="全身镜像（姿势左右翻转）" aria-label="全身镜像"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18" stroke-dasharray="1.6 2.4"/><path d="M9 7 3.5 17H9z"/><path d="m15 7 5.5 10H15z" fill="currentColor" fill-opacity=".35"/></svg><span class="lbl">全身镜像</span></button>
             <button id="btn-joint-reset" class="mini-btn">重置此关节</button>
-            <button id="btn-fig-reset-pose" class="mini-btn" style="display:none;" title="恢复初始 A-Pose">重置姿势</button>
+            <button id="btn-fig-reset-pose" class="mini-btn" style="display:none;" title="恢复初始 A-Pose" data-tip="重置姿势（回到 A-Pose）" aria-label="重置姿势"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 13a8 8 0 1 0 2.2-6.6L4 8.6"/><path d="M4 4v4.6h4.6"/><circle cx="12" cy="10" r="1.3"/><path d="M12 11.8v3.4M10 13l2-.7 2 .7"/></svg><span class="lbl">重置姿势</span></button>
           </div>
           <div class="tool-group">
-            <button id="btn-obj-ground" class="mini-btn" style="display:none;">贴地</button>
-            <button id="btn-obj-sit" class="mini-btn" style="display:none;" title="让当前人偶坐到这件道具上（未在坐姿时先套用自然坐姿）">坐上来</button>
-            <button id="btn-obj-dup" class="mini-btn" style="display:none;" title="复制这个人偶：服装、姿势、朝向、身高/头身比、手持道具都保留 (Ctrl+D)">复制 <kbd>Ctrl+D</kbd></button>
-            <button id="btn-obj-vis" class="mini-btn" style="display:none;">隐藏</button>
-            <button id="btn-obj-delete" class="mini-btn danger" style="display:none;">删除</button>
+            <button id="btn-obj-ground" class="mini-btn" style="display:none;" data-tip="贴地" aria-label="贴地"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v10.5"/><path d="m8 10 4 4 4-4"/><path d="M4 18.5h16"/><path d="m6 21.5 1.5-3m3.5 3 1.5-3m3.5 3 1.5-3"/></svg><span class="lbl">贴地</span></button>
+            <button id="btn-obj-sit" class="mini-btn" style="display:none;" title="让当前人偶坐到这件道具上（未在坐姿时先套用自然坐姿）" data-tip="让人偶坐上来" aria-label="坐上来"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3.5v9.5h10.5"/><path d="M7 13v7.5M17.5 13v7.5M7 17h10.5"/></svg><span class="lbl">坐上来</span></button>
+            <button id="btn-obj-dup" class="mini-btn" style="display:none;" title="复制这个人偶：服装、姿势、朝向、身高/头身比、手持道具都保留 (Ctrl+D)" data-tip="复制人偶 (Ctrl+D)" aria-label="复制"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="8.5" width="12" height="12" rx="2.2"/><path d="M15.5 8.5V5.2c0-.9-.7-1.7-1.6-1.7H5.2c-.9 0-1.7.8-1.7 1.7v8.7c0 .9.8 1.6 1.7 1.6h3.3"/></svg><span class="lbl">复制</span> <kbd>Ctrl+D</kbd></button>
+            <button id="btn-obj-vis" class="mini-btn" style="display:none;" data-tip="隐藏" aria-label="隐藏"><svg class="ico ico-hide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.5 3.5 17 17"/><path d="M10.5 5.6A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-2.8 3.6M6.7 6.9A15.6 15.6 0 0 0 2.5 12S6 18.5 12 18.5c1.8 0 3.4-.6 4.8-1.4"/><path d="M9.9 10a2.8 2.8 0 0 0 4 4"/></svg><svg class="ico ico-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></svg><span class="lbl">隐藏</span></button>
+            <button id="btn-obj-delete" class="mini-btn danger" style="display:none;" data-tip="删除" aria-label="删除"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6.8h16M9.5 11v6M14.5 11v6"/><path d="m5.8 6.8.9 12.6c.1 1 .9 1.6 1.8 1.6h7c.9 0 1.7-.6 1.8-1.6l.9-12.6M9 6.8V4.5c0-.6.4-1 1-1h4c.6 0 1 .4 1 1v2.3"/></svg><span class="lbl">删除</span></button>
+          </div>
+          <div class="tool-group icon-only-group">
+            <button id="btn-icon-done" class="mini-btn" data-tip="完成 (Esc)" aria-label="完成"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.6 4.6 4.6L19 7.6"/></svg></button>
           </div>
         </div>
         <div class="joint-sliders" id="joint-sliders">

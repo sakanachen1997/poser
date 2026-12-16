@@ -2116,3 +2116,203 @@ input[type="range"] {
 #studio-drawer.frame-dragging .drawer-body {
   pointer-events: none;
 }
+
+/* v10.17 全身 / 道具选中：不再是带底色的面板，而是一排带图标的小按键（标题行、文字、透明度按钮都收起） */
+#joint-bar .ico,
+#joint-bar .icon-bar-chip,
+#joint-bar .icon-only-group {
+  display: none;
+}
+#joint-bar.icon-mode {
+  background: none !important;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  gap: 8px;
+  align-items: center;
+  /* the bar sizes to its buttons and stays bottom-centre; a saved v10.11 panel rect does not apply here */
+  width: auto !important;
+  height: auto !important;
+  max-width: calc(100vw - 32px);
+  left: 50% !important;
+  top: auto !important;
+  right: auto !important;
+  bottom: 20px !important;
+  transform: translateX(-50%) !important;
+  overflow: visible !important;
+}
+#joint-bar.icon-mode .joint-bar-header,
+#joint-bar.icon-mode .frame-resize,
+#joint-bar.icon-mode .frame-resize-br,
+#joint-bar.icon-mode .mini-btn .lbl,
+#joint-bar.icon-mode .mini-btn kbd {
+  display: none;
+}
+#joint-bar.icon-mode .joint-bar-actions {
+  flex-wrap: nowrap;
+  justify-content: center;
+  gap: 10px;
+}
+#joint-bar.icon-mode .tool-group {
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+#joint-bar.icon-mode .tool-group.empty {
+  display: none;
+}
+#joint-bar.icon-mode .icon-only-group {
+  display: flex;
+}
+#joint-bar.icon-mode .mini-btn {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  display: inline-flex !important; /* syncJointBar shows buttons with inline-block */
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  background: rgba(22, 26, 34, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #e9eef7;
+  box-shadow: 0 4px 14px rgba(6, 10, 18, 0.32);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  transition: background 0.12s, border-color 0.12s, transform 0.08s;
+}
+#joint-bar.icon-mode .mini-btn[style*="display: none"],
+#joint-bar.icon-mode .mini-btn[style*="display:none"] {
+  display: none !important;
+}
+#joint-bar.icon-mode .mini-btn:hover {
+  background: rgba(44, 52, 66, 0.92);
+  border-color: rgba(255, 255, 255, 0.32);
+}
+#joint-bar.icon-mode .mini-btn:active {
+  transform: scale(0.94);
+}
+#joint-bar.icon-mode .mini-btn.active {
+  background: rgba(20, 120, 140, 0.86);
+  border-color: var(--accent-cyan);
+  color: #ffffff;
+}
+#joint-bar.icon-mode .mini-btn.danger {
+  color: #ff9b9b;
+}
+#joint-bar.icon-mode .mini-btn.danger:hover {
+  background: rgba(150, 40, 40, 0.88);
+  border-color: rgba(255, 120, 120, 0.7);
+  color: #ffffff;
+}
+#joint-bar.icon-mode #btn-icon-done {
+  color: var(--accent-cyan);
+}
+#joint-bar.icon-mode .ico {
+  display: block;
+  width: 21px;
+  height: 21px;
+  pointer-events: none;
+}
+#joint-bar.icon-mode #btn-obj-vis .ico-show,
+#joint-bar.icon-mode #btn-obj-vis.is-off .ico-hide {
+  display: none;
+}
+#joint-bar.icon-mode #btn-obj-vis.is-off .ico-show {
+  display: block;
+}
+#joint-bar.icon-mode .icon-bar-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  padding: 0 9px 0 6px;
+  border-radius: 999px;
+  background: rgba(245, 155, 35, 0.9); /* same orange as the selection outline */
+  color: #1a1206;
+  font-size: 13px;
+  white-space: nowrap;
+  max-width: 120px;
+  box-shadow: 0 4px 14px rgba(6, 10, 18, 0.3);
+}
+#joint-bar.icon-mode .icon-bar-chip b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#joint-bar.icon-mode .icon-bar-chip .ico {
+  width: 17px;
+  height: 17px;
+}
+#joint-bar.icon-mode .icon-bar-chip.is-prop {
+  padding-left: 10px;
+}
+#joint-bar.icon-mode .icon-bar-chip.is-prop .ico {
+  display: none;
+}
+/* tooltip: name + shortcut above the button (mouse only; touch users read the icons) */
+@media (hover: hover) {
+  #joint-bar.icon-mode [data-tip]:hover::after {
+    content: attr(data-tip);
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: rgba(12, 15, 21, 0.94);
+    color: #f3f6fb;
+    font-size: 12px;
+    font-weight: 400;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 5;
+  }
+}
+/* the facing slider (rotate mode only) becomes a slim pill under the row */
+#joint-bar.icon-mode #figure-yrot-row {
+  order: -1; /* above the row, so the buttons do not jump when rotate mode opens it */
+  width: 280px;
+  max-width: 100%;
+  padding: 6px 12px 8px;
+  border-radius: 12px;
+  background: rgba(22, 26, 34, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 4px 14px rgba(6, 10, 18, 0.32);
+}
+#joint-bar.icon-mode #figure-yrot-row .slider-head span:first-child {
+  font-size: 0;
+}
+#joint-bar.icon-mode #figure-yrot-row .slider-head span:first-child::before {
+  content: '朝向（水平旋转）';
+  font-size: 11px;
+}
+@media (min-width: 1100px) {
+  .hud-layer.panel-open #joint-bar.icon-mode {
+    left: calc((100% - 314px) / 2) !important;
+  }
+}
+@media (max-width: 600px) {
+  #joint-bar.icon-mode {
+    left: calc((100vw - 80px) / 2) !important; /* centred in the space left of the tool rail */
+    bottom: 76px !important;
+    max-width: calc(100vw - 96px);
+    max-height: none;
+  }
+  #joint-bar.icon-mode .joint-bar-actions {
+    flex-wrap: wrap;
+    gap: 6px 8px;
+  }
+  #joint-bar.icon-mode .mini-btn {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+  }
+  #joint-bar.icon-mode .ico {
+    width: 19px;
+    height: 19px;
+  }
+  /* small screens: the panel and this row take turns, as before */
+  .hud-layer.panel-open #joint-bar.icon-mode {
+    display: none;
+  }
+}

@@ -458,6 +458,11 @@ async function bootstrap() {
     // 「新建项目」的起点：刚加载完、尚未套用任何 URL 参数 / 存档时的场景与镜头
     defaultSceneSnapshot = JSON.parse(JSON.stringify(captureSnapshot()));
     defaultView = captureView();
+    // v10.17: build the next "添加人偶" figure's caches in idle time (kept off for scripted runs)
+    if (!params.has('selftest') && !params.has('bake_thumbs') && !params.has('perf')) {
+      mannequinMgr.prewarmEnabled = true;
+      mannequinMgr.schedulePrewarm(2500);
+    }
   } catch (err) {
     loadingText.textContent = `模型加载失败：${err.message}`;
     runtimeErrors.push(err.message);
@@ -3626,6 +3631,35 @@ async function runSelfTest(ctx) {
       M.setActiveFigure(fig.id);
     }
 
+    // ---- v10.17：全身选中 = 无底色的图标按键行；预热下一个"添加人偶"不会改动场景
+    const v1017 = {};
+    {
+      const M = ctx.mannequinMgr;
+      const bar = document.getElementById('joint-bar');
+      ctx.joints.selectWholeFigure(M.figures[0].id, 'translate');
+      ctx.ui.syncJointBar();
+      const bg = getComputedStyle(bar).backgroundColor;
+      if (!bar.classList.contains('icon-mode') || !/rgba\(0, 0, 0, 0\)|transparent/.test(bg)) throw new Error(`Figure bar: icon-mode=${bar.classList.contains('icon-mode')} bg=${bg}`);
+      const shown = [...bar.querySelectorAll('.joint-bar-actions .mini-btn')].filter((b) => b.offsetParent !== null);
+      const noIcon = shown.filter((b) => !b.querySelector('svg.ico') || b.offsetWidth > 48);
+      if (noIcon.length) throw new Error(`Figure bar: buttons without a compact icon: ${noIcon.map((b) => b.id).join(',')}`);
+      if (document.getElementById('figure-yrot-row').style.display !== 'none') throw new Error('Figure bar: facing slider shown in move mode');
+      ctx.joints.setWholeTransformMode('rotate');
+      ctx.ui.syncJointBar();
+      if (document.getElementById('figure-yrot-row').style.display === 'none') throw new Error('Figure bar: facing slider missing in rotate mode');
+      ctx.joints.setWholeTransformMode('translate');
+      v1017.iconBarButtons = shown.length;
+      ctx.joints.clearSelection();
+      ctx.ui.syncJointBar();
+      if (bar.classList.contains('icon-mode')) throw new Error('Figure bar: icon-mode left on after deselect');
+      const n0 = M.figures.length;
+      const sceneN = ctx.studioScene.scene.children.length;
+      const t2 = performance.now();
+      await M.prewarmNextFigure();
+      v1017.prewarmMs = Math.round(performance.now() - t2);
+      if (M.figures.length !== n0 || ctx.studioScene.scene.children.length !== sceneN) throw new Error('Prewarm changed the scene');
+    }
+
     ctx.mannequinMgr.resetFigurePose(figClean);
     ctx.joints.clearSelection();
     ctx.studioScene.update();
@@ -3672,6 +3706,7 @@ async function runSelfTest(ctx) {
       ...v1014,
       ...v1015,
       ...v1016,
+      ...v1017,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';
