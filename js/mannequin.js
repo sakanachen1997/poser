@@ -3912,9 +3912,7 @@ export class MannequinManager {
   }
 
   async addFigure(modelKey = null, { id: forcedId = null } = {}) {
-    if (this.figures.length >= 4) {
-      return this.figures[this.figures.length - 1];
-    }
+    // v10.14: no figure cap (was 4); memory / frame cost grow with each figure, see PLAN.md 55
     const primary = this.figures[0];
     if (!modelKey) {
       const primaryBase = primary ? (primary.baseModelKey || primary.modelKey) : DEFAULT_MODEL;
@@ -3931,7 +3929,7 @@ export class MannequinManager {
       [-0.85, 0, -0.35],
       [0.85, 0, -0.35],
     ];
-    const slot = slots[this.figures.length] || [0.45 * this.figures.length, 0, -0.3];
+    const slot = slots[this.figures.length] || this._freeSlot();
     // undo / redo recreates figures under their saved id, so props held in their hands find them again
     const forcedNum = forcedId && !this.getFigure(forcedId) ? /^fig-(\d+)$/.exec(forcedId) : null;
     const id = forcedNum ? forcedId : `fig-${this._nextId++}`;
@@ -3964,7 +3962,6 @@ export class MannequinManager {
    * source (to its right, else left / further out / behind) where no other figure stands.
    */
   async duplicateFigure(id = null) {
-    if (this.figures.length >= 4) return null;
     const src = this.getFigure(id || this.activeFigureId);
     if (!src) return null;
     const pose = this.exportFigurePose(src);
@@ -4013,6 +4010,26 @@ export class MannequinManager {
     this.activeFigureId = newId;
     this.updateSelectionHighlight(this.wholeSelectedFigureId);
     return fig;
+  }
+
+  /**
+   * Floor spot for the 5th and later figure: rows behind the first four (0.85 m apart, centre first, then
+   * alternating sides), the first spot with no figure's pelvis within 0.5 m.
+   */
+  _freeSlot() {
+    const taken = this.figures.map((f) => {
+      const p = new THREE.Vector3();
+      (f.bones.pelvis || f.rootGroup).getWorldPosition(p);
+      return p;
+    });
+    const xs = [0, 0.85, -0.85, 1.7, -1.7, 2.55, -2.55];
+    for (let row = 1; row < 50; row++) {
+      const z = -0.35 - row * 0.85;
+      for (const x of xs) {
+        if (taken.every((p) => Math.hypot(p.x - x, p.z - z) > 0.5)) return [x, 0, z];
+      }
+    }
+    return [0, 0, -0.35 - 50 * 0.85];
   }
 
   async addSecondFigure(modelKey = null) {
