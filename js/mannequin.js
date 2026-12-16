@@ -4009,6 +4009,7 @@ export class MannequinManager {
     this.updateDynamicMuscles(fig);
     this.activeFigureId = newId;
     this.updateSelectionHighlight(this.wholeSelectedFigureId);
+    if (this.onFigureDuplicated) this.onFigureDuplicated(src, fig); // v10.15: the painter copies the strokes
     return fig;
   }
 

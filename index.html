@@ -41,6 +41,28 @@
         </svg>
       </button>
 
+      <!-- v10.15 画笔：在人偶表面画线 -->
+      <button id="btn-paint" class="hud-btn hud-fadeable" title="画笔 (B)：在人偶身上画线，笔画贴在皮肤 / 衣服上，跟着姿势动" aria-label="画笔" aria-pressed="false">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 20l1.2-4.6L16.6 4a2 2 0 0 1 2.8 0l.6.6a2 2 0 0 1 0 2.8L8.6 18.8z" />
+          <path d="M14.5 6.1l3.4 3.4" />
+        </svg>
+      </button>
+
+      <div id="paint-bar" class="hud-fadeable" role="toolbar" aria-label="画笔" hidden>
+        <div id="paint-swatches" class="paint-swatches"></div>
+        <input id="paint-color" type="color" value="#e5484d" title="自选颜色" aria-label="自选颜色" />
+        <label class="paint-width" title="笔刷粗细（毫米，画在人偶身上的实际宽度）">
+          <input id="paint-width" type="range" min="1" max="20" step="0.5" value="6" aria-label="笔刷粗细" />
+          <span id="paint-width-val">6 mm</span>
+        </label>
+        <button id="paint-erase" class="paint-tool" title="橡皮：在笔画上拖动擦掉（只擦看得见的一面）">橡皮</button>
+        <button id="paint-visible" class="paint-tool" title="暂时隐藏全部笔画（导出图片时也不显示）">隐藏笔画</button>
+        <button id="paint-pen-only" class="paint-tool" title="开：只有触控笔能画，手指用来转镜头&#10;关：手指也能画" hidden>仅触控笔</button>
+        <button id="paint-clear" class="paint-tool" title="清除当前人偶的全部笔画（可撤销）">清除</button>
+        <button id="paint-done" class="paint-tool paint-done" title="退出画笔 (B / Esc)">完成</button>
+      </div>
+
       <!-- Top-Center: Undo / Redo Capsule -->
       <div id="history-pill" class="hud-fadeable" role="group" aria-label="撤销重做">
         <button id="btn-undo" class="pill-action" title="撤销 (Ctrl+Z)" aria-label="撤销" disabled>
@@ -209,6 +231,7 @@
             <dt>双击身体</dt><dd>设为旋转中心</dd>
             <dt><kbd>F</kbd> / <kbd>0</kbd></dt><dd>聚焦人偶 / 复位镜头</dd>
             <dt><kbd>P</kbd></dt><dd>平移模式</dd>
+            <dt><kbd>B</kbd></dt><dd>画笔：在人偶身上画线（再按一次或 Esc 退出）</dd>
             <dt><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd></dt><dd>撤销 / 重做</dd>
             <dt><kbd>Ctrl</kbd>+<kbd>D</kbd></dt><dd>复制人偶</dd>
             <dt><kbd>W</kbd> / <kbd>E</kbd></dt><dd>选中整体后：平移 / 旋转</dd>
@@ -224,6 +247,7 @@
             <dt>双指一起拖</dt><dd>平移镜头</dd>
             <dt>双指轻点 / 三指轻点</dt><dd>撤销 / 重做</dd>
             <dt>双击身体 / 手腕脚踝</dt><dd>设旋转中心 / 钉住</dd>
+            <dt>画笔模式</dt><dd>单指在人偶上画线；用 Apple Pencil 时只有笔画，手指转镜头</dd>
           </dl>
         </details>
       </div>

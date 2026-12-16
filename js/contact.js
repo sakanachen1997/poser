@@ -138,6 +138,99 @@ export function skinnedVertexWorld(mesh, index, out = new THREE.Vector3()) {
   return out.applyMatrix4(mesh.matrixWorld);
 }
 
+/**
+ * 批量版 skinnedVertexWorld（v10.15 画笔用）：每根骨骼的蒙皮矩阵 / 对偶四元数只算一次。out[3i..3i+2] = 第 i 个顶点的
+ * 世界坐标；indices 不给 = 全部顶点。与逐顶点版逐行同算法（selftest 比对两者）。
+ */
+export function skinVerticesWorld(mesh, out, indices = null) {
+  const geom = mesh.geometry;
+  const bones = mesh.skeleton.bones;
+  const inv = mesh.skeleton.boneInverses;
+  const nb = bones.length;
+  const BM = new Float64Array(nb * 16);
+  const BQ = new Float64Array(nb * 9); // qr xyzw, qd xyzw, scale
+  for (let b = 0; b < nb; b++) {
+    _skM.multiplyMatrices(bones[b].matrixWorld, inv[b]);
+    _skM.premultiply(mesh.bindMatrixInverse).multiply(mesh.bindMatrix);
+    const e = _skM.elements;
+    for (let k = 0; k < 16; k++) BM[b * 16 + k] = e[k];
+    const s = _skC.setFromMatrixColumn(_skM, 0).length();
+    _skR.extractRotation(_skM);
+    _skQ.setFromRotationMatrix(_skR).normalize();
+    _skT.setFromMatrixPosition(_skM).multiplyScalar(1 / s);
+    _skS.set(_skQ.x, _skQ.y, _skQ.z);
+    const cx = _skT.y * _skS.z - _skT.z * _skS.y;
+    const cy = _skT.z * _skS.x - _skT.x * _skS.z;
+    const cz = _skT.x * _skS.y - _skT.y * _skS.x;
+    const o = b * 9;
+    BQ[o] = _skQ.x; BQ[o + 1] = _skQ.y; BQ[o + 2] = _skQ.z; BQ[o + 3] = _skQ.w;
+    BQ[o + 4] = 0.5 * (_skT.x * _skQ.w + cx);
+    BQ[o + 5] = 0.5 * (_skT.y * _skQ.w + cy);
+    BQ[o + 6] = 0.5 * (_skT.z * _skQ.w + cz);
+    BQ[o + 7] = -0.5 * _skT.dot(_skS);
+    BQ[o + 8] = s;
+  }
+  const blend = SKINNING_UNIFORMS.uDQSBlend.value;
+  const SI = geom.attributes.skinIndex;
+  const SW = geom.attributes.skinWeight;
+  const W = mesh.matrixWorld.elements;
+  const p = _skRest;
+  const n = indices ? indices.length : geom.attributes.position.count;
+  for (let j = 0; j < n; j++) {
+    const index = indices ? indices[j] : j;
+    _meshVertexPosition.call(mesh, index, p);
+    let lx = 0, ly = 0, lz = 0;
+    let rx = 0, ry = 0, rz = 0, rw = 0, dx = 0, dy = 0, dz = 0, dw = 0, sc = 0;
+    let first = true;
+    for (let k = 0; k < 4; k++) {
+      const w = SW.getComponent(index, k);
+      if (w === 0) continue;
+      const b = SI.getComponent(index, k);
+      const m = b * 16;
+      lx += w * (BM[m] * p.x + BM[m + 4] * p.y + BM[m + 8] * p.z + BM[m + 12]);
+      ly += w * (BM[m + 1] * p.x + BM[m + 5] * p.y + BM[m + 9] * p.z + BM[m + 13]);
+      lz += w * (BM[m + 2] * p.x + BM[m + 6] * p.y + BM[m + 10] * p.z + BM[m + 14]);
+      if (blend > 0) {
+        const o = b * 9;
+        const sgn = !first && rx * BQ[o] + ry * BQ[o + 1] + rz * BQ[o + 2] + rw * BQ[o + 3] < 0 ? -w : w;
+        first = false;
+        rx += sgn * BQ[o]; ry += sgn * BQ[o + 1]; rz += sgn * BQ[o + 2]; rw += sgn * BQ[o + 3];
+        dx += sgn * BQ[o + 4]; dy += sgn * BQ[o + 5]; dz += sgn * BQ[o + 6]; dw += sgn * BQ[o + 7];
+        sc += w * BQ[o + 8];
+      }
+    }
+    if (blend > 0) {
+      const len = Math.hypot(rx, ry, rz, rw);
+      const iv = 1 / Math.max(len, 1e-6);
+      rx *= iv; ry *= iv; rz *= iv; rw *= iv;
+      dx *= iv; dy *= iv; dz *= iv; dw *= iv;
+      const ax = ry * p.z - rz * p.y + rw * p.x;
+      const ay = rz * p.x - rx * p.z + rw * p.y;
+      const az = rx * p.y - ry * p.x + rw * p.z;
+      const rpx = p.x + 2 * (ry * az - rz * ay);
+      const rpy = p.y + 2 * (rz * ax - rx * az);
+      const rpz = p.z + 2 * (rx * ay - ry * ax);
+      const tx = 2 * (rw * dx - dw * rx + (ry * dz - rz * dy));
+      const ty = 2 * (rw * dy - dw * ry + (rz * dx - rx * dz));
+      const tz = 2 * (rw * dz - dw * rz + (rx * dy - ry * dx));
+      const qx = (rpx + tx) * sc - lx;
+      const qy = (rpy + ty) * sc - ly;
+      const qz = (rpz + tz) * sc - lz;
+      const safe = blend * THREE.MathUtils.smoothstep(len, 0.71, 0.85);
+      const maxBulge = 0.025 * Math.max(sc, 0.5);
+      const bulge = 1 / Math.sqrt(1 + (qx * qx + qy * qy + qz * qz) / (maxBulge * maxBulge));
+      lx += qx * safe * bulge;
+      ly += qy * safe * bulge;
+      lz += qz * safe * bulge;
+    }
+    const o = index * 3;
+    out[o] = W[0] * lx + W[4] * ly + W[8] * lz + W[12];
+    out[o + 1] = W[1] * lx + W[5] * ly + W[9] * lz + W[13];
+    out[o + 2] = W[2] * lx + W[6] * ly + W[10] * lz + W[14];
+  }
+  return out;
+}
+
 const LIMB_OF_END = { hand_l: 'arm_l', hand_r: 'arm_r', foot_l: 'leg_l', foot_r: 'leg_r' };
 const LIMB_ROOT_OF_END = { hand_l: 'upperarm_l', hand_r: 'upperarm_r', foot_l: 'thigh_l', foot_r: 'thigh_r' };
 const END_LABEL = { hand_l: '左手', hand_r: '右手', foot_l: '左脚', foot_r: '右脚' };
