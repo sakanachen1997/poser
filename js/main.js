@@ -247,11 +247,14 @@ async function bootstrap() {
       }
       for (let i = 0; i < targetFigs.length; i++) {
         const targetModel = targetFigs[i].pose.modelKey || (targetFigs[i].pose.gender === 'female' ? 'studio_female' : 'studio_male');
+        const targetAge = targetFigs[i].pose.age ?? null; // v10.16 children
         if (i >= mannequinMgr.figures.length) {
-          await mannequinMgr.addFigure(targetModel, { id: targetFigs[i].id });
+          await mannequinMgr.addFigure(targetModel, { id: targetFigs[i].id, age: targetAge });
         } else if (mannequinMgr.figures[i].modelKey !== targetModel) {
           mannequinMgr.setActiveFigure(mannequinMgr.figures[i].id);
-          await mannequinMgr.switchActiveModel(targetModel);
+          await mannequinMgr.switchActiveModel(targetModel, { age: targetAge });
+        } else if (mannequinMgr.figures[i].isChild && targetAge != null && mannequinMgr.figures[i].age !== targetAge) {
+          await mannequinMgr.setFigureAge(mannequinMgr.figures[i], targetAge);
         }
       }
       mannequinMgr.applyAllSnapshot(snap.mannequins);
@@ -450,7 +453,7 @@ async function bootstrap() {
   const dualAction = params.get('dual_action') === '1' || params.get('dual_sprint') === '1';
 
   try {
-    await Promise.all([mannequinMgr.spawnPrimary(initModel), propMgr.preload()]);
+    await Promise.all([mannequinMgr.spawnPrimary(initModel, { age: params.get('age') }), propMgr.preload()]);
     loadingEl.classList.add('hidden');
     // 「新建项目」的起点：刚加载完、尚未套用任何 URL 参数 / 存档时的场景与镜头
     defaultSceneSnapshot = JSON.parse(JSON.stringify(captureSnapshot()));
@@ -1293,7 +1296,7 @@ async function runSelfTest(ctx) {
       if (skullStretchMm > 0.5) throw new Error(`Skull deformed by ${skullStretchMm.toFixed(2)} mm when nodding`);
     }
 
-    // Verify switching across all 8 models (Blender Studio v5 + legacy v1-v4)
+    // Verify switching across all 10 models (Blender Studio v5 + legacy v1-v4 + v10.16 children)
     const switchOrder = [
       'studio_female',
       'male_anat',
@@ -1302,6 +1305,8 @@ async function runSelfTest(ctx) {
       'female_pro',
       'male',
       'female',
+      'child_male',
+      'child_female',
     ];
     for (const key of switchOrder) {
       await ctx.mannequinMgr.switchActiveModel(key);
@@ -3553,6 +3558,74 @@ async function runSelfTest(ctx) {
       S.controls.update();
     }
 
+    // v10.16 children (MakeHuman CC0 age targets, ages 3-14) + bust slider
+    const v1016 = {};
+    {
+      const M = ctx.mannequinMgr;
+      const restHeight = (f) => {
+        const P = f.skinnedMesh.geometry.attributes.position;
+        let lo = Infinity, hi = -Infinity;
+        for (let i = 0; i < P.count; i++) { const y = P.getY(i); if (y < lo) lo = y; if (y > hi) hi = y; }
+        return [hi - lo, lo];
+      };
+      const nBefore = M.figures.length;
+      let kid = await M.addFigure('child_male', { age: 3 });
+      if (!kid.isChild || kid.age !== 3) throw new Error(`Child: expected age 3, got ${kid.age}`);
+      const [h3, lo3] = restHeight(kid);
+      // WHO median 0.961 m; Catmull-Clark shrinks the extremes by a few mm
+      if (Math.abs(h3 - 0.961) > 0.015 || Math.abs(lo3) > 0.01) throw new Error(`Child: age 3 height ${h3.toFixed(3)} m, soles ${lo3.toFixed(3)} m`);
+      if (M.measureMaxEdgeStretch(kid).maxStretchMeters > 1e-4) throw new Error('Child: rest skin is not identity after the age bake');
+      applyStressTestPose(M, kid, ctx.joints);
+      const dir = (f) => {
+        f.rootGroup.updateMatrixWorld(true);
+        return f.bones.hand_l.getWorldPosition(new THREE.Vector3()).sub(f.bones.lowerarm_l.getWorldPosition(new THREE.Vector3())).normalize();
+      };
+      const d3 = dir(kid);
+      const t0 = performance.now();
+      kid = await M.setFigureAge(kid, 14);
+      v1016.childAgeRebuildMs = Math.round(performance.now() - t0);
+      const [h14] = restHeight(kid);
+      v1016.childHeights = `${h3.toFixed(3)}/${h14.toFixed(3)}`;
+      if (kid.age !== 14 || Math.abs(h14 - 1.632) > 0.02) throw new Error(`Child: age 14 height ${h14.toFixed(3)} m (age ${kid.age})`);
+      v1016.childAgePoseKeptDeg = +THREE.MathUtils.radToDeg(dir(kid).angleTo(d3)).toFixed(2);
+      // poses are stored relative to the rest frames, which differ a little between ages (as between models):
+      // worst case 3 -> 14 in the stress pose is ~3 deg, a plain elbow bend keeps within 0.3 deg
+      if (v1016.childAgePoseKeptDeg > 5) throw new Error(`Child: age change moved the forearm ${v1016.childAgePoseKeptDeg} deg`);
+      v1016.childStressStretchCm = Number((M.measureMaxEdgeStretch(kid).maxStretchMeters * 100).toFixed(2));
+      if (v1016.childStressStretchCm > stretchClamped.maxStretchMeters * 100 + 0.5) throw new Error(`Child: stress stretch ${v1016.childStressStretchCm} cm`);
+      const snapPose = M.exportAllSnapshot().figures.find((x) => x.id === kid.id).pose;
+      if (snapPose.age !== 14) throw new Error('Child: snapshot lost the age');
+      const outfit0 = M.outfitKey;
+      await M.setOutfit('suit');
+      kid = M.getFigure(kid.id);
+      if (kid.modelKey !== 'child_male' || kid.outfitKey !== 'none' || kid.material.userData.studioUniforms.uShowGarment.value !== 1) {
+        throw new Error(`Child: outfit changed it to ${kid.modelKey} / ${kid.outfitKey}`);
+      }
+      await M.setOutfit(outfit0);
+      M.removeFigure(kid.id);
+      if (M.figures.length !== nBefore) throw new Error('Child: figure not removed');
+
+      // bust: the apex region moves forward, rest skin stays identity, reset is exact
+      const fig = figClean;
+      M.resetFigurePose(fig);
+      const P = fig.skinnedMesh.geometry.attributes.position;
+      const pos0 = Float32Array.from(P.array);
+      const t1 = performance.now();
+      M.setFigureProportions(fig, { bust: 1.5 });
+      v1016.bustMs = Math.round(performance.now() - t1);
+      const B = fig._prop0.bust;
+      let dz = 0, nB = 0;
+      for (let i = 0; i < B.f.length; i++) if (B.f[i] > 0.8) { dz += P.array[i * 3 + 2] - pos0[i * 3 + 2]; nB++; }
+      v1016.bustApexForwardCm = nB ? +((dz / nB) * 100).toFixed(2) : 0;
+      if (!(v1016.bustApexForwardCm > 0.8 && v1016.bustApexForwardCm < 4)) throw new Error(`Bust: apex moved ${v1016.bustApexForwardCm} cm`);
+      if (M.measureMaxEdgeStretch(fig).maxStretchMeters > 1e-4) throw new Error('Bust: rest skin is not identity');
+      M.setFigureProportions(fig, {});
+      let maxDiff = 0;
+      for (let i = 0; i < P.array.length; i++) maxDiff = Math.max(maxDiff, Math.abs(P.array[i] - pos0[i]));
+      if (maxDiff > 0) throw new Error(`Bust: reset left the mesh ${maxDiff} m off`);
+      M.setActiveFigure(fig.id);
+    }
+
     ctx.mannequinMgr.resetFigurePose(figClean);
     ctx.joints.clearSelection();
     ctx.studioScene.update();
@@ -3566,7 +3639,7 @@ async function runSelfTest(ctx) {
     resultEl.dataset.status = 'PASS';
     resultEl.textContent = JSON.stringify({
       status: 'PASS',
-      modelsTested: 8,
+      modelsTested: 10,
       bones: 59,
       anatTargets: Object.keys(morphDict).length,
       elbowCorrective: Number(bicepL.toFixed(3)),
@@ -3598,6 +3671,7 @@ async function runSelfTest(ctx) {
       ...v1013,
       ...v1014,
       ...v1015,
+      ...v1016,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';

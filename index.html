@@ -431,6 +431,14 @@
                   <span>精雕女性</span>
                   <span class="card-sub">1.66m · Blender CC0 手雕解剖</span>
                 </button>
+                <button class="card-btn" data-model="child_male">
+                  <span>男孩</span>
+                  <span class="card-sub">3–14 岁可调 · MakeHuman CC0</span>
+                </button>
+                <button class="card-btn" data-model="child_female">
+                  <span>女孩</span>
+                  <span class="card-sub">3–14 岁可调 · MakeHuman CC0</span>
+                </button>
                 <details class="fold legacy-models-group">
                   <summary>旧版模型归档 (MakeHuman)</summary>
                   <div class="grid-2">
@@ -491,10 +499,15 @@
                   <span class="card-sub">男穿西装 · 女穿学院制服</span>
                 </button>
               </div>
+              <div id="outfit-child-note" class="card-sub hint" style="display:none;">儿童模型没有做服装，换装时保持绘制的短裤 / 上衣。</div>
             </section>
 
             <section class="panel-section">
               <div class="section-label">体型（当前人偶）</div>
+              <div class="slider-row" id="age-row" style="display:none;" title="按 MakeHuman 年龄形变 + WHO 身高中位数重建儿童体型；松开滑杆后生效，姿势保留">
+                <div class="slider-head"><span>年龄</span><span id="val-age">8 岁</span></div>
+                <input type="range" id="rng-age" min="3" max="14" step="1" value="8" />
+              </div>
               <div class="slider-row">
                 <div class="slider-head"><span>整体身高缩放</span><span id="val-scale">100%</span></div>
                 <input type="range" id="rng-scale" min="0.82" max="1.18" step="0.01" value="1" />
@@ -504,7 +517,7 @@
                 <input type="range" id="rng-head-scale" min="0.82" max="1.25" step="0.01" value="1" />
               </div>
               <div class="prop-sliders" id="prop-sliders"></div>
-              <button class="mini-btn" id="btn-prop-reset" type="button" title="腿长、臂长、躯干、脖子、肩宽恢复为模型原始比例">比例复位</button>
+              <button class="mini-btn" id="btn-prop-reset" type="button" title="腿长、臂长、躯干、脖子、肩宽、胸围恢复为模型原始比例">比例复位</button>
             </section>
 
             <details class="fold">

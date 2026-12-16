@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { EXTRA_LIGHT_TYPES, MAX_EXTRA_LIGHTS } from './lighting.js';
 import { StudioScene } from './scene.js';
 import { HANDLE_DEFS, FINGER_HANDLE_DEFS, decomposeSwingTwistY, composeSwingTwistY } from './joints.js';
-import { MODEL_CATALOG, modelKeyFor, PROPORTION_KEYS, defaultProportions } from './mannequin.js';
+import { MODEL_CATALOG, modelKeyFor, PROPORTION_KEYS, defaultProportions, CHILD_DEFAULT_AGE } from './mannequin.js';
 import { PROP_CATALOG, PROP_COLORS, PROP_GROUPS } from './props.js';
 import {
   POSE_CATEGORIES,
@@ -1735,7 +1735,28 @@ export class StudioUI {
       this.mannequinMgr.setHeadScale(this.mannequinMgr.getActiveFigure(), s);
     });
     rngHead.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+
+    // v10.16 child age: rebuilds the figure (rest pose depends on age), so it applies on release
+    const rngAge = document.getElementById('rng-age');
+    rngAge?.addEventListener('input', () => {
+      document.getElementById('val-age').textContent = this._ageLabel(this.mannequinMgr.getActiveFigure(), Number(rngAge.value));
+    });
+    rngAge?.addEventListener('change', async () => {
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (!fig || !fig.isChild) return;
+      const grounded = Math.abs(this._figureMinY(fig)) < 0.01;
+      const next = await this.mannequinMgr.setFigureAge(fig, Number(rngAge.value));
+      if (grounded && next) this.mannequinMgr.snapFeetToGround(next);
+      this.joints.deselectJoint();
+      this.syncGenderButtons();
+      this.history.push(this.captureSnapshot());
+    });
     this._initProportionSliders();
+  }
+
+  _ageLabel(fig, age) {
+    const h = fig?.skinnedMesh?.userData?.ageRig?.ages?.[String(age)]?.height;
+    return h ? `${age} 岁 · 身高 ${h.toFixed(2)} m` : `${age} 岁`;
   }
 
   /** v10.8 bone lengths: one slider per PROPORTION_KEYS entry (rest pose is rebaked, see setFigureProportions). */
@@ -1900,11 +1921,24 @@ export class StudioUI {
     document.getElementById('val-scale').textContent = `${Math.round(fig.scale * 100)}%`;
     document.getElementById('rng-head-scale').value = fig.headScale;
     document.getElementById('val-head-scale').textContent = `${Math.round(fig.headScale * 100)}%`;
+    const ageRow = document.getElementById('age-row');
+    if (ageRow) {
+      ageRow.style.display = fig.isChild ? '' : 'none';
+      if (fig.isChild) {
+        const a = fig.age ?? CHILD_DEFAULT_AGE;
+        document.getElementById('rng-age').value = a;
+        document.getElementById('val-age').textContent = this._ageLabel(fig, a);
+      }
+    }
+    const childNote = document.getElementById('outfit-child-note');
+    if (childNote) childNote.style.display = fig.isChild ? '' : 'none';
     if (this._propInputs) {
       const pr = fig.proportions || defaultProportions();
       for (const [k, { rng, val }] of Object.entries(this._propInputs)) {
         rng.value = pr[k] ?? 1;
         val.textContent = `${Math.round((pr[k] ?? 1) * 100)}%`;
+        // v10.16: the bust slider is for adult figures only
+        if (PROPORTION_KEYS[k].adultOnly) rng.closest('.slider-row').style.display = fig.isChild ? 'none' : '';
       }
     }
 

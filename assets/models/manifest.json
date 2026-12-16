@@ -232,6 +232,50 @@
         "r": 38.77
       },
       "skinning": "dqs+deltamush-correctives"
+    },
+    "child_male": {
+      "file": "child_male.glb",
+      "vertices": 56380,
+      "triangles": 108144,
+      "bones": 59,
+      "ages": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14
+      ],
+      "refAge": 8,
+      "heightMeters": 1.273
+    },
+    "child_female": {
+      "file": "child_female.glb",
+      "vertices": 56380,
+      "triangles": 108144,
+      "bones": 59,
+      "ages": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14
+      ],
+      "refAge": 8,
+      "heightMeters": 1.266
     }
   },
   "cameraDefault": {

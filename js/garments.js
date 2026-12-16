@@ -36,6 +36,9 @@ export const OUTFITS = {
   },
 };
 
+/** v10.16: base models without modelled outfits (children keep their painted shorts / top). */
+export const NO_OUTFIT_MODELS = new Set(['child_male', 'child_female']);
+
 const OUTFIT_ALIASES = {
   dress: 'uniform',
   tank_shorts: 'tee_shorts',
@@ -55,7 +58,7 @@ export function resolveClothedModelKey(fig, outfitKey) {
   const resolved = resolveOutfit(fig, outfitKey);
   const fallbackBase = fig.gender === 'female' ? 'studio_female' : 'studio_male';
   const baseKey = fig.baseModelKey || fallbackBase;
-  if (resolved === 'none') return baseKey;
+  if (resolved === 'none' || NO_OUTFIT_MODELS.has(baseKey)) return baseKey;
   const spec = OUTFITS[resolved];
   if (!spec) return baseKey;
   return fig.gender === 'female' ? spec.femaleModel : spec.maleModel;
