@@ -3889,6 +3889,21 @@ async function runSelfTest(ctx) {
         v1019.exactBakeChestErrMm = +(worst * 1000).toFixed(1);
         if (!(worst < 0.005)) throw new Error(`Exact CPU skinning off by ${v1019.exactBakeChestErrMm} mm on the chest (seated)`);
       }
+      // v10.20 按重力放稳：躺 / 席地预设套用后已经稳（再算一次几乎不用转），站姿、椅子坐不会被放倒
+      {
+        const { computeSettle } = await import('./settle.js');
+        let worstResid = 0;
+        for (const id of ['supine_rest', 'side_sleep', 'cross_legged', 'lie_side_curl', 'floor_mermaid', 'prone_props']) {
+          applyPosePreset(M, fig, id, ctx.joints);
+          if (!(fig._settle && fig._settle.supported)) throw new Error(`${id}: settle did not find a stable rest`);
+          worstResid = Math.max(worstResid, computeSettle(M, fig).angle);
+        }
+        v1019.settleResidualDeg = +((worstResid * 180) / Math.PI).toFixed(2);
+        if (worstResid > (0.5 * Math.PI) / 180) throw new Error(`Settled presets still tip by ${v1019.settleResidualDeg} deg`);
+        fig._settle = null;
+        applyPosePreset(M, fig, 'seated', ctx.joints);
+        if (fig._settle) throw new Error('chair sit was settled onto the floor');
+      }
       // 姿势卡片：缩略图集 8 × 10，最后一张能取到
       const card = [...document.querySelectorAll('#pose-preset-grid [data-pose-id], #pose-preset-grid .thumb-card')].pop();
       if (card && !/poses_atlas\.webp/.test(card.style.backgroundImage)) throw new Error('Pose atlas sprite missing');

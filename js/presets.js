@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { composeSwingTwistY, getLimitForBone } from './joints.js';
+import { settleOnGround, wantsSettle } from './settle.js';
 
 export const POSE_CATEGORIES = [
   { id: 'all', name: '全部' },
@@ -2178,6 +2179,8 @@ export function applyPosePreset(mannequinMgr, fig, presetId, jointCtrl = null) {
     fig.rootGroup.updateMatrixWorld(true);
   } else {
     mannequinMgr.snapFeetToGround(fig);
+    // v10.20 躺、席地坐：按重力放稳，而不是只让最低点（常常是脚后跟）着地
+    if (wantsSettle(fig, preset)) settleOnGround(mannequinMgr, fig);
   }
 }
 
@@ -2231,6 +2234,8 @@ export function blendPosePreset(mannequinMgr, fig, presetId, blendWeight, basePo
   if (preset.pelvisY && preset.pelvisY > 0.05) {
     fig.rootGroup.position.y += preset.pelvisY * Math.min(1.1, w);
     fig.rootGroup.updateMatrixWorld(true);
+  } else if (w > 0.01 && wantsSettle(fig, preset)) {
+    settleOnGround(mannequinMgr, fig, { amount: Math.min(1, w) });
   }
 }
 
