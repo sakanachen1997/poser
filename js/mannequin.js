@@ -85,6 +85,13 @@ export const MATERIAL_MODES = {
  * transforms instead, so limbs keep their thickness while bending and twisting.
  * uDQSBlend mixes LBS (0) -> DQS (1) and is shared by every figure.
  */
+/**
+ * v10.20: CPU skinning (_bakeFigureMeshCPU) builds the bone quaternions with the same convention as the GPU.
+ * The old convention gave the inverse rotation (up to ~2.5 cm off once the torso rotates). `?legacyskin=1`
+ * switches back for comparison.
+ */
+export const SKIN_OPTIONS = { exactCPU: true };
+
 export const SKINNING_UNIFORMS = { uDQSBlend: { value: 1.0 } };
 
 /** Sculpt detail (baked normal map + cavity) strength, shared by every figure. */
@@ -5238,12 +5245,12 @@ export class MannequinManager {
 
   /**
    * Evaluate CPU morph-target + bulge-clamped DQS/LBS vertex positions and normals in mesh space
-   * (DQS_SKINBASE / DQS_SKINNING / DQS_SKINNORMAL). `exact: true` builds the bone quaternions with the same convention as
-   * writeBoneDQs / the shader, so the result matches what is drawn. The default keeps the old convention
-   * (it yields the conjugate rotation; the bulge clamp turns that into an offset of up to 2.5 cm once the
-   * torso rotates, e.g. sitting or lying) because pose grounding and the selftest thresholds were tuned on it.
+   * (DQS_SKINBASE / DQS_SKINNING / DQS_SKINNORMAL). `exact: true` (default, SKIN_OPTIONS.exactCPU) builds the
+   * bone quaternions with the same convention as writeBoneDQs / the shader, so the result matches what is
+   * drawn. `exact: false` is the pre-v10.20 convention: it yields the conjugate rotation, which the bulge clamp
+   * turns into an offset of up to 2.5 cm once the torso rotates (sitting, lying).
    */
-  _bakeFigureMeshCPU(fig, { exact = false } = {}) {
+  _bakeFigureMeshCPU(fig, { exact = SKIN_OPTIONS.exactCPU } = {}) {
     fig.rootGroup.updateMatrixWorld(true);
     const mesh = fig.skinnedMesh;
     const g = mesh.geometry;

@@ -1727,6 +1727,7 @@ OrbitControls 本来就把双指映射成缩放 + 平移，但只在两根手指
 
 ### 61.3 CPU 蒙皮与显示不一致（修正）
 - `_bakeFigureMeshCPU` 从骨骼矩阵求四元数时符号约定与 GPU（`writeBoneDQs` / 着色器）相反，得到的是逆旋转；凸起限幅把误差压成最多约 2.5 cm 的整体偏移。躯干一转动（坐、躺）CPU 结果就和屏幕上的人体错开，风衣在胸口、腹部被穿透。
-- 新增 `_bakeFigureMeshCPU(fig, { exact: true })`，与 GPU 一致（坐姿胸口误差 0.01 mm，旧约定 25 mm）；布料模拟用它。
-- 默认仍是旧约定：姿势贴地、`supine_rest` 等 selftest 阈值是在旧结果上调出来的，直接改默认会让平躺姿势离地 7.2 cm。要不要全局改过来、重新调贴地，另行决定。
+- 现在默认与 GPU 一致（坐姿胸口误差 0.01 mm，旧约定 25 mm）。`?legacyskin=1` 切回旧约定，用来对比。
+- 受影响的只有用 CPU 烘焙的功能：OBJ 导出、姿势库 / 预设缩略图、皮肤拉伸测量、selftest 的落地检查、布料模拟。贴地（`snapFeetToGround`）、坐上椅子、接触工具用 three.js 自己的蒙皮，不受影响，屏幕上的姿势不会变。
+- selftest 落地检查：旧约定把躺姿的「躯干离最低点」量小了。按 three.js 蒙皮实测，`supine_rest` 7.9 cm、`side_sleep` 6.6 cm（旧约定量出 5.9 / 5.0），屏幕上本来就这样，只是以前没被查出来；修正后 `supine_rest` 超过阈值，selftest 报 FAIL。需要另外调这两个姿势。
 - selftest 新增 `exactBakeChestErrMm`（坐姿胸口，应 < 5 mm）。

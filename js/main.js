@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { StudioScene } from './scene.js';
 import { StudioLighting } from './lighting.js';
 import { ViewCube } from './viewcube.js';
-import { MannequinManager, DEFAULT_MODEL, modelKeyFor, MODEL_CATALOG, patchShaderForDQS } from './mannequin.js';
+import { MannequinManager, DEFAULT_MODEL, modelKeyFor, MODEL_CATALOG, patchShaderForDQS, SKIN_OPTIONS } from './mannequin.js';
 import { JointController, composeSwingTwistY, decomposeSwingTwistY, hipJCSFromST } from './joints.js';
 import { PropManager, PROP_CATALOG } from './props.js';
 import { HistoryManager } from './history.js';
@@ -449,6 +449,11 @@ async function bootstrap() {
   };
 
   const params = new URLSearchParams(window.location.search);
+  // ?legacyskin=1 -> pre-v10.20 CPU skinning (A/B check of the quaternion fix, see PLAN 61.3)
+  if (params.get('legacyskin') === '1') {
+    SKIN_OPTIONS.exactCPU = false;
+    console.info('[PoseStudio] legacy CPU skinning (?legacyskin=1)');
+  }
   const initModelParam = params.get('model');
   const initGenderParam = params.get('gender');
   const initModel = initModelParam || (initGenderParam === 'female' ? 'studio_female' : DEFAULT_MODEL);
