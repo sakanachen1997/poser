@@ -402,8 +402,11 @@ async function bootstrap() {
         ui.syncJointBar();
       }
     },
-    onTransform: () => {
-      if (ui) ui.syncJointBar();
+    onTransform: (what) => {
+      if (ui) {
+        ui.syncJointBar();
+        if (what === '__prop__') ui.syncPropSizeControls();
+      }
     },
     onCommit: () => {
       history.push(captureSnapshot());
@@ -3911,6 +3914,60 @@ async function runSelfTest(ctx) {
       M.snapFeetToGround(fig);
     }
 
+    // ---- v10.21：道具长宽高独立调节
+    const v1021 = {};
+    {
+      const P = ctx.propMgr;
+      const M = ctx.mannequinMgr;
+      const fig = M.figures[0];
+      const keep = P.exportSnapshot();
+      // 家具：改高，底面留在原处；尺寸 = 原始尺寸 × 比例
+      const chair = P.addProp('wooden_chair', { position: [1.5, 0, 0] });
+      P.snapPropToGround(chair.id);
+      const base = P.getPropBaseSize('wooden_chair');
+      P.setPropScale(chair.id, 1.5, 0.6, 2);
+      chair.mesh.updateMatrixWorld(true);
+      const cb = new THREE.Box3().setFromObject(chair.mesh);
+      const size = P.getPropSize(chair.id);
+      v1021.propSizeErrMm = +(Math.max(
+        Math.abs(size.x - base.x * 1.5), Math.abs(size.y - base.y * 0.6), Math.abs(size.z - base.z * 2),
+        Math.abs(cb.max.y - cb.min.y - base.y * 0.6)) * 1000).toFixed(3);
+      v1021.propScaledFloorMm = +(Math.abs(cb.min.y) * 1000).toFixed(3);
+      if (v1021.propSizeErrMm > 0.5 || v1021.propScaledFloorMm > 0.5) throw new Error(`Prop size: err ${v1021.propSizeErrMm} mm, floor ${v1021.propScaledFloorMm} mm`);
+      // 手持：长宽高不同的剑仍按握法朝向、真实尺寸，人偶整体缩放也不改道具尺寸
+      M.resetFigurePose(fig);
+      const sword = P.addProp('longsword');
+      P.attachPropToHand(sword.id, fig, 'r');
+      const qRef = sword.mesh.quaternion.clone();
+      P.setPropScale(sword.id, 1.4, 0.8, 1.2);
+      M.setFigureScale(fig, 1.15);
+      fig.rootGroup.updateMatrixWorld(true);
+      P.updateAttachedProps(M);
+      const ws = new THREE.Vector3();
+      const wq = new THREE.Quaternion();
+      sword.mesh.matrixWorld.decompose(new THREE.Vector3(), wq, ws);
+      v1021.heldPropScaleErr = +Math.max(Math.abs(ws.x - 1.4), Math.abs(ws.y - 0.8), Math.abs(ws.z - 1.2)).toExponential(2);
+      v1021.heldPropTurnDeg = +((qRef.angleTo(wq) * 180) / Math.PI).toFixed(3);
+      M.setFigureScale(fig, 1);
+      fig.rootGroup.updateMatrixWorld(true);
+      if (v1021.heldPropScaleErr > 1e-4 || v1021.heldPropTurnDeg > 0.05) throw new Error(`Held prop scale ${v1021.heldPropScaleErr}, turn ${v1021.heldPropTurnDeg} deg`);
+      // 快照往返保留三轴比例
+      const snap = P.exportSnapshot();
+      P.applySnapshot(snap, M);
+      const back = P.getProp(chair.id).mesh.scale.toArray();
+      if (Math.abs(back[0] - 1.5) + Math.abs(back[1] - 0.6) + Math.abs(back[2] - 2) > 1e-3) throw new Error(`Prop scale lost in snapshot: ${back}`);
+      // 面板：长 / 宽按原始尺寸较长 / 较短的水平轴
+      P.applySnapshot(keep, M);
+      const sofa = P.addProp('lounge_sofa');
+      ctx.joints.selectProp(sofa.id);
+      ctx.ui.syncPropsPanel();
+      const longRow = document.querySelector('.prop-size-row[data-dim="long"]');
+      v1021.sofaLongAxis = longRow?.dataset.axis;
+      if (v1021.sofaLongAxis !== 'x') throw new Error(`Sofa 长 row points at ${v1021.sofaLongAxis}`);
+      P.applySnapshot(keep, M);
+      ctx.joints.clearSelection();
+    }
+
     ctx.mannequinMgr.resetFigurePose(figClean);
     ctx.joints.clearSelection();
     ctx.studioScene.update();
@@ -3960,6 +4017,7 @@ async function runSelfTest(ctx) {
       ...v1017,
       ...v1018,
       ...v1019,
+      ...v1021,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';

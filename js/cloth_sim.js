@@ -325,7 +325,7 @@ export function poseSignature(mgr, propMgr, fig) {
   const p = mgr.exportFigurePose(fig);
   const props = (propMgr?.props || []).filter((q) => q.visible && !q.attachTo).map((q) => [
     q.typeKey, ...q.mesh.position.toArray().map((x) => x.toFixed(3)), q.mesh.rotation.y.toFixed(3),
-    q.mesh.scale.x.toFixed(3),
+    ...q.mesh.scale.toArray().map((x) => x.toFixed(3)),
   ]);
   return JSON.stringify([p.modelKey, p.rootPos.map((x) => x.toFixed(3)), p.rootRotY, p.scale, p.deltas, p.pelvisOffset, props]);
 }

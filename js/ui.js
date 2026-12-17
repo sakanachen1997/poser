@@ -2637,6 +2637,7 @@ export class StudioUI {
       this.propMgr.snapPropToGround(prop.id);
       this.history.push(this.captureSnapshot());
     });
+    this._bindPropSizeControls();
     document.getElementById('btn-prop-vis')?.addEventListener('click', () => {
       const prop = this.propMgr?.getSelectedProp();
       if (!prop) return;
@@ -2650,6 +2651,91 @@ export class StudioUI {
       this.syncPropsPanel();
       this.history.push(this.captureSnapshot());
     });
+  }
+
+  // v10.21 道具长宽高：滑杆是 log2(比例)（1/10 – 10 倍），数字框是厘米（可输入更大 / 更小，限 2% – 50 倍）
+  _bindPropSizeControls() {
+    const root = document.getElementById('prop-size');
+    if (!root) return;
+    const lock = document.getElementById('chk-prop-size-lock');
+    const AX = ['x', 'y', 'z'];
+
+    // Set one axis to `scale`; with 等比 on, the other two follow by the same factor.
+    const applyAxis = (axis, scale) => {
+      const prop = this.propMgr?.getSelectedProp();
+      if (!prop || !(scale > 0)) return false;
+      const cur = prop.mesh.scale;
+      const next = { x: cur.x, y: cur.y, z: cur.z };
+      if (lock?.checked) {
+        const k = scale / (cur[axis] || 1);
+        for (const a of AX) next[a] = cur[a] * k;
+      } else {
+        next[axis] = scale;
+      }
+      this.propMgr.setPropScale(prop.id, next.x, next.y, next.z);
+      if (prop.attachTo) this.propMgr.updateAttachedProps(this.mannequinMgr);
+      this.syncPropSizeControls();
+      return true;
+    };
+
+    // row.dataset.axis is re-pointed per prop type by syncPropSizeControls, so read it at event time
+    for (const row of root.querySelectorAll('.prop-size-row')) {
+      const rng = row.querySelector('.prop-size-rng');
+      const num = row.querySelector('.prop-size-num');
+      rng.addEventListener('input', () => applyAxis(row.dataset.axis, 2 ** Number(rng.value)));
+      rng.addEventListener('change', () => this.history.push(this.captureSnapshot()));
+      // numbers apply on Enter / blur so that typing "1", "12", "120" does not jump the prop around
+      num.addEventListener('change', () => {
+        const prop = this.propMgr?.getSelectedProp();
+        const cm = Number(num.value);
+        if (!prop || !(cm > 0)) {
+          this.syncPropSizeControls();
+          return;
+        }
+        const axis = row.dataset.axis;
+        const base = this.propMgr.getPropBaseSize(prop.typeKey)[axis] * 100;
+        if (applyAxis(axis, cm / Math.max(base, 1e-4))) this.history.push(this.captureSnapshot());
+      });
+      num.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') num.blur();
+      });
+    }
+    document.getElementById('btn-prop-size-reset')?.addEventListener('click', () => {
+      const prop = this.propMgr?.getSelectedProp();
+      if (!prop) return;
+      this.propMgr.setPropScale(prop.id, 1, 1, 1);
+      if (prop.attachTo) this.propMgr.updateAttachedProps(this.mannequinMgr);
+      this.syncPropSizeControls();
+      this.history.push(this.captureSnapshot());
+    });
+  }
+
+  syncPropSizeControls() {
+    const root = document.getElementById('prop-size');
+    const prop = this.propMgr?.getSelectedProp();
+    if (!root || !prop) return;
+    const base = this.propMgr.getPropBaseSize(prop.typeKey);
+    const s = prop.mesh.scale;
+    // 高 = the prop's own up axis (Y); 长 / 宽 = its longer / shorter horizontal axis in the catalogue
+    // size (a sofa's 长 runs left-right, a chair's front-back, a sword's along the blade). Decided
+    // from the catalogue size, not the current one, so rows never swap while dragging.
+    const longAxis = base.x > base.z ? 'x' : 'z';
+    const dimAxis = { long: longAxis, wide: longAxis === 'x' ? 'z' : 'x', high: 'y' };
+    for (const row of root.querySelectorAll('.prop-size-row')) {
+      const axis = dimAxis[row.dataset.dim];
+      row.dataset.axis = axis;
+      const k = Math.abs(s[axis]);
+      const rng = row.querySelector('.prop-size-rng');
+      const num = row.querySelector('.prop-size-num');
+      rng.value = String(Math.log2(k));
+      if (document.activeElement !== num) {
+        const cm = base[axis] * k * 100;
+        num.value = cm >= 100 ? cm.toFixed(0) : cm >= 10 ? cm.toFixed(1) : cm.toFixed(2);
+      }
+    }
+    const pct = (a) => `${Math.round(Math.abs(s[a]) * 100)}%`;
+    const pctEl = document.getElementById('prop-size-pct');
+    if (pctEl) pctEl.textContent = `长 ${pct(dimAxis.long)} · 宽 ${pct(dimAxis.wide)} · 高 ${pct('y')}`;
   }
 
   syncPropsPanel() {
@@ -2720,6 +2806,7 @@ export class StudioUI {
     document.querySelectorAll('#prop-color-grid [data-prop-color]').forEach((b) => {
       b.classList.toggle('active', b.dataset.propColor === sel.colorKey);
     });
+    this.syncPropSizeControls();
   }
 
   _bindLightingTab() {

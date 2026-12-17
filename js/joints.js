@@ -424,7 +424,10 @@ export class JointController {
       }
       if (this.selectionMode === 'prop') {
         const prop = this.propMgr?.getSelectedProp();
-        if (prop) prop.mesh.updateMatrixWorld(true);
+        if (prop) {
+          if (this.transformControls.mode === 'scale') this.propMgr.sanitizePropScale(prop.id);
+          prop.mesh.updateMatrixWorld(true);
+        }
         if (this.onTransform) this.onTransform('__prop__');
         return;
       }
