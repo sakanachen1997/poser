@@ -85,6 +85,13 @@ export const MATERIAL_MODES = {
  * transforms instead, so limbs keep their thickness while bending and twisting.
  * uDQSBlend mixes LBS (0) -> DQS (1) and is shared by every figure.
  */
+/**
+ * v10.20: CPU skinning (_bakeFigureMeshCPU) builds the bone quaternions with the same convention as the GPU.
+ * The old convention gave the inverse rotation (up to ~2.5 cm off once the torso rotates). `?legacyskin=1`
+ * switches back for comparison.
+ */
+export const SKIN_OPTIONS = { exactCPU: true };
+
 export const SKINNING_UNIFORMS = { uDQSBlend: { value: 1.0 } };
 
 /** Sculpt detail (baked normal map + cavity) strength, shared by every figure. */
@@ -5237,10 +5244,13 @@ export class MannequinManager {
   }
 
   /**
-   * Evaluate exact CPU morph-target + bulge-clamped DQS/LBS vertex positions and normals in
-   * mesh space, matching DQS_SKINBASE / DQS_SKINNING / DQS_SKINNORMAL bit-for-bit.
+   * Evaluate CPU morph-target + bulge-clamped DQS/LBS vertex positions and normals in mesh space
+   * (DQS_SKINBASE / DQS_SKINNING / DQS_SKINNORMAL). `exact: true` (default, SKIN_OPTIONS.exactCPU) builds the
+   * bone quaternions with the same convention as writeBoneDQs / the shader, so the result matches what is
+   * drawn. `exact: false` is the pre-v10.20 convention: it yields the conjugate rotation, which the bulge clamp
+   * turns into an offset of up to 2.5 cm once the torso rotates (sitting, lying).
    */
-  _bakeFigureMeshCPU(fig) {
+  _bakeFigureMeshCPU(fig, { exact = SKIN_OPTIONS.exactCPU } = {}) {
     fig.rootGroup.updateMatrixWorld(true);
     const mesh = fig.skinnedMesh;
     const g = mesh.geometry;
@@ -5300,7 +5310,22 @@ export class MannequinManager {
       const r02 = m02 / sc, r12 = m12 / sc, r22 = m22 / sc;
       const tr = r00 + r11 + r22;
       let qx, qy, qz, qw;
-      if (tr > 0) {
+      if (exact) {
+        // rAB = row A, column B: the same convention as writeBoneDQs / the shader
+        if (tr > 0) {
+          const s = Math.sqrt(tr + 1) * 2;
+          qx = (r21 - r12) / s; qy = (r02 - r20) / s; qz = (r10 - r01) / s; qw = 0.25 * s;
+        } else if (r00 > r11 && r00 > r22) {
+          const s = Math.sqrt(1 + r00 - r11 - r22) * 2;
+          qx = 0.25 * s; qy = (r10 + r01) / s; qz = (r20 + r02) / s; qw = (r21 - r12) / s;
+        } else if (r11 > r22) {
+          const s = Math.sqrt(1 + r11 - r00 - r22) * 2;
+          qx = (r10 + r01) / s; qy = 0.25 * s; qz = (r21 + r12) / s; qw = (r02 - r20) / s;
+        } else {
+          const s = Math.sqrt(1 + r22 - r00 - r11) * 2;
+          qx = (r20 + r02) / s; qy = (r21 + r12) / s; qz = 0.25 * s; qw = (r10 - r01) / s;
+        }
+      } else if (tr > 0) {
         const s = Math.sqrt(tr + 1) * 2;
         qx = (r12 - r21) / s; qy = (r20 - r02) / s; qz = (r01 - r10) / s; qw = 0.25 * s;
       } else if (r00 > r11 && r00 > r22) {
