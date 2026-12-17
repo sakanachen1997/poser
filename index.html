@@ -694,6 +694,31 @@
                   <button class="mini-btn ico-tile" id="btn-prop-scale" title="缩放"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l6.5-6.5M4 20v-5.2M4 20h5.2M20 4l-6.5 6.5M20 4v5.2M20 4h-5.2"/></svg><span class="lbl">缩放</span></button>
                   <button class="mini-btn ico-tile" id="btn-prop-ground" title="贴地"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v10.5"/><path d="m8 10 4 4 4-4"/><path d="M4 18.5h16"/><path d="m6 21.5 1.5-3m3.5 3 1.5-3m3.5 3 1.5-3"/></svg><span class="lbl">贴地</span></button>
                 </div>
+                <div class="prop-size" id="prop-size">
+                  <div class="slider-head">
+                    <span>尺寸（长 · 宽 · 高）</span>
+                    <label class="prop-size-lock" title="勾选后改任意一项，另外两项按同样比例一起变"><input type="checkbox" id="chk-prop-size-lock" />等比</label>
+                  </div>
+                  <div class="prop-size-row" data-axis="z" data-dim="long">
+                    <span class="prop-size-name">长</span>
+                    <input type="range" class="prop-size-rng" min="-3.32" max="3.32" step="0.01" value="0" aria-label="长比例" />
+                    <input type="number" class="prop-size-num" min="0.1" step="0.5" aria-label="长，厘米" /><span class="prop-size-unit">cm</span>
+                  </div>
+                  <div class="prop-size-row" data-axis="x" data-dim="wide">
+                    <span class="prop-size-name">宽</span>
+                    <input type="range" class="prop-size-rng" min="-3.32" max="3.32" step="0.01" value="0" aria-label="宽比例" />
+                    <input type="number" class="prop-size-num" min="0.1" step="0.5" aria-label="宽，厘米" /><span class="prop-size-unit">cm</span>
+                  </div>
+                  <div class="prop-size-row" data-axis="y" data-dim="high">
+                    <span class="prop-size-name">高</span>
+                    <input type="range" class="prop-size-rng" min="-3.32" max="3.32" step="0.01" value="0" aria-label="高比例" />
+                    <input type="number" class="prop-size-num" min="0.1" step="0.5" aria-label="高，厘米" /><span class="prop-size-unit">cm</span>
+                  </div>
+                  <div class="prop-size-foot">
+                    <span class="card-sub" id="prop-size-pct">100% · 100% · 100%</span>
+                    <button class="mini-btn" type="button" id="btn-prop-size-reset" title="长宽高恢复为道具库里的原始尺寸">恢复原尺寸</button>
+                  </div>
+                </div>
                 <button class="mini-btn btn-pad ico-inline" id="btn-prop-sit" style="display:none;" title="让当前人偶坐到这件道具上：朝向跟随道具正面，臀部落在坐面上"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3.5v9.5h10.5"/><path d="M7 13v7.5M17.5 13v7.5M7 17h10.5"/></svg><span class="lbl">让当前人偶坐上来</span></button>
                 <div class="grid-4" id="prop-color-grid"></div>
                 <div class="grid-2">

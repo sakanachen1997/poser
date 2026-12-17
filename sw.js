@@ -3,12 +3,12 @@
  *
  * 只在 GitHub Pages 等 HTTPS 网站上注册（本机 start.bat 不注册，免得开发时拿到旧文件）。
  * tools/publish_pages.py 发布时：
- *   - 把下面的 797df658cc16 换成提交号（sw.js 内容一变，浏览器才会安装新版本）；
+ *   - 把下面的 a33a28c10d2f 换成提交号（sw.js 内容一变，浏览器才会安装新版本）；
  *   - 生成 sw-manifest.json：{ build, files: { "js/ui.js": ["<git blob sha1>", 字节数], ... } }。
  * 缓存键 = 文件地址 + "?v=<sha1>"，所以每个文件单独有版本：发布新版只重新下载改过的文件。
  * 存进缓存前按 git 的算法（sha1("blob <size>\0" + 内容)）核对内容，CDN 给了旧文件就不缓存。
  */
-const BUILD = '797df658cc16';
+const BUILD = 'a33a28c10d2f';
 const CACHE = 'posestudio-files';
 const META = 'posestudio-meta';
 const SCOPE = self.registration.scope; // 以 / 结尾，例如 https://xxx.github.io/poser/

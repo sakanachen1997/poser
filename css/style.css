@@ -975,6 +975,67 @@ kbd {
   gap: 8px;
 }
 
+/* v10.21 道具长宽高 */
+.prop-size {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.prop-size-lock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  color: #dce5f4 !important;
+}
+
+.prop-size-lock input {
+  accent-color: var(--accent-cyan);
+  width: 14px;
+  height: 14px;
+  margin: 0;
+}
+
+.prop-size-row {
+  display: grid;
+  grid-template-columns: 1.6em 1fr 4.6em 1.6em;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #dce5f4;
+}
+
+.prop-size-num {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 3px 4px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(0, 0, 0, 0.25);
+  color: #eef3fb;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.prop-size-num:focus {
+  outline: none;
+  border-color: var(--accent-cyan);
+}
+
+.prop-size-unit {
+  color: var(--hud-muted);
+  font-size: 11px;
+}
+
+.prop-size-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .slider-head {
   display: flex;
   justify-content: space-between;

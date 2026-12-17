@@ -579,6 +579,10 @@ export const PROP_CATALOG = {
 };
 
 export class PropManager {
+  // per-axis scale range for 长 / 宽 / 高 (2 % – 50× of the catalogue size)
+  static MIN_SCALE = 0.02;
+  static MAX_SCALE = 50;
+
   constructor(studioScene) {
     this.studioScene = studioScene;
     this.scene = studioScene.scene;
@@ -757,12 +761,13 @@ export class PropManager {
       THREE.MathUtils.degToRad(rotDeg[2])
     );
     this._tmpQuat.setFromEuler(this._tmpEuler);
-    this._tmpScale.copy(prop.mesh.scale);
+    // Grip frame without the prop's own scale: reading a rotation out of a scaled matrix gives a
+    // non-unit quaternion (wrong size and, for 长 ≠ 宽 ≠ 高, a skewed orientation). mesh.scale is
+    // left as it is and applied in the prop's own axes.
+    this._tmpScale.set(1, 1, 1);
     this._tmpMat.compose(this._tmpPos, this._tmpQuat, this._tmpScale);
     this._tmpMat.premultiply(bone.matrixWorld);
-
-    prop.mesh.position.setFromMatrixPosition(this._tmpMat);
-    prop.mesh.quaternion.setFromRotationMatrix(this._tmpMat);
+    this._tmpMat.decompose(prop.mesh.position, prop.mesh.quaternion, this._tmpScale);
     prop.mesh.updateMatrixWorld(true);
   }
 
@@ -778,6 +783,64 @@ export class PropManager {
         this._syncOneAttachedProp(prop, fig);
       }
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // v10.21 长宽高独立调节
+  //   按道具自身的局部轴各自缩放（mesh.scale.x / y / z）。Y 是高；面板上的长 / 宽是 X、Z 里
+  //   原始尺寸较长 / 较短的那个（ui.syncPropSizeControls）。尺寸 = 几何包围盒 × mesh.scale。
+  //   手持道具同样生效，且保持这个真实尺寸，不随人偶的整体身高缩放（_syncOneAttachedProp）。
+  // ---------------------------------------------------------------------------
+
+  /** Size of the prop type's geometry at scale 1, in metres (local X / Y / Z). */
+  getPropBaseSize(typeKey) {
+    const geo = this._getGeometry(typeKey);
+    if (!geo.boundingBox) geo.computeBoundingBox();
+    return geo.boundingBox.getSize(new THREE.Vector3());
+  }
+
+  /** Current size of a prop in metres along its own X (宽) / Y (高) / Z (长). */
+  getPropSize(propId) {
+    const prop = this.getProp(propId);
+    if (!prop) return null;
+    const s = prop.mesh.scale;
+    return this.getPropBaseSize(prop.typeKey).multiply(new THREE.Vector3(Math.abs(s.x), Math.abs(s.y), Math.abs(s.z)));
+  }
+
+  /**
+   * Set a prop's per-axis scale. Free props keep their lowest point where it was, so a chair
+   * that gets taller grows upward instead of sinking into the floor. Held props follow the hand
+   * on the next updateAttachedProps().
+   */
+  setPropScale(propId, sx, sy, sz) {
+    const prop = this.getProp(propId);
+    if (!prop) return false;
+    const clamp = (v) => THREE.MathUtils.clamp(Math.abs(Number(v)) || 1, PropManager.MIN_SCALE, PropManager.MAX_SCALE);
+    const mesh = prop.mesh;
+    let bottom = null;
+    if (!prop.attachTo) {
+      mesh.updateMatrixWorld(true);
+      bottom = new THREE.Box3().setFromObject(mesh).min.y;
+    }
+    mesh.scale.set(clamp(sx), clamp(sy), clamp(sz));
+    mesh.updateMatrixWorld(true);
+    if (bottom !== null && Number.isFinite(bottom)) {
+      const box = new THREE.Box3().setFromObject(mesh);
+      if (!box.isEmpty()) {
+        mesh.position.y += bottom - box.min.y;
+        mesh.updateMatrixWorld(true);
+      }
+    }
+    return true;
+  }
+
+  /** Keep gizmo-driven scales positive and within range (TransformControls can drag through 0). */
+  sanitizePropScale(propId) {
+    const prop = this.getProp(propId);
+    if (!prop) return;
+    const s = prop.mesh.scale;
+    const clamp = (v) => THREE.MathUtils.clamp(Math.abs(v) || PropManager.MIN_SCALE, PropManager.MIN_SCALE, PropManager.MAX_SCALE);
+    s.set(clamp(s.x), clamp(s.y), clamp(s.z));
   }
 
   snapPropToGround(propId) {
