@@ -1350,10 +1350,10 @@ async function runSelfTest(ctx) {
     ctx.studioScene.render();
     ctx.joints.updateOverlay();
 
-    // v7 Check 1: 48 pose presets, 20 hand presets, 47 props, and 50% pose blending interpolation
-    if (POSE_PRESETS.length !== 48 || HAND_PRESETS.length !== 20 || Object.keys(PROP_CATALOG).length !== 47) {
+    // v7 Check 1: 74 pose presets (48 hand-made + 26 motion capture), 20 hand presets, 47 props, and 50% pose blending interpolation
+    if (POSE_PRESETS.length !== 74 || HAND_PRESETS.length !== 20 || Object.keys(PROP_CATALOG).length !== 47) {
       throw new Error(
-        `Expected 48 poses, 20 hands & 47 props, got ${POSE_PRESETS.length}, ${HAND_PRESETS.length}, ${Object.keys(PROP_CATALOG).length}`
+        `Expected 74 poses, 20 hands & 47 props, got ${POSE_PRESETS.length}, ${HAND_PRESETS.length}, ${Object.keys(PROP_CATALOG).length}`
       );
     }
     const baseSnap = ctx.mannequinMgr.exportFigurePose(figClean);
@@ -2134,7 +2134,7 @@ async function runSelfTest(ctx) {
     const propCards = document.querySelectorAll('#prop-catalog-grid .thumb-card');
     const badSubs = document.querySelectorAll('#pose-preset-grid .card-sub, #hand-preset-grid .card-sub, #prop-catalog-grid .card-sub').length;
     if (
-      poseCards.length !== 48 ||
+      poseCards.length !== POSE_PRESETS.length ||
       handCards.length !== 20 ||
       propCards.length !== Object.keys(PROP_CATALOG).length ||
       badSubs !== 0 ||
@@ -3794,6 +3794,80 @@ async function runSelfTest(ctx) {
       figClean = M.figures[0]; // 快照恢复可能换了人偶对象
     }
 
+    // ---- v10.19：动作捕捉自然姿势（站 / 椅子坐 / 席地坐 / 躺）
+    const v1019 = {};
+    {
+      const M = ctx.mannequinMgr;
+      const fig = M.figures[0];
+      const mocap = POSE_PRESETS.filter((p) => p.source && p.source.startsWith('CMU'));
+      if (mocap.length !== 27) throw new Error(`Mocap presets: ${mocap.length}`); // 26 个新姿势 + 换成动捕数据的 lounge_elbow
+      const wp = (n) => fig.bones[n].getWorldPosition(new THREE.Vector3());
+      M.resetFigurePose(fig);
+      M.snapFeetToGround(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+      const ref = wp('pelvis').y; // 这个人偶站直时的骨盆高度（各模型 / 年龄不同）
+      const counts = { stand: 0, chair: 0, floor: 0, lie: 0 };
+      let worstStretch = 0;
+      for (const p of mocap) {
+        applyPosePreset(M, fig, p.id, ctx.joints);
+        fig.rootGroup.updateMatrixWorld(true);
+        const pelvis = wp('pelvis');
+        const neck = wp('neck_01');
+        const head = wp('head');
+        const torsoUpY = neck.clone().sub(pelvis).normalize().y;
+        const h = head.y;
+        let kind;
+        if (p.category === 'lying') kind = 'lie';
+        else if (p.category === 'standing') kind = 'stand';
+        else kind = p.id.startsWith('chair_') ? 'chair' : 'floor';
+        if (kind === 'stand' && !(pelvis.y > 0.85 * ref && torsoUpY > 0.9)) throw new Error(`${p.id}: not standing (pelvis ${pelvis.y.toFixed(2)} / ${ref.toFixed(2)})`);
+        if (kind === 'chair' && !(ctx.contact.isSeatedPose(fig) && pelvis.y > 0.35 * ref)) throw new Error(`${p.id}: not a chair sit`);
+        if (kind === 'floor' && !(pelvis.y < 0.3 * ref && torsoUpY > 0.45)) throw new Error(`${p.id}: not a floor sit (pelvis ${pelvis.y.toFixed(2)}, up ${torsoUpY.toFixed(2)})`);
+        if (kind === 'lie' && !((h < 0.6 * ref || torsoUpY < 0.7) && pelvis.y < 0.42 * ref)) throw new Error(`${p.id}: not lying (head ${h.toFixed(2)}, up ${torsoUpY.toFixed(2)}, ref ${ref.toFixed(2)})`);
+        counts[kind]++;
+        worstStretch = Math.max(worstStretch, M.measureMaxEdgeStretch(fig).maxStretchMeters);
+      }
+      // 席地 / 躺：臀部、躯干要真的落在地上——最低的躯干顶点（不含前臂、手、小腿、脚）离整体最低点不超过几厘米。
+      // （以前 fallen_sit / lounge_elbow / hug_knees 被伸到地面以下的脚或手顶起 28–43 cm，看起来像站着。）
+      const geo = fig.skinnedMesh.geometry;
+      const si = geo.attributes.skinIndex;
+      const sw = geo.attributes.skinWeight;
+      const limbRe = /^(lowerarm|hand|thumb|index|middle|ring|pinky|calf|foot|ball)/;
+      const isLimb = fig.skinnedMesh.skeleton.bones.map((b) => limbRe.test(b.name));
+      const torsoGap = () => {
+        fig.rootGroup.updateMatrixWorld(true);
+        const baked = M._bakeFigureMeshCPU(fig);
+        const mw = fig.skinnedMesh.matrixWorld;
+        const v = new THREE.Vector3();
+        let all = Infinity;
+        let torso = Infinity;
+        for (let i = 0; i < si.count; i++) {
+          v.set(baked.outPos[i * 3], baked.outPos[i * 3 + 1], baked.outPos[i * 3 + 2]).applyMatrix4(mw);
+          all = Math.min(all, v.y);
+          let wl = 0;
+          for (let k = 0; k < 4; k++) if (isLimb[si.getComponent(i, k)]) wl += sw.getComponent(i, k);
+          if (wl <= 0.3) torso = Math.min(torso, v.y);
+        }
+        return torso - all;
+      };
+      let worstGap = 0;
+      for (const id of [...mocap.filter((p) => p.category === 'lying' || p.id.startsWith('floor_')).map((p) => p.id), 'cross_legged', 'hug_knees', 'fallen_sit', 'lounge_elbow', 'supine_rest', 'side_sleep', 'prone_props']) {
+        applyPosePreset(M, fig, id, ctx.joints);
+        const gap = torsoGap();
+        if (gap > 0.08 * (ref / 0.95)) throw new Error(`${id}: body floats ${(gap * 100).toFixed(1)} cm above the floor`);
+        worstGap = Math.max(worstGap, gap);
+      }
+      v1019.floorGapCm = +(worstGap * 100).toFixed(1);
+      v1019.mocapPoses = `${counts.stand}/${counts.chair}/${counts.floor}/${counts.lie}`;
+      v1019.mocapStretchCm = +(worstStretch * 100).toFixed(2);
+      if (worstStretch > 0.06) throw new Error(`Mocap presets: skin stretch ${v1019.mocapStretchCm} cm`);
+      // 姿势卡片：缩略图集 8 × 10，最后一张能取到
+      const card = [...document.querySelectorAll('#pose-preset-grid [data-pose-id], #pose-preset-grid .thumb-card')].pop();
+      if (card && !/poses_atlas\.webp/.test(card.style.backgroundImage)) throw new Error('Pose atlas sprite missing');
+      M.resetFigurePose(fig);
+      M.snapFeetToGround(fig);
+    }
+
     ctx.mannequinMgr.resetFigurePose(figClean);
     ctx.joints.clearSelection();
     ctx.studioScene.update();
@@ -3842,6 +3916,7 @@ async function runSelfTest(ctx) {
       ...v1016,
       ...v1017,
       ...v1018,
+      ...v1019,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';

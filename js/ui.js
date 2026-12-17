@@ -247,7 +247,7 @@ export class StudioUI {
       btn.dataset.poseId = p.id;
       btn.title = p.name;
       btn.setAttribute('aria-label', p.name);
-      this._applyAtlasSprite(btn, './assets/thumbs/poses_atlas.webp', POSE_PRESETS.indexOf(p), 8, 6);
+      this._applyAtlasSprite(btn, './assets/thumbs/poses_atlas.webp', POSE_PRESETS.indexOf(p), 8, Math.ceil(POSE_PRESETS.length / 8));
       btn.innerHTML = `<span class="thumb-label">${p.name}</span>`;
       btn.addEventListener('click', () => {
         const fig = this.mannequinMgr.getActiveFigure();

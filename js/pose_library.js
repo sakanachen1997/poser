@@ -315,7 +315,7 @@ function _q(d) {
  * Render `fig` alone, framed tight from its front three-quarter, onto a 192 px square with the same backdrop
  * as the built-in pose thumbnails. Other figures, props and every helper are hidden for that one frame.
  */
-export function makePoseThumbnail({ studioScene, mannequinMgr, propMgr, joints, lighting, contact }, fig, px = 192) {
+export function makePoseThumbnail({ studioScene, mannequinMgr, propMgr, joints, lighting, contact }, fig, px = 192, { viewLocal = null } = {}) {
   const r = studioScene.renderer;
   const hidden = [];
   const hide = (obj) => {
@@ -340,7 +340,7 @@ export function makePoseThumbnail({ studioScene, mannequinMgr, propMgr, joints, 
     const pts = _transformMeshPoints(baked.outPos, fig.skinnedMesh.matrixWorld);
     // three-quarter view from the figure's own front, whichever way it faces in the scene
     const yaw = fig.rootGroup.rotation.y;
-    const local = new THREE.Vector3(0.36, 0.18, 0.91);
+    const local = viewLocal ? viewLocal.clone() : new THREE.Vector3(0.36, 0.18, 0.91);
     const view = local.applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
     const W = r.domElement.width;
     const H = r.domElement.height;
