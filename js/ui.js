@@ -16,6 +16,7 @@ import {
   blendHandState,
 } from './presets.js';
 import { applyLibraryPose, captureLibraryPose, figureLift } from './pose_library.js';
+import { settleOnGround } from './settle.js';
 
 export class StudioUI {
   constructor({
@@ -992,6 +993,23 @@ export class StudioUI {
         this.propMgr?.updateAttachedProps(this.mannequinMgr);
         this.history.push(this.captureSnapshot());
         this.showToast('已完成双脚贴地校准');
+      }
+    });
+    // v10.20 按重力放稳：从最低点开始往重心一侧倒，直到重心落在着地点围成的范围里
+    document.getElementById('btn-settle-ground')?.addEventListener('click', () => {
+      const fig = this.mannequinMgr.getActiveFigure();
+      if (!fig) return;
+      const res = settleOnGround(this.mannequinMgr, fig);
+      this.propMgr?.updateAttachedProps(this.mannequinMgr);
+      if (res && res.applied) {
+        this.history.push(this.captureSnapshot());
+        this.showToast(`已放稳：整体转了 ${(res.angle * 180 / Math.PI).toFixed(1)}°`);
+      } else if (res && res.supported) {
+        this.showToast('已经是稳的，不用动');
+      } else {
+        this.mannequinMgr.snapFeetToGround(fig);
+        this.history.push(this.captureSnapshot());
+        this.showToast('转到 35° 还放不稳（像是靠椅子、墙撑着的姿势），只做了贴地');
       }
     });
 
