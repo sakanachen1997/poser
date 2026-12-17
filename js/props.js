@@ -670,6 +670,7 @@ export class PropManager {
       attachTo: opts.attachTo || null, // null | 'hand_l' | 'hand_r'
       figureId: opts.figureId || null,
       visible: opts.visible !== false,
+      groupId: opts.groupId || null, // v10.18 成组
     };
     mesh.visible = prop.visible;
     mesh.userData.propId = id;
@@ -817,6 +818,7 @@ export class PropManager {
       attachTo: p.attachTo,
       figureId: p.figureId,
       visible: p.visible,
+      ...(p.groupId ? { groupId: p.groupId } : {}),
       position: p.mesh.position.toArray().map((v) => Number(v.toFixed(4))),
       rotation: [p.mesh.rotation.x, p.mesh.rotation.y, p.mesh.rotation.z].map((v) => Number(v.toFixed(4))),
       scale: p.mesh.scale.toArray().map((v) => Number(v.toFixed(4))),
@@ -840,6 +842,7 @@ export class PropManager {
         attachTo: item.attachTo || null,
         figureId: item.figureId || null,
         visible: item.visible !== false,
+        groupId: item.groupId || null,
       });
     }
     this._nextId = Math.max(this._nextId, maxNum + 1);

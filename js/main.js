@@ -15,6 +15,8 @@ import { PerspectiveGuides } from './perspective_guides.js';
 import { createProjectStore, migrateBrowserProjectsToFiles, ProjectSession, HomeScreen } from './projects.js';
 import { ContactTools, skinnedVertexWorld, skinVerticesWorld } from './contact.js';
 import { PhotoPoseDialog } from './photo_pose_ui.js';
+import { PwaManager } from './pwa.js';
+import { PoseLibrary, makePoseThumbnail, captureLibraryPose, applyLibraryPose } from './pose_library.js';
 
 function applyStressTestPose(mannequinMgr, fig, joints) {
   mannequinMgr.resetFigurePose(fig);
@@ -279,6 +281,7 @@ async function bootstrap() {
 
   // ---- 工程的视图状态（镜头 / 透视辅助线 / 构图线 / 画面），不进撤销历史 ----
   let defaultSceneSnapshot = null;
+  let pwa = null;
   let defaultView = null;
   const captureView = () => {
     const cam = studioScene.camera;
@@ -463,6 +466,9 @@ async function bootstrap() {
       mannequinMgr.prewarmEnabled = true;
       mannequinMgr.schedulePrewarm(2500);
     }
+    // v10.18: offline / home-screen support (HTTPS only; see js/pwa.js)
+    pwa = new PwaManager(ui);
+    pwa.init().catch((err) => console.warn('[pwa]', err));
   } catch (err) {
     loadingText.textContent = `模型加载失败：${err.message}`;
     runtimeErrors.push(err.message);
@@ -666,6 +672,10 @@ async function bootstrap() {
   // 工程系统（v10.5，js/projects.js）：无 URL 参数时先显示主页；打开的工程随编辑自动保存。
   // 带调试参数（?selftest=1、?posefile= 等）时不显示主页、不写入任何工程；?home=1 可强制显示主页。
   const projectStore = await createProjectStore();
+  // v10.18 我的姿势库：与工程用同一种存储（start.bat = projects 文件夹里的一个文件，网页 = IndexedDB）
+  const poseLibrary = new PoseLibrary(projectStore);
+  ui.poseLibrary = poseLibrary;
+  ui.makePoseThumb = (fig) => makePoseThumbnail({ studioScene, mannequinMgr, propMgr, joints, lighting, contact }, fig);
   const projectSession = new ProjectSession({
     store: projectStore,
     captureSnapshot,
@@ -760,7 +770,7 @@ async function bootstrap() {
     photoPose.open();
   });
 
-  window.__poseStudio = { THREE, studioScene, mannequinMgr, propMgr, joints, history, ui, lighting, guides, projectSession, homeScreen, contact, photoPose };
+  window.__poseStudio = { THREE, studioScene, mannequinMgr, propMgr, joints, history, ui, lighting, guides, projectSession, homeScreen, contact, photoPose, pwa, poseLibrary };
   // ?probe=area_heatmap|weights|worst_edges -> dev diagnostics from tools/probes/ (see TROUBLESHOOTING.md);
   // the module's return value is written to <pre id="debug-out"> for headless --dump-dom runs.
   if (params.get('probe') && /^[a-z0-9_]+$/.test(params.get('probe'))) {
@@ -3660,6 +3670,130 @@ async function runSelfTest(ctx) {
       if (M.figures.length !== n0 || ctx.studioScene.scene.children.length !== sceneN) throw new Error('Prewarm changed the scene');
     }
 
+    // ---- v10.18：个人姿势库 / 多选与成组 / 编号牌 / PWA / 面板图标化
+    const v1018 = {};
+    {
+      const M = ctx.mannequinMgr;
+      const J = ctx.joints;
+      const fig = M.figures[0];
+      M.setActiveFigure(fig.id);
+      // 1) 姿势库：存 → 复位 → 套回，关节与离地高度都一致（不碰用户真实的库：内存后端）
+      const sitLike = POSE_PRESETS.find((p) => p.category === 'sitting') || POSE_PRESETS[3];
+      applyPosePreset(M, fig, sitLike);
+      M.snapFeetToGround(fig);
+      fig.rootGroup.position.y += 0.25;
+      fig.rootGroup.updateMatrixWorld(true);
+      const entry = { name: '自检姿势', ...captureLibraryPose(M, fig) };
+      const y0 = fig.rootGroup.position.y;
+      const d0 = M.exportFigurePose(fig).deltas;
+      M.resetFigurePose(fig);
+      applyLibraryPose(M, fig, entry, 1);
+      const d1 = M.exportFigurePose(fig).deltas;
+      let maxDiff = 0;
+      for (const k of Object.keys(d0)) for (let i = 0; i < 4; i++) maxDiff = Math.max(maxDiff, Math.abs(Math.abs(d0[k][i]) - Math.abs(d1[k][i])));
+      v1018.libPoseMaxDiff = +maxDiff.toFixed(5);
+      v1018.libLiftCm = +(entry.pose.lift * 100).toFixed(1);
+      if (maxDiff > 1e-3) throw new Error(`Pose library: re-applied pose differs by ${maxDiff}`);
+      if (Math.abs(fig.rootGroup.position.y - y0) > 0.01) throw new Error(`Pose library: lift not restored (${fig.rootGroup.position.y} vs ${y0})`);
+      const memBackend = () => {
+        const items = [];
+        return {
+          kind: 'memory',
+          all: async () => items.slice(),
+          putMany: async (a) => {
+            for (const it of a) {
+              const i = items.findIndex((x) => x.id === it.id);
+              if (i >= 0) items[i] = it;
+              else items.push(it);
+            }
+          },
+          remove: async (id) => {
+            const i = items.findIndex((x) => x.id === id);
+            if (i >= 0) items.splice(i, 1);
+          },
+        };
+      };
+      const libA = new PoseLibrary(null);
+      libA.backend = memBackend();
+      const libB = new PoseLibrary(null);
+      libB.backend = memBackend();
+      await libA.add(entry);
+      const doc = JSON.parse(JSON.stringify(await libA.exportDoc()));
+      const n1 = await libB.importDoc(doc);
+      const n2 = await libB.importDoc(doc);
+      if (n1 !== 1 || n2 !== 0) throw new Error(`Pose library: import added ${n1} then ${n2}`);
+      const t3 = performance.now();
+      const thumb = makePoseThumbnail(ctx, fig, 96);
+      v1018.libThumbMs = Math.round(performance.now() - t3);
+      if (!/^data:image\/(webp|jpeg)/.test(thumb || '')) throw new Error('Pose library: no thumbnail');
+      M.resetFigurePose(fig);
+      M.snapFeetToGround(fig);
+
+      // 2) 多选 + 成组：一起平移、组随快照保存、点组员先选整组、再点一下单选
+      let added = null;
+      if (M.figures.length < 2) added = await M.addFigure();
+      const f2 = M.figures.find((f) => f !== fig);
+      fig.rootGroup.position.x = -0.5;
+      f2.rootGroup.position.x = 0.5;
+      J.selectMulti([{ kind: 'figure', id: fig.id }, { kind: 'figure', id: f2.id }], { picking: true });
+      ctx.ui.syncJointBar();
+      if (J.selectionMode !== 'multi' || !document.getElementById('joint-bar').classList.contains('icon-mode')) throw new Error('Multi: bar not in icon mode');
+      const p1 = fig.rootGroup.position.clone();
+      const p2 = f2.rootGroup.position.clone();
+      J._multiBegin();
+      J.multiPivot.position.x += 0.3;
+      J.multiPivot.position.z -= 0.2;
+      J._multiApply();
+      J._multiStart = null;
+      const m1 = fig.rootGroup.position.clone().sub(p1);
+      const m2 = f2.rootGroup.position.clone().sub(p2);
+      if (Math.abs(m1.x - 0.3) > 1e-4 || m1.distanceTo(m2) > 1e-4) throw new Error(`Multi: moved ${m1.toArray()} / ${m2.toArray()}`);
+      document.getElementById('btn-obj-group').click();
+      if (!fig.groupId || fig.groupId !== f2.groupId) throw new Error('Group: group button did not group');
+      const snap = ctx.captureSnapshot();
+      const gid = fig.groupId;
+      fig.groupId = null;
+      f2.groupId = null;
+      await ctx.applySnapshot(snap);
+      const g1 = M.getFigure(fig.id);
+      const g2 = M.getFigure(f2.id);
+      if (!g1 || !g2 || g1.groupId !== gid || g2.groupId !== gid) throw new Error('Group: groupId not restored from snapshot');
+      J.clearSelection();
+      J._handleMultiPick({ kind: 'figure', id: g2.id }, false);
+      if (J.selectionMode !== 'multi' || J.multi.group !== gid) throw new Error('Group: tapping a member did not select the group');
+      J._handleMultiPick({ kind: 'figure', id: g2.id }, false);
+      if (J.selectionMode !== 'figure') throw new Error(`Group: second tap did not drill in (${J.selectionMode})`);
+      // 编号牌：两个以上人偶时每人一个
+      J.updateOverlay();
+      v1018.figBadges = document.querySelectorAll('.fig-badge').length;
+      if (v1018.figBadges !== M.figures.length) throw new Error(`Badges: ${v1018.figBadges} for ${M.figures.length} figures`);
+      J.clearSelection();
+      for (const f of M.figures) f.groupId = null;
+      if (added) M.removeFigure(added.id);
+      const back = M.figures[0];
+      M.setActiveFigure(back.id);
+      back.rootGroup.position.set(0, back.rootGroup.position.y, 0);
+      M.snapFeetToGround(back);
+      J.updateOverlay();
+      if (document.querySelectorAll('.fig-badge').length !== (M.figures.length >= 2 ? M.figures.length : 0)) throw new Error('Badges: stale badge after removing a figure');
+
+      // 3) PWA 外壳：manifest + service worker 文件在
+      const man = document.querySelector('link[rel="manifest"]');
+      if (!man) throw new Error('PWA: no manifest link');
+      const mj = await (await fetch(man.href)).json();
+      if (!mj.icons || mj.icons.length < 2 || mj.display !== 'standalone') throw new Error('PWA: manifest incomplete');
+      const swText = await (await fetch('./sw.js')).text();
+      if (!swText.includes('sw-manifest.json')) throw new Error('PWA: sw.js missing');
+      v1018.pwaIcons = mj.icons.length;
+
+      // 4) 右侧面板按钮：图标 + 短标签
+      const tiles = [...document.querySelectorAll('.drawer-pane .ico-tile')];
+      const bad = tiles.filter((b) => !b.querySelector('svg.ico') || !b.querySelector('.lbl'));
+      if (tiles.length < 15 || bad.length) throw new Error(`Panel icons: ${tiles.length} tiles, bad ${bad.map((b) => b.id).join(',')}`);
+      v1018.panelIconTiles = tiles.length;
+      figClean = M.figures[0]; // 快照恢复可能换了人偶对象
+    }
+
     ctx.mannequinMgr.resetFigurePose(figClean);
     ctx.joints.clearSelection();
     ctx.studioScene.update();
@@ -3707,6 +3841,7 @@ async function runSelfTest(ctx) {
       ...v1015,
       ...v1016,
       ...v1017,
+      ...v1018,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';

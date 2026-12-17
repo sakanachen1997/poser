@@ -15,6 +15,7 @@ import {
   captureHandBaseQuats,
   blendHandState,
 } from './presets.js';
+import { applyLibraryPose, captureLibraryPose, figureLift } from './pose_library.js';
 
 export class StudioUI {
   constructor({
@@ -227,6 +228,13 @@ export class StudioUI {
 
   _renderPosePresets() {
     const poseGrid = document.getElementById('pose-preset-grid');
+    const mineTools = document.getElementById('my-pose-tools');
+    if (mineTools) mineTools.style.display = this.activePoseCategory === 'mine' ? '' : 'none';
+    poseGrid.classList.toggle('mine', this.activePoseCategory === 'mine');
+    if (this.activePoseCategory === 'mine') {
+      this._renderMyPoses();
+      return;
+    }
     poseGrid.innerHTML = '';
     const list =
       this.activePoseCategory === 'all'
@@ -259,6 +267,193 @@ export class StudioUI {
       });
       poseGrid.appendChild(btn);
     }
+  }
+
+  // ------------------------------------------------------------ v10.18 我的姿势库
+  async _renderMyPoses() {
+    const grid = document.getElementById('pose-preset-grid');
+    const lib = this.poseLibrary;
+    const token = (this._myPoseRenderToken = (this._myPoseRenderToken || 0) + 1);
+    let items = [];
+    let err = null;
+    try {
+      items = lib ? await lib.list() : [];
+    } catch (e) {
+      err = e;
+    }
+    if (token !== this._myPoseRenderToken || this.activePoseCategory !== 'mine') return;
+    grid.innerHTML = '';
+    const add = document.createElement('button');
+    add.className = 'thumb-card my-pose-add';
+    add.id = 'btn-my-pose-add';
+    add.innerHTML = `<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg><span>收藏当前姿势</span>`;
+    add.title = '把当前人偶的姿势（含手指）存进「我的姿势」';
+    add.addEventListener('click', () => this.saveCurrentPoseToLibrary());
+    grid.appendChild(add);
+    for (const it of items) {
+      const card = document.createElement('div');
+      card.className = 'thumb-card my-pose-card';
+      card.setAttribute('role', 'button');
+      card.tabIndex = 0;
+      card.dataset.libId = it.id;
+      if (this._activePoseId === `lib:${it.id}`) card.classList.add('active');
+      card.title = it.name;
+      if (it.thumb) {
+        card.style.backgroundImage = `url('${it.thumb}')`;
+        card.style.backgroundSize = 'cover';
+        card.style.backgroundPosition = 'center';
+      }
+      const label = document.createElement('span');
+      label.className = 'thumb-label';
+      label.textContent = it.name || '未命名';
+      card.appendChild(label);
+      const more = document.createElement('button');
+      more.className = 'thumb-more';
+      more.title = '重命名 / 删除';
+      more.setAttribute('aria-label', '更多操作');
+      more.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="18.5" cy="12" r="1.9"/></svg>';
+      more.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._openMyPoseMenu(card, it);
+      });
+      card.appendChild(more);
+      const apply = () => this.applyLibraryEntry(it);
+      card.addEventListener('click', apply);
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          apply();
+        }
+      });
+      grid.appendChild(card);
+    }
+    const hint = document.getElementById('my-pose-hint');
+    if (hint) {
+      const where = lib && lib.kind === 'file' ? '存在 projects 文件夹的 p_my_poses.posestudio.json' : '存在这个浏览器里（换设备请导出 / 导入姿势库）';
+      hint.textContent = err
+        ? `读取姿势库失败：${err.message}`
+        : items.length
+          ? `共 ${items.length} 个姿势，${where}。点卡片套用到当前人偶，右上角「⋯」重命名 / 删除。`
+          : `还没有收藏的姿势：摆好姿势后点「收藏当前姿势」。${where}。`;
+    }
+  }
+
+  _openMyPoseMenu(card, it) {
+    document.querySelectorAll('.my-pose-menu').forEach((m) => m.remove());
+    const menu = document.createElement('div');
+    menu.className = 'my-pose-menu';
+    menu.innerHTML = '<button data-act="rename">重命名</button><button data-act="delete" class="danger">删除</button>';
+    menu.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const act = e.target.closest('button')?.dataset.act;
+      menu.remove();
+      if (act === 'rename') {
+        const name = window.prompt('姿势名称', it.name || '');
+        if (name && name.trim()) {
+          await this.poseLibrary.rename(it.id, name.trim().slice(0, 40));
+          this._renderMyPoses();
+        }
+      } else if (act === 'delete') {
+        if (window.confirm(`删除「${it.name}」？`)) {
+          await this.poseLibrary.remove(it.id);
+          if (this._activePoseId === `lib:${it.id}`) {
+            this._activePoseId = null;
+            this._syncBlendRows();
+          }
+          this._renderMyPoses();
+          this.showToast('已删除');
+        }
+      }
+    });
+    card.appendChild(menu);
+    const close = (e) => {
+      if (!menu.contains(e.target)) {
+        menu.remove();
+        document.removeEventListener('pointerdown', close, true);
+      }
+    };
+    setTimeout(() => document.addEventListener('pointerdown', close, true), 0);
+  }
+
+  /** Save the active figure's pose (with a thumbnail) to the library. Returns the stored entry. */
+  async saveCurrentPoseToLibrary({ name = null, ask = true } = {}) {
+    const fig = this.mannequinMgr.getActiveFigure();
+    if (!fig || !this.poseLibrary) return null;
+    const n = ((await this.poseLibrary.list()).length || 0) + 1;
+    let nm = name || `我的姿势 ${n}`;
+    if (ask) {
+      const typed = window.prompt('给这个姿势起个名字', nm);
+      if (typed == null) return null;
+      nm = typed.trim() || nm;
+    }
+    const entry = captureLibraryPose(this.mannequinMgr, fig);
+    entry.name = nm.slice(0, 40);
+    try {
+      entry.thumb = this.makePoseThumb ? this.makePoseThumb(fig) : null;
+    } catch (e) {
+      console.warn('[poses] thumbnail failed', e);
+    }
+    try {
+      const saved = await this.poseLibrary.add(entry);
+      if (this.activePoseCategory === 'mine') await this._renderMyPoses();
+      this.showToast(`已收藏「${saved.name}」到我的姿势`);
+      return saved;
+    } catch (e) {
+      this.showToast(`收藏失败：${e.message}`, 4000);
+      return null;
+    }
+  }
+
+  applyLibraryEntry(it) {
+    const fig = this.mannequinMgr.getActiveFigure();
+    if (!fig) return;
+    this._poseBlendBase = this.mannequinMgr.exportFigurePose(fig);
+    this._poseBlendBase._lift = figureLift(this.mannequinMgr, fig);
+    this._activePoseId = `lib:${it.id}`;
+    this._activeLibEntry = it;
+    const rngBlend = document.getElementById('rng-pose-blend');
+    rngBlend.value = '100';
+    document.getElementById('val-pose-blend').textContent = '100%';
+    applyLibraryPose(this.mannequinMgr, fig, it, 1, this._poseBlendBase);
+    this.propMgr?.updateAttachedProps(this.mannequinMgr);
+    this.joints.deselectJoint();
+    document.querySelectorAll('#pose-preset-grid .thumb-card').forEach((c) => c.classList.toggle('active', c.dataset.libId === it.id));
+    this._syncBlendRows();
+    this.history.push(this.captureSnapshot());
+    this.showToast(`已应用姿势：${it.name}`);
+  }
+
+  _bindMyPoseTools() {
+    document.getElementById('btn-my-pose-export')?.addEventListener('click', async () => {
+      if (!this.poseLibrary) return;
+      const doc = await this.poseLibrary.exportDoc();
+      if (!doc.poses.length) {
+        this.showToast('姿势库是空的');
+        return;
+      }
+      const blob = new Blob([JSON.stringify(doc)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `我的姿势库-${doc.poses.length}个.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      this.showToast(`已导出 ${doc.poses.length} 个姿势`);
+    });
+    const input = document.getElementById('file-my-poses');
+    document.getElementById('btn-my-pose-import')?.addEventListener('click', () => input?.click());
+    input?.addEventListener('change', async () => {
+      const file = input.files[0];
+      input.value = '';
+      if (!file || !this.poseLibrary) return;
+      try {
+        const n = await this.poseLibrary.importDoc(JSON.parse(await file.text()), file.name.replace(/\.json$/i, ''));
+        this.showToast(n ? `已导入 ${n} 个姿势` : '没有新姿势（都已在库里）');
+        this._renderMyPoses();
+      } catch (e) {
+        this.showToast(`导入失败：${e.message}`, 4000);
+      }
+    });
   }
 
   _renderPropCatalog() {
@@ -598,9 +793,13 @@ export class StudioUI {
     const catBox = document.getElementById('pose-category-tabs');
     if (catBox) {
       catBox.innerHTML = '';
-      for (const c of POSE_CATEGORIES) {
+      // v10.18: 「我的」= personal pose library, right after 「全部」
+      const cats = [...POSE_CATEGORIES];
+      cats.splice(1, 0, { id: 'mine', name: '★ 我的' });
+      for (const c of cats) {
         const b = document.createElement('button');
         b.className = `pill-filter-btn${c.id === this.activePoseCategory ? ' active' : ''}`;
+        if (c.id === 'mine') b.classList.add('mine-tab');
         b.textContent = c.name;
         b.addEventListener('click', () => {
           this.activePoseCategory = c.id;
@@ -1158,6 +1357,7 @@ export class StudioUI {
     });
     this.rngFigRotY.addEventListener('change', () => this.history.push(this.captureSnapshot()));
 
+    this._bindMultiActions();
     this.btnObjMove.addEventListener('click', () => {
       if (this.joints.selectionMode === 'figure') this.joints.setWholeTransformMode('translate');
       else if (this.joints.selectionMode === 'prop') this.joints.setPropTransformMode('translate');
@@ -1253,6 +1453,7 @@ export class StudioUI {
   }
 
   syncJointBar() {
+    if (this.joints.handlesVisible) this.joints._updateFigureBadges?.();
     const mode = this.joints.selectionMode;
     const boneName = this.joints.selectedBoneName;
     const inHandFocus = !!this.joints.handFocusSide;
@@ -1287,12 +1488,24 @@ export class StudioUI {
       if (this.btnObjDup) this.btnObjDup.style.display = 'none';
       this.btnFigResetPose.style.display = 'none';
       this.btnObjDelete.style.display = 'none';
+      for (const id of ['btn-obj-multi', 'btn-obj-selectall', 'btn-obj-selgroup', 'btn-obj-group', 'btn-obj-ungroup']) {
+        const b = document.getElementById(id);
+        if (b) {
+          b.style.display = 'none';
+          b.classList.remove('active');
+        }
+      }
+    };
+    const showBtn = (id, on = true) => {
+      const b = document.getElementById(id);
+      if (b) b.style.display = on ? 'inline-block' : 'none';
+      return b;
     };
 
     hideAllOptional();
     const finish = () => this._syncToolGroups();
     // v10.17: whole figure / prop selected -> a bare row of icon buttons (no panel, no title row)
-    const iconMode = mode === 'figure' || (mode === 'prop' && !!this.propMgr?.getSelectedProp());
+    const iconMode = mode === 'figure' || mode === 'multi' || (mode === 'prop' && !!this.propMgr?.getSelectedProp());
     this.jointBar.classList.toggle('icon-mode', iconMode);
     const chipText = document.getElementById('icon-bar-chip-text');
     const setVis = (hidden) => {
@@ -1304,6 +1517,43 @@ export class StudioUI {
       this.btnObjVis.setAttribute('aria-label', hidden ? '显示' : '隐藏');
       this.btnObjVis.classList.toggle('is-off', !!hidden);
     };
+
+    if (mode === 'multi') {
+      const objs = this.joints.multiObjects();
+      const nFig = objs.filter((o) => o.kind === 'figure').length;
+      const grp = this.joints.multi && this.joints.multi.group;
+      const picking = !!(this.joints.multi && this.joints.multi.picking);
+      this.jointBarName.textContent = `${grp ? '组' : '多选'} · ${objs.length} 个`;
+      if (chipText) chipText.textContent = grp ? `组 · ${objs.length}` : `已选 ${objs.length}`;
+      const chip = document.getElementById('icon-bar-chip');
+      if (chip) {
+        chip.dataset.tip = grp ? `已选中整组（${objs.length} 个）：再点其中一个 = 只调整它` : `已选 ${objs.length} 个：点别的人偶 / 道具加入或移出`;
+        chip.classList.add('is-prop');
+      }
+      this.jointBar.classList.add('open');
+      showBtn('btn-obj-multi')?.classList.toggle('active', picking);
+      showBtn('btn-obj-selectall');
+      this.btnObjMove.style.display = 'inline-block';
+      this.btnObjRotate.style.display = 'inline-block';
+      this.btnObjMove.classList.toggle('active', this.joints.wholeTransformMode === 'translate');
+      this.btnObjRotate.classList.toggle('active', this.joints.wholeTransformMode === 'rotate');
+      if (nFig) {
+        this.btnBodyFlip.style.display = 'inline-block';
+        this.btnFigResetPose.style.display = 'inline-block';
+      }
+      this.btnObjGround.style.display = 'inline-block';
+      if (this.btnObjDup) this.btnObjDup.style.display = 'inline-block';
+      const allHidden = objs.every((o) => this.joints._thing(o.kind, o.id)?.visible === false);
+      if (this.btnObjVis) {
+        this.btnObjVis.style.display = 'inline-block';
+        setVis(allHidden);
+        this.btnObjVis.classList.toggle('active', allHidden);
+      }
+      this.btnObjDelete.style.display = 'inline-block';
+      showBtn('btn-obj-group', !grp && objs.length >= 2);
+      showBtn('btn-obj-ungroup', !!grp);
+      return finish();
+    }
 
     if (mode === 'figure') {
       const fig = this.mannequinMgr.getActiveFigure();
@@ -1331,6 +1581,8 @@ export class StudioUI {
       if (this.mannequinMgr.figures.length > 1) this.btnObjDelete.style.display = 'inline-block';
       if (this.btnObjDup) this.btnObjDup.style.display = 'inline-block';
       this.btnFigResetPose.style.display = 'inline-block';
+      showBtn('btn-obj-multi');
+      showBtn('btn-obj-selgroup', !!(fig && fig.groupId));
       // icon row: the facing slider only comes up in rotate mode (the viewport ring rotates too)
       this.figYRotRow.style.display = this.joints.wholeTransformMode === 'rotate' ? 'flex' : 'none';
       const deg = fig ? Math.round(THREE.MathUtils.radToDeg(fig.rootGroup.rotation.y)) : 0;
@@ -1371,6 +1623,8 @@ export class StudioUI {
         this.btnObjVis.classList.toggle('active', propHidden);
       }
       this.btnObjDelete.style.display = 'inline-block';
+      if (!prop.attachTo) showBtn('btn-obj-multi');
+      showBtn('btn-obj-selgroup', !!prop.groupId);
       this.syncPropsPanel();
       return finish();
     }
@@ -1866,6 +2120,176 @@ export class StudioUI {
   }
 
   /** Copy the active figure (outfit, pose, facing, scales, muscle tension) plus the props held in its hands. */
+  // ------------------------------------------------------------ v10.18 多选 / 成组的按键
+  _bindMultiActions() {
+    const J = this.joints;
+    const on = (id, fn) => document.getElementById(id)?.addEventListener('click', fn);
+    on('btn-obj-multi', () => {
+      if (J.selectionMode === 'multi' && J.multi) {
+        J.multi.picking = !J.multi.picking;
+        this.syncJointBar();
+        if (J.multi.picking) this.showToast('多选：点别的人偶 / 道具加入或移出选择');
+        return;
+      }
+      if (J.startMultiPick()) this.showToast('多选：点别的人偶 / 道具加入选择（桌面也可 Shift + 点击）', 3200);
+    });
+    on('btn-obj-selectall', () => J.selectAllForMulti());
+    on('btn-obj-selgroup', () => {
+      const cur = J._currentItems()[0];
+      const gid = cur && J.groupOf(cur.kind, cur.id);
+      if (gid) J.selectGroup(gid);
+    });
+    on('btn-obj-group', () => {
+      if (J.selectionMode !== 'multi' || !J.multi) return;
+      const gid = `g${Date.now().toString(36)}`;
+      for (const o of J.multiObjects()) {
+        const t = J._thing(o.kind, o.id);
+        if (t) t.groupId = gid;
+      }
+      J.multi.group = gid;
+      J.multi.picking = false;
+      this.syncJointBar();
+      this.history.push(this.captureSnapshot());
+      this.showToast('已成组：以后点其中任何一个就选中整组；整组选中时再点一个 = 单独调整它', 4200);
+    });
+    on('btn-obj-ungroup', () => {
+      if (J.selectionMode !== 'multi' || !J.multi || !J.multi.group) return;
+      const gid = J.multi.group;
+      for (const f of this.mannequinMgr.figures) if (f.groupId === gid) f.groupId = null;
+      for (const p of this.propMgr?.props || []) if (p.groupId === gid) p.groupId = null;
+      J.multi.group = null;
+      this.syncJointBar();
+      this.history.push(this.captureSnapshot());
+      this.showToast('已取消成组（仍保持多选）');
+    });
+    // the shared bar buttons act on the whole selection in multi mode (capture: runs before their own handler)
+    const intercept = (el, act) => {
+      el?.addEventListener(
+        'click',
+        (e) => {
+          if (J.selectionMode !== 'multi') return;
+          e.stopImmediatePropagation();
+          this._multiAction(act);
+        },
+        true
+      );
+    };
+    intercept(this.btnObjGround, 'ground');
+    intercept(this.btnObjVis, 'vis');
+    intercept(this.btnObjDelete, 'delete');
+    intercept(this.btnObjDup, 'dup');
+    intercept(this.btnBodyFlip, 'flip');
+    intercept(this.btnFigResetPose, 'reset');
+  }
+
+  async _multiAction(act) {
+    const J = this.joints;
+    const M = this.mannequinMgr;
+    const objs = J.multiObjects();
+    if (!objs.length) return;
+    const figs = objs.filter((o) => o.kind === 'figure').map((o) => M.getFigure(o.id)).filter(Boolean);
+    const props = objs.filter((o) => o.kind === 'prop').map((o) => this.propMgr?.getProp(o.id)).filter(Boolean);
+    if (act === 'ground') {
+      for (const f of figs) M.snapFeetToGround(f);
+      for (const p of props) this.propMgr.snapPropToGround(p.id);
+      this.propMgr?.updateAttachedProps(M);
+      J.refreshMulti();
+      this.history.push(this.captureSnapshot());
+      this.showToast(`已贴地（${objs.length} 个）`);
+    } else if (act === 'flip' || act === 'reset') {
+      const keepActive = M.activeFigureId;
+      for (const f of figs) {
+        if (act === 'flip') {
+          M.setActiveFigure(f.id);
+          J.flipEntirePose();
+        } else {
+          M.resetFigurePose(f);
+          M.snapFeetToGround(f);
+        }
+      }
+      M.setActiveFigure(keepActive);
+      this.propMgr?.updateAttachedProps(M);
+      J.refreshMulti();
+      this.history.push(this.captureSnapshot());
+      this.showToast(act === 'flip' ? `已镜像 ${figs.length} 个人偶的姿势` : `已重置 ${figs.length} 个人偶的姿势`);
+    } else if (act === 'vis') {
+      const anyVisible = objs.some((o) => J._thing(o.kind, o.id)?.visible !== false);
+      for (const f of figs) M.setFigureVisible(f, !anyVisible);
+      for (const p of props) this.propMgr.setPropVisible(p.id, !anyVisible);
+      this.syncGenderButtons();
+      this.syncPropsPanel();
+      this.syncJointBar();
+      this.history.push(this.captureSnapshot());
+      this.showToast(anyVisible ? `已隐藏 ${objs.length} 个` : `已显示 ${objs.length} 个`);
+    } else if (act === 'delete') {
+      let kept = 0;
+      const toRemove = figs.slice();
+      if (toRemove.length >= M.figures.length) {
+        toRemove.pop(); // at least one figure stays in the scene
+        kept = 1;
+      }
+      for (const p of props) this.propMgr.removeProp(p.id);
+      for (const f of toRemove) {
+        for (const hp of (this.propMgr?.props || []).filter((x) => x.attachTo && x.figureId === f.id)) this.propMgr.removeProp(hp.id);
+        M.removeFigure(f.id);
+      }
+      J.clearSelection();
+      this.syncGenderButtons();
+      this.syncPropsPanel();
+      this.history.push(this.captureSnapshot());
+      this.showToast(kept ? '已删除（至少保留 1 个人偶）' : `已删除 ${objs.length} 个`);
+    } else if (act === 'dup') {
+      await this._duplicateMulti(figs, props, J.multi && J.multi.group);
+    }
+  }
+
+  /** Copy the whole selection side by side (arrangement kept); a copied group becomes a new group. */
+  async _duplicateMulti(figs, props, gid) {
+    if (this._duplicating) return;
+    this._duplicating = true;
+    const J = this.joints;
+    const M = this.mannequinMgr;
+    try {
+      const box = new THREE.Box3();
+      for (const f of figs) box.expandByObject(f.skinnedMesh);
+      for (const p of props) box.expandByObject(p.mesh);
+      const offset = new THREE.Vector3(box.isEmpty() ? 1 : box.max.x - box.min.x + 0.4, 0, 0);
+      const newGid = gid ? `g${Date.now().toString(36)}` : null;
+      const items = [];
+      for (const src of figs) {
+        const fig = await M.duplicateFigure(src.id);
+        if (!fig) continue;
+        fig.rootGroup.position.copy(src.rootGroup.position).add(offset);
+        fig.rootGroup.updateMatrixWorld(true);
+        fig.groupId = newGid;
+        for (const hp of (this.propMgr?.props || []).filter((x) => x.attachTo && x.figureId === src.id)) {
+          this.propMgr.addProp(hp.typeKey, { colorKey: hp.colorKey, scale: hp.mesh.scale.toArray(), attachTo: hp.attachTo, figureId: fig.id, visible: hp.visible });
+        }
+        items.push({ kind: 'figure', id: fig.id });
+      }
+      for (const src of props) {
+        const np = this.propMgr.addProp(src.typeKey, {
+          colorKey: src.colorKey,
+          position: src.mesh.position.clone().add(offset).toArray(),
+          rotation: [src.mesh.rotation.x, src.mesh.rotation.y, src.mesh.rotation.z],
+          scale: src.mesh.scale.toArray(),
+          visible: src.visible,
+          groupId: newGid,
+        });
+        if (np) items.push({ kind: 'prop', id: np.id });
+      }
+      this.propMgr?.selectProp(null);
+      this.propMgr?.updateAttachedProps(M);
+      this.syncGenderButtons();
+      this.syncPropsPanel();
+      J.selectMulti(items, { group: newGid });
+      this.history.push(this.captureSnapshot());
+      this.showToast(`已复制 ${items.length} 个，排在右边`);
+    } finally {
+      this._duplicating = false;
+    }
+  }
+
   async duplicateActiveFigure() {
     if (this._duplicating) return;
     const src = this.mannequinMgr.getActiveFigure();
@@ -2010,6 +2434,7 @@ export class StudioUI {
   }
 
   _bindPosesTab() {
+    this._bindMyPoseTools();
     const rngBlend = document.getElementById('rng-pose-blend');
     const valBlend = document.getElementById('val-pose-blend');
     if (rngBlend) {
@@ -2018,7 +2443,11 @@ export class StudioUI {
         valBlend.textContent = `${pct}%`;
         const fig = this.mannequinMgr.getActiveFigure();
         if (!fig || !this._activePoseId) return;
-        blendPosePreset(this.mannequinMgr, fig, this._activePoseId, pct / 100, this._poseBlendBase, this.joints);
+        if (this._activePoseId.startsWith('lib:')) {
+          if (this._activeLibEntry) applyLibraryPose(this.mannequinMgr, fig, this._activeLibEntry, Math.min(1, pct / 100), this._poseBlendBase);
+        } else {
+          blendPosePreset(this.mannequinMgr, fig, this._activePoseId, pct / 100, this._poseBlendBase, this.joints);
+        }
         this.propMgr?.updateAttachedProps(this.mannequinMgr);
       });
       rngBlend.addEventListener('change', () => {
@@ -2251,8 +2680,10 @@ export class StudioUI {
       sel.attachTo === 'hand_l' ? '已绑至左手' : sel.attachTo === 'hand_r' ? '已绑至右手' : '自由放置';
     const btnPropVis = document.getElementById('btn-prop-vis');
     if (btnPropVis) {
-      btnPropVis.textContent = sel.visible ? '隐藏道具' : '显示道具';
+      const lbl = btnPropVis.querySelector('.lbl') || btnPropVis;
+      lbl.textContent = sel.visible ? '隐藏道具' : '显示道具';
       btnPropVis.classList.toggle('active', !sel.visible);
+      btnPropVis.classList.toggle('is-off', !sel.visible);
     }
     document.getElementById('btn-prop-free').classList.toggle('active', !sel.attachTo);
     document.getElementById('btn-prop-bind-l').classList.toggle('active', sel.attachTo === 'hand_l');

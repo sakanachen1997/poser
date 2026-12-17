@@ -6,7 +6,7 @@ import { composeSwingTwistY } from './joints.js';
 const CELL_PX = 160;
 const RENDER_PX = 320;
 
-function _drawCellBackdrop(ctx, col, row) {
+export function _drawCellBackdrop(ctx, col, row) {
   const x = col * CELL_PX;
   const y = row * CELL_PX;
   const grad = ctx.createRadialGradient(
@@ -23,7 +23,7 @@ function _drawCellBackdrop(ctx, col, row) {
   ctx.fillRect(x, y, CELL_PX, CELL_PX);
 }
 
-function _framePointsTight(cam, pointsWorld, viewDir, fill = 0.78, nearMargin = 2.0) {
+export function _framePointsTight(cam, pointsWorld, viewDir, fill = 0.78, nearMargin = 2.0) {
   const vd = viewDir.clone().normalize();
   const upRef = Math.abs(vd.y) > 0.92 ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, 1, 0);
   const right = new THREE.Vector3().crossVectors(upRef, vd).normalize();
@@ -70,7 +70,7 @@ function _framePointsTight(cam, pointsWorld, viewDir, fill = 0.78, nearMargin = 
   cam.updateMatrixWorld(true);
 }
 
-function _transformMeshPoints(outPos, meshMatrixWorld, subsetIndices = null) {
+export function _transformMeshPoints(outPos, meshMatrixWorld, subsetIndices = null) {
   const me = meshMatrixWorld.elements;
   const count = subsetIndices ? subsetIndices.length : Math.floor(outPos.length / 3);
   const world = new Float32Array(count * 3);
@@ -86,7 +86,7 @@ function _transformMeshPoints(outPos, meshMatrixWorld, subsetIndices = null) {
   return world;
 }
 
-function _renderTransparent(studioScene, cam, { withShadowFloor = true } = {}) {
+export function _renderTransparent(studioScene, cam, { withShadowFloor = true } = {}) {
   const r = studioScene.renderer;
   const prevSky = studioScene.skyMesh.visible;
   const prevFloor = studioScene.floorGroup.visible;
