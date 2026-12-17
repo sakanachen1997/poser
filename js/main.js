@@ -15,6 +15,8 @@ import { PerspectiveGuides } from './perspective_guides.js';
 import { createProjectStore, migrateBrowserProjectsToFiles, ProjectSession, HomeScreen } from './projects.js';
 import { ContactTools, skinnedVertexWorld, skinVerticesWorld } from './contact.js';
 import { PhotoPoseDialog } from './photo_pose_ui.js';
+import { PwaManager } from './pwa.js';
+import { PoseLibrary, makePoseThumbnail, captureLibraryPose, applyLibraryPose } from './pose_library.js';
 
 function applyStressTestPose(mannequinMgr, fig, joints) {
   mannequinMgr.resetFigurePose(fig);
@@ -279,6 +281,7 @@ async function bootstrap() {
 
   // ---- 工程的视图状态（镜头 / 透视辅助线 / 构图线 / 画面），不进撤销历史 ----
   let defaultSceneSnapshot = null;
+  let pwa = null;
   let defaultView = null;
   const captureView = () => {
     const cam = studioScene.camera;
@@ -463,6 +466,9 @@ async function bootstrap() {
       mannequinMgr.prewarmEnabled = true;
       mannequinMgr.schedulePrewarm(2500);
     }
+    // v10.18: offline / home-screen support (HTTPS only; see js/pwa.js)
+    pwa = new PwaManager(ui);
+    pwa.init().catch((err) => console.warn('[pwa]', err));
   } catch (err) {
     loadingText.textContent = `模型加载失败：${err.message}`;
     runtimeErrors.push(err.message);
@@ -666,6 +672,10 @@ async function bootstrap() {
   // 工程系统（v10.5，js/projects.js）：无 URL 参数时先显示主页；打开的工程随编辑自动保存。
   // 带调试参数（?selftest=1、?posefile= 等）时不显示主页、不写入任何工程；?home=1 可强制显示主页。
   const projectStore = await createProjectStore();
+  // v10.18 我的姿势库：与工程用同一种存储（start.bat = projects 文件夹里的一个文件，网页 = IndexedDB）
+  const poseLibrary = new PoseLibrary(projectStore);
+  ui.poseLibrary = poseLibrary;
+  ui.makePoseThumb = (fig) => makePoseThumbnail({ studioScene, mannequinMgr, propMgr, joints, lighting, contact }, fig);
   const projectSession = new ProjectSession({
     store: projectStore,
     captureSnapshot,
@@ -760,7 +770,7 @@ async function bootstrap() {
     photoPose.open();
   });
 
-  window.__poseStudio = { THREE, studioScene, mannequinMgr, propMgr, joints, history, ui, lighting, guides, projectSession, homeScreen, contact, photoPose };
+  window.__poseStudio = { THREE, studioScene, mannequinMgr, propMgr, joints, history, ui, lighting, guides, projectSession, homeScreen, contact, photoPose, pwa, poseLibrary };
   // ?probe=area_heatmap|weights|worst_edges -> dev diagnostics from tools/probes/ (see TROUBLESHOOTING.md);
   // the module's return value is written to <pre id="debug-out"> for headless --dump-dom runs.
   if (params.get('probe') && /^[a-z0-9_]+$/.test(params.get('probe'))) {
@@ -1340,10 +1350,10 @@ async function runSelfTest(ctx) {
     ctx.studioScene.render();
     ctx.joints.updateOverlay();
 
-    // v7 Check 1: 48 pose presets, 20 hand presets, 47 props, and 50% pose blending interpolation
-    if (POSE_PRESETS.length !== 48 || HAND_PRESETS.length !== 20 || Object.keys(PROP_CATALOG).length !== 47) {
+    // v7 Check 1: 74 pose presets (48 hand-made + 26 motion capture), 20 hand presets, 47 props, and 50% pose blending interpolation
+    if (POSE_PRESETS.length !== 74 || HAND_PRESETS.length !== 20 || Object.keys(PROP_CATALOG).length !== 47) {
       throw new Error(
-        `Expected 48 poses, 20 hands & 47 props, got ${POSE_PRESETS.length}, ${HAND_PRESETS.length}, ${Object.keys(PROP_CATALOG).length}`
+        `Expected 74 poses, 20 hands & 47 props, got ${POSE_PRESETS.length}, ${HAND_PRESETS.length}, ${Object.keys(PROP_CATALOG).length}`
       );
     }
     const baseSnap = ctx.mannequinMgr.exportFigurePose(figClean);
@@ -2124,7 +2134,7 @@ async function runSelfTest(ctx) {
     const propCards = document.querySelectorAll('#prop-catalog-grid .thumb-card');
     const badSubs = document.querySelectorAll('#pose-preset-grid .card-sub, #hand-preset-grid .card-sub, #prop-catalog-grid .card-sub').length;
     if (
-      poseCards.length !== 48 ||
+      poseCards.length !== POSE_PRESETS.length ||
       handCards.length !== 20 ||
       propCards.length !== Object.keys(PROP_CATALOG).length ||
       badSubs !== 0 ||
@@ -3660,6 +3670,204 @@ async function runSelfTest(ctx) {
       if (M.figures.length !== n0 || ctx.studioScene.scene.children.length !== sceneN) throw new Error('Prewarm changed the scene');
     }
 
+    // ---- v10.18：个人姿势库 / 多选与成组 / 编号牌 / PWA / 面板图标化
+    const v1018 = {};
+    {
+      const M = ctx.mannequinMgr;
+      const J = ctx.joints;
+      const fig = M.figures[0];
+      M.setActiveFigure(fig.id);
+      // 1) 姿势库：存 → 复位 → 套回，关节与离地高度都一致（不碰用户真实的库：内存后端）
+      const sitLike = POSE_PRESETS.find((p) => p.category === 'sitting') || POSE_PRESETS[3];
+      applyPosePreset(M, fig, sitLike);
+      M.snapFeetToGround(fig);
+      fig.rootGroup.position.y += 0.25;
+      fig.rootGroup.updateMatrixWorld(true);
+      const entry = { name: '自检姿势', ...captureLibraryPose(M, fig) };
+      const y0 = fig.rootGroup.position.y;
+      const d0 = M.exportFigurePose(fig).deltas;
+      M.resetFigurePose(fig);
+      applyLibraryPose(M, fig, entry, 1);
+      const d1 = M.exportFigurePose(fig).deltas;
+      let maxDiff = 0;
+      for (const k of Object.keys(d0)) for (let i = 0; i < 4; i++) maxDiff = Math.max(maxDiff, Math.abs(Math.abs(d0[k][i]) - Math.abs(d1[k][i])));
+      v1018.libPoseMaxDiff = +maxDiff.toFixed(5);
+      v1018.libLiftCm = +(entry.pose.lift * 100).toFixed(1);
+      if (maxDiff > 1e-3) throw new Error(`Pose library: re-applied pose differs by ${maxDiff}`);
+      if (Math.abs(fig.rootGroup.position.y - y0) > 0.01) throw new Error(`Pose library: lift not restored (${fig.rootGroup.position.y} vs ${y0})`);
+      const memBackend = () => {
+        const items = [];
+        return {
+          kind: 'memory',
+          all: async () => items.slice(),
+          putMany: async (a) => {
+            for (const it of a) {
+              const i = items.findIndex((x) => x.id === it.id);
+              if (i >= 0) items[i] = it;
+              else items.push(it);
+            }
+          },
+          remove: async (id) => {
+            const i = items.findIndex((x) => x.id === id);
+            if (i >= 0) items.splice(i, 1);
+          },
+        };
+      };
+      const libA = new PoseLibrary(null);
+      libA.backend = memBackend();
+      const libB = new PoseLibrary(null);
+      libB.backend = memBackend();
+      await libA.add(entry);
+      const doc = JSON.parse(JSON.stringify(await libA.exportDoc()));
+      const n1 = await libB.importDoc(doc);
+      const n2 = await libB.importDoc(doc);
+      if (n1 !== 1 || n2 !== 0) throw new Error(`Pose library: import added ${n1} then ${n2}`);
+      const t3 = performance.now();
+      const thumb = makePoseThumbnail(ctx, fig, 96);
+      v1018.libThumbMs = Math.round(performance.now() - t3);
+      if (!/^data:image\/(webp|jpeg)/.test(thumb || '')) throw new Error('Pose library: no thumbnail');
+      M.resetFigurePose(fig);
+      M.snapFeetToGround(fig);
+
+      // 2) 多选 + 成组：一起平移、组随快照保存、点组员先选整组、再点一下单选
+      let added = null;
+      if (M.figures.length < 2) added = await M.addFigure();
+      const f2 = M.figures.find((f) => f !== fig);
+      fig.rootGroup.position.x = -0.5;
+      f2.rootGroup.position.x = 0.5;
+      J.selectMulti([{ kind: 'figure', id: fig.id }, { kind: 'figure', id: f2.id }], { picking: true });
+      ctx.ui.syncJointBar();
+      if (J.selectionMode !== 'multi' || !document.getElementById('joint-bar').classList.contains('icon-mode')) throw new Error('Multi: bar not in icon mode');
+      const p1 = fig.rootGroup.position.clone();
+      const p2 = f2.rootGroup.position.clone();
+      J._multiBegin();
+      J.multiPivot.position.x += 0.3;
+      J.multiPivot.position.z -= 0.2;
+      J._multiApply();
+      J._multiStart = null;
+      const m1 = fig.rootGroup.position.clone().sub(p1);
+      const m2 = f2.rootGroup.position.clone().sub(p2);
+      if (Math.abs(m1.x - 0.3) > 1e-4 || m1.distanceTo(m2) > 1e-4) throw new Error(`Multi: moved ${m1.toArray()} / ${m2.toArray()}`);
+      document.getElementById('btn-obj-group').click();
+      if (!fig.groupId || fig.groupId !== f2.groupId) throw new Error('Group: group button did not group');
+      const snap = ctx.captureSnapshot();
+      const gid = fig.groupId;
+      fig.groupId = null;
+      f2.groupId = null;
+      await ctx.applySnapshot(snap);
+      const g1 = M.getFigure(fig.id);
+      const g2 = M.getFigure(f2.id);
+      if (!g1 || !g2 || g1.groupId !== gid || g2.groupId !== gid) throw new Error('Group: groupId not restored from snapshot');
+      J.clearSelection();
+      J._handleMultiPick({ kind: 'figure', id: g2.id }, false);
+      if (J.selectionMode !== 'multi' || J.multi.group !== gid) throw new Error('Group: tapping a member did not select the group');
+      J._handleMultiPick({ kind: 'figure', id: g2.id }, false);
+      if (J.selectionMode !== 'figure') throw new Error(`Group: second tap did not drill in (${J.selectionMode})`);
+      // 编号牌：两个以上人偶时每人一个
+      J.updateOverlay();
+      v1018.figBadges = document.querySelectorAll('.fig-badge').length;
+      if (v1018.figBadges !== M.figures.length) throw new Error(`Badges: ${v1018.figBadges} for ${M.figures.length} figures`);
+      J.clearSelection();
+      for (const f of M.figures) f.groupId = null;
+      if (added) M.removeFigure(added.id);
+      const back = M.figures[0];
+      M.setActiveFigure(back.id);
+      back.rootGroup.position.set(0, back.rootGroup.position.y, 0);
+      M.snapFeetToGround(back);
+      J.updateOverlay();
+      if (document.querySelectorAll('.fig-badge').length !== (M.figures.length >= 2 ? M.figures.length : 0)) throw new Error('Badges: stale badge after removing a figure');
+
+      // 3) PWA 外壳：manifest + service worker 文件在
+      const man = document.querySelector('link[rel="manifest"]');
+      if (!man) throw new Error('PWA: no manifest link');
+      const mj = await (await fetch(man.href)).json();
+      if (!mj.icons || mj.icons.length < 2 || mj.display !== 'standalone') throw new Error('PWA: manifest incomplete');
+      const swText = await (await fetch('./sw.js')).text();
+      if (!swText.includes('sw-manifest.json')) throw new Error('PWA: sw.js missing');
+      v1018.pwaIcons = mj.icons.length;
+
+      // 4) 右侧面板按钮：图标 + 短标签
+      const tiles = [...document.querySelectorAll('.drawer-pane .ico-tile')];
+      const bad = tiles.filter((b) => !b.querySelector('svg.ico') || !b.querySelector('.lbl'));
+      if (tiles.length < 15 || bad.length) throw new Error(`Panel icons: ${tiles.length} tiles, bad ${bad.map((b) => b.id).join(',')}`);
+      v1018.panelIconTiles = tiles.length;
+      figClean = M.figures[0]; // 快照恢复可能换了人偶对象
+    }
+
+    // ---- v10.19：动作捕捉自然姿势（站 / 椅子坐 / 席地坐 / 躺）
+    const v1019 = {};
+    {
+      const M = ctx.mannequinMgr;
+      const fig = M.figures[0];
+      const mocap = POSE_PRESETS.filter((p) => p.source && p.source.startsWith('CMU'));
+      if (mocap.length !== 27) throw new Error(`Mocap presets: ${mocap.length}`); // 26 个新姿势 + 换成动捕数据的 lounge_elbow
+      const wp = (n) => fig.bones[n].getWorldPosition(new THREE.Vector3());
+      M.resetFigurePose(fig);
+      M.snapFeetToGround(fig);
+      fig.rootGroup.updateMatrixWorld(true);
+      const ref = wp('pelvis').y; // 这个人偶站直时的骨盆高度（各模型 / 年龄不同）
+      const counts = { stand: 0, chair: 0, floor: 0, lie: 0 };
+      let worstStretch = 0;
+      for (const p of mocap) {
+        applyPosePreset(M, fig, p.id, ctx.joints);
+        fig.rootGroup.updateMatrixWorld(true);
+        const pelvis = wp('pelvis');
+        const neck = wp('neck_01');
+        const head = wp('head');
+        const torsoUpY = neck.clone().sub(pelvis).normalize().y;
+        const h = head.y;
+        let kind;
+        if (p.category === 'lying') kind = 'lie';
+        else if (p.category === 'standing') kind = 'stand';
+        else kind = p.id.startsWith('chair_') ? 'chair' : 'floor';
+        if (kind === 'stand' && !(pelvis.y > 0.85 * ref && torsoUpY > 0.9)) throw new Error(`${p.id}: not standing (pelvis ${pelvis.y.toFixed(2)} / ${ref.toFixed(2)})`);
+        if (kind === 'chair' && !(ctx.contact.isSeatedPose(fig) && pelvis.y > 0.35 * ref)) throw new Error(`${p.id}: not a chair sit`);
+        if (kind === 'floor' && !(pelvis.y < 0.3 * ref && torsoUpY > 0.45)) throw new Error(`${p.id}: not a floor sit (pelvis ${pelvis.y.toFixed(2)}, up ${torsoUpY.toFixed(2)})`);
+        if (kind === 'lie' && !((h < 0.6 * ref || torsoUpY < 0.7) && pelvis.y < 0.42 * ref)) throw new Error(`${p.id}: not lying (head ${h.toFixed(2)}, up ${torsoUpY.toFixed(2)}, ref ${ref.toFixed(2)})`);
+        counts[kind]++;
+        worstStretch = Math.max(worstStretch, M.measureMaxEdgeStretch(fig).maxStretchMeters);
+      }
+      // 席地 / 躺：臀部、躯干要真的落在地上——最低的躯干顶点（不含前臂、手、小腿、脚）离整体最低点不超过几厘米。
+      // （以前 fallen_sit / lounge_elbow / hug_knees 被伸到地面以下的脚或手顶起 28–43 cm，看起来像站着。）
+      const geo = fig.skinnedMesh.geometry;
+      const si = geo.attributes.skinIndex;
+      const sw = geo.attributes.skinWeight;
+      const limbRe = /^(lowerarm|hand|thumb|index|middle|ring|pinky|calf|foot|ball)/;
+      const isLimb = fig.skinnedMesh.skeleton.bones.map((b) => limbRe.test(b.name));
+      const torsoGap = () => {
+        fig.rootGroup.updateMatrixWorld(true);
+        const baked = M._bakeFigureMeshCPU(fig);
+        const mw = fig.skinnedMesh.matrixWorld;
+        const v = new THREE.Vector3();
+        let all = Infinity;
+        let torso = Infinity;
+        for (let i = 0; i < si.count; i++) {
+          v.set(baked.outPos[i * 3], baked.outPos[i * 3 + 1], baked.outPos[i * 3 + 2]).applyMatrix4(mw);
+          all = Math.min(all, v.y);
+          let wl = 0;
+          for (let k = 0; k < 4; k++) if (isLimb[si.getComponent(i, k)]) wl += sw.getComponent(i, k);
+          if (wl <= 0.3) torso = Math.min(torso, v.y);
+        }
+        return torso - all;
+      };
+      let worstGap = 0;
+      for (const id of [...mocap.filter((p) => p.category === 'lying' || p.id.startsWith('floor_')).map((p) => p.id), 'cross_legged', 'hug_knees', 'fallen_sit', 'lounge_elbow', 'supine_rest', 'side_sleep', 'prone_props']) {
+        applyPosePreset(M, fig, id, ctx.joints);
+        const gap = torsoGap();
+        if (gap > 0.08 * (ref / 0.95)) throw new Error(`${id}: body floats ${(gap * 100).toFixed(1)} cm above the floor`);
+        worstGap = Math.max(worstGap, gap);
+      }
+      v1019.floorGapCm = +(worstGap * 100).toFixed(1);
+      v1019.mocapPoses = `${counts.stand}/${counts.chair}/${counts.floor}/${counts.lie}`;
+      v1019.mocapStretchCm = +(worstStretch * 100).toFixed(2);
+      if (worstStretch > 0.06) throw new Error(`Mocap presets: skin stretch ${v1019.mocapStretchCm} cm`);
+      // 姿势卡片：缩略图集 8 × 10，最后一张能取到
+      const card = [...document.querySelectorAll('#pose-preset-grid [data-pose-id], #pose-preset-grid .thumb-card')].pop();
+      if (card && !/poses_atlas\.webp/.test(card.style.backgroundImage)) throw new Error('Pose atlas sprite missing');
+      M.resetFigurePose(fig);
+      M.snapFeetToGround(fig);
+    }
+
     ctx.mannequinMgr.resetFigurePose(figClean);
     ctx.joints.clearSelection();
     ctx.studioScene.update();
@@ -3707,6 +3915,8 @@ async function runSelfTest(ctx) {
       ...v1015,
       ...v1016,
       ...v1017,
+      ...v1018,
+      ...v1019,
     });
   } catch (err) {
     resultEl.dataset.status = 'FAIL';

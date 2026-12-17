@@ -2316,3 +2316,233 @@ input[type="range"] {
     display: none;
   }
 }
+
+/* v10.18 离线（PWA）：存档菜单里的缓存进度，新版本提示条 */
+.offline-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--hud-muted);
+}
+.offline-bar {
+  flex: 0 0 90px;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.offline-bar i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--accent-cyan);
+  transition: width 0.2s;
+}
+.update-banner {
+  pointer-events: auto;
+  position: fixed;
+  top: 84px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 12px;
+  background: rgba(22, 26, 34, 0.92);
+  border: 1px solid var(--accent-cyan);
+  color: var(--hud-text);
+  font-size: 13px;
+  box-shadow: var(--shadow-float);
+}
+
+/* v10.18 我的姿势库 */
+.pill-filter-btn.mine-tab {
+  color: var(--accent-gold);
+}
+.pill-filter-btn.mine-tab.active {
+  color: #1a1406;
+  background: var(--accent-gold);
+  border-color: var(--accent-gold);
+}
+.thumb-card.my-pose-add {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-style: dashed;
+  border-color: rgba(241, 198, 60, 0.6);
+  background: rgba(241, 198, 60, 0.08);
+  color: var(--accent-gold);
+  font-size: 11px;
+}
+.thumb-card.my-pose-add:hover {
+  background: rgba(241, 198, 60, 0.16);
+  border-color: var(--accent-gold);
+}
+.thumb-card .thumb-more {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 26px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 7px;
+  background: rgba(12, 15, 21, 0.62);
+  color: #f3f6fb;
+  cursor: pointer;
+  padding: 0;
+}
+.thumb-card .thumb-more:hover {
+  background: rgba(12, 15, 21, 0.9);
+}
+.my-pose-menu {
+  position: absolute;
+  top: 28px;
+  right: 4px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  min-width: 70px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(16, 19, 26, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+.my-pose-menu button {
+  border: none;
+  background: none;
+  color: var(--hud-text);
+  font-size: 12px;
+  padding: 7px 10px;
+  text-align: left;
+  cursor: pointer;
+}
+.my-pose-menu button:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+.my-pose-menu button.danger {
+  color: #ff9b9b;
+}
+.my-pose-tools {
+  margin-top: 10px;
+}
+.my-pose-tools .hint {
+  margin-bottom: 8px;
+}
+.my-pose-card .thumb-label {
+  opacity: 1; /* user-given names: always shown (iPad has no hover) */
+}
+
+/* v10.18 视口：人偶编号牌（点一下选中），触屏拖关节时名字抬到手指上方 */
+.fig-badge {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -100%);
+  pointer-events: auto;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 13px;
+  border: 1.5px solid rgba(255, 255, 255, 0.55);
+  background: rgba(22, 26, 34, 0.72);
+  color: #f3f6fb;
+  font: 600 13px/1 var(--font-sans);
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(6, 10, 18, 0.3);
+  transition: background 0.12s, border-color 0.12s;
+}
+.fig-badge:hover {
+  background: rgba(44, 52, 66, 0.92);
+  border-color: #ffffff;
+}
+.fig-badge.sel {
+  background: rgba(245, 155, 35, 0.95);
+  border-color: rgba(255, 230, 190, 0.9);
+  color: #1a1206;
+}
+.fig-badge.cur {
+  border-color: var(--accent-cyan);
+}
+.fig-badge.hidden-fig {
+  opacity: 0.55;
+  border-style: dashed;
+}
+.fig-badge.grouped::after {
+  content: '';
+  position: absolute;
+  right: -3px;
+  top: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  border: 1.5px dashed currentColor;
+  background: rgba(22, 26, 34, 0.9);
+}
+.joint-handle.touch-drag .joint-tag {
+  opacity: 1;
+  bottom: calc(100% + 44px); /* above a fingertip */
+  font-size: 13px;
+  padding: 3px 9px;
+}
+
+/* ---------- v10.18 右侧面板按钮图标化（图标 + 短标签的磁贴，iPad 好点） ---------- */
+.mini-btn.ico-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 54px;
+  padding: 7px 4px 6px;
+  font-size: 11px;
+  line-height: 1.15;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+.mini-btn.ico-tile .ico {
+  width: 21px;
+  height: 21px;
+  flex: none;
+  opacity: 0.92;
+}
+.mini-btn.ico-tile.ico-mirror .ico { transform: scaleX(-1); }
+.mini-btn.ico-tile .lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.mini-btn.ico-tile.danger .ico { color: #ff8c8c; }
+.mini-btn.ico-tile:disabled { opacity: 0.4; cursor: default; }
+.mini-btn.ico-vis .ico-show { display: none; }
+.mini-btn.ico-vis.is-off .ico-hide { display: none; }
+.mini-btn.ico-vis.is-off .ico-show { display: block; }
+.mini-btn.ico-inline {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.mini-btn.ico-inline .ico { width: 18px; height: 18px; flex: none; }
+.grid-4 .mini-btn.ico-tile { padding: 7px 2px 6px; min-height: 50px; }
+
+/* v10.18 手机竖屏：撤销/重做胶囊会盖住左上第三个圆钮 → 挪到圆钮下面一行 */
+@media (max-width: 600px) {
+  #history-pill {
+    top: 72px;
+    left: 18px;
+    transform: none;
+    height: 40px;
+  }
+}

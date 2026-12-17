@@ -2,7 +2,7 @@
   "cellSize": 160,
   "poses": {
     "cols": 8,
-    "rows": 6,
+    "rows": 10,
     "keys": [
       "a_pose",
       "t_pose",
@@ -51,7 +51,33 @@
       "katana_stance",
       "zero_g_float",
       "parkour_vault",
-      "dive_catch"
+      "dive_catch",
+      "idle_natural",
+      "idle_rest_leg",
+      "idle_hand_hip",
+      "idle_hip_tilt",
+      "idle_arms_folded",
+      "idle_hands_clasp",
+      "idle_scratch_head",
+      "idle_check_watch",
+      "chair_upright",
+      "chair_ankle_knee",
+      "chair_legs_crossed",
+      "chair_chin_hand",
+      "chair_look_up",
+      "chair_lean_talk",
+      "floor_lean_back",
+      "floor_one_knee",
+      "floor_side_tuck",
+      "floor_mermaid",
+      "floor_legs_apart",
+      "floor_knee_up",
+      "lie_supine_flat",
+      "lie_supine_knees",
+      "lie_prone_arm",
+      "lie_side_curl",
+      "lie_side_reach",
+      "lie_elbows"
     ]
   },
   "hands": {

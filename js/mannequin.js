@@ -4497,13 +4497,16 @@ export class MannequinManager {
       }
       return;
     }
-    const showSel = !this._suppressSelectionOutline && !!wholeFigureSelectedId;
+    // v10.18: an id, or a Set / array of ids (multi-selection)
+    const selSet = wholeFigureSelectedId instanceof Set ? wholeFigureSelectedId : Array.isArray(wholeFigureSelectedId) ? new Set(wholeFigureSelectedId) : null;
+    const isSel = (id) => (selSet ? selSet.has(id) : id === wholeFigureSelectedId);
+    const showSel = !this._suppressSelectionOutline && (selSet ? selSet.size > 0 : !!wholeFigureSelectedId);
     if (showSel) {
       OUTLINE_UNIFORMS.uOutlineWidth.value = 0.0018;
     }
     for (const fig of this.figures) {
       if (!fig.outline) continue;
-      if (showSel && fig.id === wholeFigureSelectedId) {
+      if (showSel && isSel(fig.id)) {
         fig.outline.material.color.setHex(0xf59b23);
         fig.outline.visible = true;
       } else {
@@ -4939,6 +4942,7 @@ export class MannequinManager {
       proportions: { ...(fig.proportions || defaultProportions()) },
       pelvisOffset,
       deltas,
+      ...(fig.groupId ? { groupId: fig.groupId } : {}), // v10.18 成组
       // v10.9 接触锁定（js/contact.js）；以 _ 开头的是运行时缓存，不保存
       contacts: JSON.parse(JSON.stringify(fig.contacts || [], (k, v) => (k.startsWith('_') ? undefined : v))),
     };
@@ -4952,6 +4956,8 @@ export class MannequinManager {
     if (!fig || !poseData) return;
     if (contacts) {
       fig.contacts = Array.isArray(poseData.contacts) ? JSON.parse(JSON.stringify(poseData.contacts)) : [];
+      // snapshots (undo / projects) carry the group; pose files, presets and duplicates do not
+      fig.groupId = poseData.groupId || null;
     }
     if (typeof poseData.visible === 'boolean') {
       this.setFigureVisible(fig, poseData.visible);

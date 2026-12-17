@@ -367,7 +367,14 @@ export class JointController {
     this.ikEnabled = true;
     this.limitsEnabled = true;
     this.pelvisDragMove = false;
-    this.selectionMode = 'none'; // 'none' | 'joint' | 'figure' | 'prop'
+    this.selectionMode = 'none'; // 'none' | 'joint' | 'figure' | 'prop' | 'multi'
+    // v10.18 多选 / 成组：items = [{ kind: 'figure' | 'prop', id }]；group = 选中的正好是这个组时为组 id
+    this.multi = null;
+    this.multiPivot = new THREE.Object3D();
+    this.multiPivot.name = 'MultiSelectPivot';
+    studioScene.scene.add(this.multiPivot);
+    this._multiBoxes = [];
+    this._multiStart = null;
     this.wholeTransformMode = 'translate'; // 'translate' | 'rotate'
     this.propTransformMode = 'translate'; // 'translate' | 'rotate' | 'scale'
     this.handFocusSide = null; // null | 'l' | 'r'
@@ -395,12 +402,18 @@ export class JointController {
       const bone = fig && this.selectedBoneName ? fig.bones[this.selectedBoneName] : null;
       this._gizmoPrevQ = e.value && bone ? bone.quaternion.clone() : null;
       this._gizmoRawQ = e.value && bone ? bone.quaternion.clone() : null;
+      if (e.value && this.selectionMode === 'multi') this._multiBegin();
       if (!e.value && this.onCommit) {
         this.onCommit();
       }
     });
 
     this.transformControls.addEventListener('objectChange', () => {
+      if (this.selectionMode === 'multi') {
+        this._multiApply();
+        if (this.onTransform) this.onTransform('__figure__');
+        return;
+      }
       if (this.selectionMode === 'figure') {
         const fig = this.mannequinMgr.getActiveFigure();
         if (!fig) return;
@@ -638,6 +651,8 @@ export class JointController {
     };
 
     el.addEventListener('pointerdown', (e) => {
+      // v10.18: on touch the name tag lifts above the finger while dragging
+      el.classList.toggle('touch-drag', e.pointerType === 'touch' || e.pointerType === 'pen');
       e.stopPropagation();
       if (e.button !== 0) return;
       const fig = this.mannequinMgr.getActiveFigure();
@@ -703,6 +718,7 @@ export class JointController {
     });
 
     const endDrag = () => {
+      el.classList.remove('touch-drag');
       if (!dragging) return;
       dragging = false;
       this._drag = null;
@@ -748,6 +764,13 @@ export class JointController {
       ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(ndc, this.studioScene.camera);
+
+      // v10.18: find what was tapped first, then decide (multi-select / groups / plain select)
+      const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+      if (!this.handFocusSide && (additive || this.selectionMode === 'multi' || this._groupedThingsExist())) {
+        const hit = this._pickObject(raycaster, tmpBox);
+        if (this._handleMultiPick(hit, additive)) return;
+      }
 
       // 1. Check visible 3D props first
       if (this.propMgr && this.propMgr.props.length > 0) {
@@ -824,6 +847,12 @@ export class JointController {
 
     /** The object the press grabbed: { obj, kind, point } for the selected figure / free prop, else null. */
     const grabTarget = () => {
+      if (this.selectionMode === 'multi') {
+        // press on any selected figure / prop drags the whole selection (through the pivot)
+        const hit = this._pickObject(raycaster, tmpBox);
+        if (!hit || !this._isMultiMember(hit.kind, hit.id)) return null;
+        return { obj: this.multiPivot, kind: 'multi', point: hit.point };
+      }
       if (this.selectionMode === 'figure' && !this.handFocusSide) {
         const fig = this.mannequinMgr.getActiveFigure();
         if (!fig || fig.visible === false) return null;
@@ -871,7 +900,7 @@ export class JointController {
       (e) => {
         if (drag || e.button !== 0 || !e.isPrimary) return;
         if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || this.studioScene.panMode) return;
-        if (this.selectionMode !== 'figure' && this.selectionMode !== 'prop') return;
+        if (this.selectionMode !== 'figure' && this.selectionMode !== 'prop' && this.selectionMode !== 'multi') return;
         if (this.lighting?.hitTest && this.lighting.hitTest(e.clientX, e.clientY)) return;
         toNdc(e);
         // Gizmo handles win: let TransformControls take presses on its arrows / rings
@@ -884,6 +913,7 @@ export class JointController {
         if (!target) return;
         const frame = dragFrame(target.point);
         if (!frame) return;
+        if (target.kind === 'multi') this._multiBegin();
 
         drag = {
           ...target,
@@ -917,6 +947,7 @@ export class JointController {
         .addScaledVector(drag.away, -dy * drag.mpp * drag.depthGain);
       drag.obj.position.set(p.x, drag.startPos.y, p.z);
       drag.obj.updateMatrixWorld(true);
+      if (drag.kind === 'multi') this._multiApply();
       this.propMgr?.updateAttachedProps(this.mannequinMgr);
       this.studioScene.requestRender?.();
       if (this.onTransform) this.onTransform(drag.kind === 'figure' ? '__figure__' : '__prop__');
@@ -2034,6 +2065,7 @@ export class JointController {
   }
 
   selectJoint(boneName) {
+    this._clearMultiState();
     const fig = this.mannequinMgr.getActiveFigure();
     this.selectedBoneName = boneName;
     this.selectionMode = boneName ? 'joint' : 'none';
@@ -2072,6 +2104,7 @@ export class JointController {
   }
 
   selectWholeFigure(figId = null, mode = this.wholeTransformMode) {
+    this._clearMultiState();
     if (figId) this.mannequinMgr.setActiveFigure(figId);
     const fig = this.mannequinMgr.getActiveFigure();
     if (!fig) return;
@@ -2108,6 +2141,7 @@ export class JointController {
   }
 
   selectProp(propId, mode = this.propTransformMode) {
+    this._clearMultiState();
     const prop = this.propMgr ? this.propMgr.selectProp(propId) : null;
     this.selectedBoneName = null;
     this.mannequinMgr.updateSelectionHighlight(null);
@@ -2142,6 +2176,369 @@ export class JointController {
     if (this.onSelect) this.onSelect('__prop__');
   }
 
+  // ---------------------------------------------------------------------------
+  // v10.18 多选与成组
+  //   - iPad：选中人偶 / 道具后点按键行的「多选」，之后点别的人偶 / 道具 = 加入 / 移出选择；
+  //     桌面：Shift / Ctrl / ⌘ + 点击同样加入 / 移出。
+  //   - 拖动任一选中对象的身体 / 拖轴心手柄 = 整组平移；旋转 = 绕轴心水平转。
+  //   - 成组后：点组里任何一个 = 选中整组；整组选中时再点其中一个 = 只选它（单独调整）。
+  // ---------------------------------------------------------------------------
+
+  _groupedThingsExist() {
+    return this.mannequinMgr.figures.some((f) => f.groupId) || !!this.propMgr?.props.some((p) => p.groupId);
+  }
+
+  /** What a ray hits first: { kind: 'figure' | 'prop', id, point } or null (props are tested first, as in a plain tap). */
+  _pickObject(raycaster, tmpBox) {
+    if (this.propMgr && this.propMgr.props.length) {
+      const meshes = this.propMgr.props.filter((p) => p.visible && !p.attachTo).map((p) => p.mesh);
+      const h = meshes.length ? raycaster.intersectObjects(meshes, true)[0] : null;
+      if (h) {
+        let o = h.object;
+        while (o && !o.userData.propId) o = o.parent;
+        if (o) return { kind: 'prop', id: o.userData.propId, point: h.point };
+      }
+    }
+    const cands = [];
+    for (const fig of this.mannequinMgr.figures) {
+      if (fig.visible === false) continue;
+      tmpBox.setFromObject(fig.skinnedMesh).expandByScalar(0.28);
+      if (raycaster.ray.intersectsBox(tmpBox)) cands.push(fig.skinnedMesh);
+    }
+    const h = cands.length ? raycaster.intersectObjects(cands, false)[0] : null;
+    if (h) {
+      const fig = this.mannequinMgr.figures.find((f) => f.skinnedMesh === h.object);
+      if (fig) return { kind: 'figure', id: fig.id, point: h.point };
+    }
+    return null;
+  }
+
+  _thing(kind, id) {
+    return kind === 'figure' ? this.mannequinMgr.getFigure(id) : this.propMgr?.getProp(id);
+  }
+
+  _thingObject(kind, id) {
+    const t = this._thing(kind, id);
+    if (!t) return null;
+    return kind === 'figure' ? t.rootGroup : t.attachTo ? null : t.mesh;
+  }
+
+  groupOf(kind, id) {
+    const t = this._thing(kind, id);
+    return (t && t.groupId) || null;
+  }
+
+  groupMembers(gid) {
+    if (!gid) return [];
+    return [
+      ...this.mannequinMgr.figures.filter((f) => f.groupId === gid).map((f) => ({ kind: 'figure', id: f.id })),
+      ...(this.propMgr?.props || []).filter((p) => p.groupId === gid && !p.attachTo).map((p) => ({ kind: 'prop', id: p.id })),
+    ];
+  }
+
+  _isMultiMember(kind, id) {
+    return !!this.multi && this.multi.items.some((it) => it.kind === kind && it.id === id);
+  }
+
+  /** The current single selection as a multi item list (empty when nothing whole is selected). */
+  _currentItems() {
+    if (this.selectionMode === 'multi' && this.multi) return this.multi.items.slice();
+    if (this.selectionMode === 'figure') {
+      const f = this.mannequinMgr.getActiveFigure();
+      return f ? [{ kind: 'figure', id: f.id }] : [];
+    }
+    if (this.selectionMode === 'prop') {
+      const p = this.propMgr?.getSelectedProp();
+      return p && !p.attachTo ? [{ kind: 'prop', id: p.id }] : [];
+    }
+    return [];
+  }
+
+  /** Returns true when the tap was consumed by multi-select / group logic. */
+  _handleMultiPick(hit, additive) {
+    if (!hit) return false; // empty space: the plain handler clears the selection
+    if (this.selectionMode === 'multi' && this.multi) {
+      const member = this._isMultiMember(hit.kind, hit.id);
+      // a whole group is selected and one of its members is tapped: drill in to just that one
+      if (this.multi.group && member && !additive && !this.multi.picking) {
+        this._selectSingle(hit.kind, hit.id);
+        return true;
+      }
+      this.toggleMultiItem(hit.kind, hit.id);
+      return true;
+    }
+    if (additive && (this.selectionMode === 'figure' || this.selectionMode === 'prop')) {
+      const items = this._currentItems();
+      if (items.length) {
+        this.selectMulti(items, { picking: true });
+        this.toggleMultiItem(hit.kind, hit.id);
+        return true;
+      }
+    }
+    const gid = this.groupOf(hit.kind, hit.id);
+    if (gid) {
+      // already showing that single member (drilled in): keep the plain single selection
+      const cur = this._currentItems();
+      if (cur.length === 1 && cur[0].kind === hit.kind && cur[0].id === hit.id) return false;
+      this.selectGroup(gid);
+      return true;
+    }
+    return false;
+  }
+
+  _selectSingle(kind, id) {
+    if (kind === 'figure') this.selectWholeFigure(id);
+    else this.selectProp(id);
+  }
+
+  /** 「多选」button: turn the current single selection into a multi-selection that taps add to. */
+  startMultiPick() {
+    const items = this._currentItems();
+    if (!items.length) return false;
+    this.selectMulti(items, { picking: true });
+    return true;
+  }
+
+  selectGroup(gid) {
+    const items = this.groupMembers(gid);
+    if (!items.length) return false;
+    this.selectMulti(items, { group: gid });
+    return true;
+  }
+
+  toggleMultiItem(kind, id) {
+    const items = this._currentItems();
+    const i = items.findIndex((it) => it.kind === kind && it.id === id);
+    if (i >= 0) items.splice(i, 1);
+    else if (this._thingObject(kind, id)) items.push({ kind, id });
+    if (!items.length) {
+      this.clearSelection();
+      return;
+    }
+    this.selectMulti(items, { picking: true });
+  }
+
+  selectAllForMulti() {
+    const items = [
+      ...this.mannequinMgr.figures.filter((f) => f.visible !== false).map((f) => ({ kind: 'figure', id: f.id })),
+      ...(this.propMgr?.props || []).filter((p) => p.visible && !p.attachTo).map((p) => ({ kind: 'prop', id: p.id })),
+    ];
+    if (items.length) this.selectMulti(items, { picking: true });
+  }
+
+  /**
+   * Select several figures / free props. opts.group: the selection is exactly that group;
+   * opts.picking: taps add / remove (set by 「多选」 and by Shift-click).
+   */
+  selectMulti(items, { group = null, picking = false, mode = this.wholeTransformMode } = {}) {
+    const clean = items.filter((it) => this._thingObject(it.kind, it.id));
+    if (!clean.length) {
+      this.clearSelection();
+      return;
+    }
+    if (this.propMgr) this.propMgr.selectProp(null);
+    this.selectedBoneName = null;
+    for (const item of this.handleMap.values()) item.el.classList.remove('active');
+    for (const item of this.fingerHandleMap.values()) item.el.classList.remove('active');
+    // a list that is exactly one group keeps that group's identity
+    let gid = group;
+    if (!gid) {
+      const g0 = this.groupOf(clean[0].kind, clean[0].id);
+      const members = g0 ? this.groupMembers(g0) : [];
+      if (g0 && members.length === clean.length && clean.every((it) => this.groupOf(it.kind, it.id) === g0)) gid = g0;
+    }
+    this.selectionMode = 'multi';
+    this.multi = { items: clean, group: gid, picking: !!picking || (this.multi && this.multi.picking) || false };
+    const firstFig = clean.find((it) => it.kind === 'figure');
+    if (firstFig) this.mannequinMgr.setActiveFigure(firstFig.id);
+    this.wholeTransformMode = mode === 'rotate' ? 'rotate' : 'translate';
+    this._placeMultiPivot();
+    this._syncMultiHighlight();
+    const tc = this.transformControls;
+    tc.attach(this.multiPivot);
+    tc.setSize(0.8);
+    if (this.wholeTransformMode === 'rotate') {
+      tc.setMode('rotate');
+      tc.setSpace('local');
+      tc.showX = false;
+      tc.showZ = false;
+      tc.showY = true;
+    } else {
+      tc.setMode('translate');
+      tc.setSpace('world');
+      this._resetGizmoAxes();
+    }
+    tc.visible = true;
+    tc.enabled = true;
+    if (this.onSelect) this.onSelect('__multi__');
+  }
+
+  /** Objects of the multi-selection: [{ kind, id, obj }]. */
+  multiObjects() {
+    if (!this.multi) return [];
+    return this.multi.items.map((it) => ({ ...it, obj: this._thingObject(it.kind, it.id) })).filter((o) => o.obj);
+  }
+
+  _placeMultiPivot() {
+    const objs = this.multiObjects();
+    const c = new THREE.Vector3();
+    let minY = Infinity;
+    const p = new THREE.Vector3();
+    for (const o of objs) {
+      o.obj.updateMatrixWorld(true);
+      o.obj.getWorldPosition(p);
+      c.add(p);
+      minY = Math.min(minY, p.y);
+    }
+    if (objs.length) c.divideScalar(objs.length);
+    this.multiPivot.position.set(c.x, Number.isFinite(minY) ? minY : 0, c.z);
+    this.multiPivot.quaternion.identity();
+    this.multiPivot.scale.set(1, 1, 1);
+    this.multiPivot.updateMatrixWorld(true);
+  }
+
+  _multiBegin() {
+    this.multiPivot.updateMatrixWorld(true);
+    this._multiStart = {
+      pivotInv: this.multiPivot.matrixWorld.clone().invert(),
+      objs: this.multiObjects().map((o) => {
+        o.obj.updateMatrixWorld(true);
+        return { obj: o.obj, m: o.obj.matrixWorld.clone() };
+      }),
+    };
+  }
+
+  /** Move every selected object by the pivot's motion since _multiBegin. */
+  _multiApply() {
+    if (!this._multiStart) this._multiBegin();
+    this.multiPivot.updateMatrixWorld(true);
+    const delta = this.multiPivot.matrixWorld.clone().multiply(this._multiStart.pivotInv);
+    const m = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    for (const s of this._multiStart.objs) {
+      m.multiplyMatrices(delta, s.m);
+      m.decompose(pos, quat, scl);
+      s.obj.position.copy(pos);
+      s.obj.quaternion.copy(quat); // figures stay upright: the pivot only turns about Y
+      s.obj.updateMatrixWorld(true);
+    }
+    for (const b of this._multiBoxes) b.update();
+    this.propMgr?.updateAttachedProps(this.mannequinMgr);
+    this.studioScene.requestRender?.();
+  }
+
+  _syncMultiHighlight() {
+    for (const b of this._multiBoxes) {
+      this.studioScene.scene.remove(b);
+      b.geometry.dispose();
+      b.material.dispose();
+    }
+    this._multiBoxes = [];
+    if (!this.multi) {
+      this.mannequinMgr.updateSelectionHighlight(null);
+      return;
+    }
+    this.mannequinMgr.updateSelectionHighlight(new Set(this.multi.items.filter((it) => it.kind === 'figure').map((it) => it.id)));
+    for (const it of this.multi.items) {
+      if (it.kind !== 'prop') continue;
+      const obj = this._thingObject('prop', it.id);
+      if (!obj) continue;
+      const box = new THREE.BoxHelper(obj, 0xf59b23);
+      box.material.depthTest = false;
+      box.material.transparent = true;
+      box.renderOrder = 10;
+      box.raycast = () => {};
+      this.studioScene.scene.add(box);
+      this._multiBoxes.push(box);
+    }
+  }
+
+  _clearMultiState() {
+    if (!this.multi && !this._multiBoxes.length) return;
+    this.multi = null;
+    this._multiStart = null;
+    for (const b of this._multiBoxes) {
+      this.studioScene.scene.remove(b);
+      b.geometry.dispose();
+      b.material.dispose();
+    }
+    this._multiBoxes = [];
+    if (this.transformControls.object === this.multiPivot) this.transformControls.detach();
+    this.mannequinMgr.updateSelectionHighlight(null);
+  }
+
+  /** Re-place the pivot and outlines after objects of the selection changed outside a drag (ground, undo...). */
+  refreshMulti() {
+    if (this.selectionMode !== 'multi' || !this.multi) return;
+    this.selectMulti(this.multi.items, { group: this.multi.group, picking: this.multi.picking });
+  }
+
+  /**
+   * v10.18 人偶编号牌：两个以上人偶时，每个头顶浮一个编号（与选中描边同色 = 选中；灰 = 已隐藏）。
+   * 点编号 = 选中那个人偶（多选中 = 加入 / 移出），隐藏的人偶也能这样找到再「显示」。
+   */
+  _updateFigureBadges() {
+    if (!this._figBadges) this._figBadges = new Map();
+    const figs = this.mannequinMgr.figures;
+    const show = figs.length >= 2 && !this.handFocusSide;
+    const alive = new Set();
+    if (show) {
+      const cam = this.studioScene.camera;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const multiIds = this.selectionMode === 'multi' && this.multi ? new Set(this.multi.items.filter((it) => it.kind === 'figure').map((it) => it.id)) : null;
+      const active = this.mannequinMgr.getActiveFigure();
+      figs.forEach((fig, i) => {
+        alive.add(fig.id);
+        let el = this._figBadges.get(fig.id);
+        if (!el) {
+          el = document.createElement('button');
+          el.className = 'fig-badge';
+          el.type = 'button';
+          el.addEventListener('pointerdown', (e) => e.stopPropagation());
+          el.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const id = el.dataset.figId;
+            const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+            if (this._handleMultiPick({ kind: 'figure', id, point: null }, additive)) return;
+            this.selectWholeFigure(id);
+          });
+          this.overlayEl.appendChild(el);
+          this._figBadges.set(fig.id, el);
+        }
+        el.dataset.figId = fig.id;
+        el.textContent = String(i + 1);
+        const hidden = fig.visible === false;
+        el.title = `${i + 1} 号人偶${hidden ? '（已隐藏，点一下选中后可「显示」）' : ''}`;
+        const sel = multiIds ? multiIds.has(fig.id) : this.selectionMode === 'figure' && active === fig;
+        el.classList.toggle('sel', !!sel);
+        el.classList.toggle('cur', !sel && active === fig && this.selectionMode === 'joint');
+        el.classList.toggle('hidden-fig', hidden);
+        el.classList.toggle('grouped', !!fig.groupId);
+        const head = fig.bones.head || fig.bones.neck_01 || fig.bones.pelvis;
+        fig.rootGroup.updateMatrixWorld(true);
+        head.getWorldPosition(_tmpV1);
+        _tmpV1.y += 0.2 * (fig.scale || 1);
+        _tmpV1.project(cam);
+        if (_tmpV1.z > 1 || _tmpV1.z < -1) {
+          el.style.display = 'none';
+          return;
+        }
+        el.style.display = 'flex';
+        el.style.left = `${((_tmpV1.x * 0.5 + 0.5) * w).toFixed(1)}px`;
+        el.style.top = `${((-_tmpV1.y * 0.5 + 0.5) * h).toFixed(1)}px`;
+      });
+    }
+    for (const [id, el] of this._figBadges) {
+      if (!alive.has(id)) {
+        el.remove();
+        this._figBadges.delete(id);
+      }
+    }
+  }
+
   /** Re-sync gizmo & handles after toggling visibility of a figure or prop. */
   syncVisibilityState() {
     if (this.selectionMode === 'figure') {
@@ -2166,6 +2563,7 @@ export class JointController {
   clearSelection() {
     this.selectedBoneName = null;
     this.selectionMode = 'none';
+    this._clearMultiState();
     this.mannequinMgr.updateSelectionHighlight(null);
     if (this.propMgr) this.propMgr.selectProp(null);
     for (const item of this.handleMap.values()) item.el.classList.remove('active');
@@ -2253,6 +2651,9 @@ export class JointController {
     this.wholeTransformMode = mode === 'rotate' ? 'rotate' : 'translate';
     if (this.selectionMode === 'figure') {
       this.selectWholeFigure(null, this.wholeTransformMode);
+    }
+    if (this.selectionMode === 'multi' && this.multi) {
+      this.selectMulti(this.multi.items, { group: this.multi.group, picking: this.multi.picking, mode: this.wholeTransformMode });
     }
     return this.wholeTransformMode;
   }
@@ -2418,6 +2819,7 @@ export class JointController {
 
   updateOverlay() {
     if (!this.handlesVisible) return;
+    this._updateFigureBadges();
     const fig = this.mannequinMgr.getActiveFigure();
     if (!fig || fig.visible === false) {
       for (const item of this.handleMap.values()) item.el.style.display = 'none';
