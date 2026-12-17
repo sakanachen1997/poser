@@ -542,6 +542,32 @@
               <div id="outfit-child-note" class="card-sub hint" style="display:none;">儿童模型没有做服装，换装时保持绘制的短裤 / 上衣。</div>
             </section>
 
+            <section class="panel-section" id="cloth-sim-section">
+              <div class="section-label">长风衣 · 真实布料模拟（当前人偶）</div>
+              <div class="card-sub hint" id="cloth-sim-server">按当前姿势（含椅子等道具）用 Blender 模拟一件长风衣的褶皱。需要先在电脑上运行 start_cloth.bat（见 tools/cloth_server.py）。</div>
+              <div class="grid-2" id="cloth-style-grid">
+                <button class="card-btn active" data-cloth-style="balmacaan" type="button">
+                  <span>单排扣长风衣</span>
+                  <span class="card-sub">小翻领 · 插肩袖 · 宽松 A 字</span>
+                </button>
+                <button class="card-btn" data-cloth-style="trench" type="button">
+                  <span>双排扣战壕风衣</span>
+                  <span class="card-sub">大驳领 · 双排扣</span>
+                </button>
+              </div>
+              <div class="grid-3" id="cloth-quality-grid">
+                <button class="card-btn" data-cloth-quality="draft" type="button"><span>草稿</span><span class="card-sub">约 1 分钟</span></button>
+                <button class="card-btn active" data-cloth-quality="normal" type="button"><span>标准</span><span class="card-sub">约 2–4 分钟</span></button>
+                <button class="card-btn" data-cloth-quality="high" type="button"><span>精细</span><span class="card-sub">约 10 分钟</span></button>
+              </div>
+              <button id="btn-cloth-sim" class="action-btn primary" type="button">模拟长风衣（按当前姿势）</button>
+              <div class="grid-2">
+                <button id="btn-cloth-cancel" class="mini-btn" type="button" style="display:none;">取消模拟</button>
+                <button id="btn-cloth-remove" class="mini-btn" type="button" style="display:none;">移除风衣</button>
+              </div>
+              <div id="cloth-sim-status" class="card-sub hint" aria-live="polite"></div>
+            </section>
+
             <section class="panel-section">
               <div class="section-label">体型（当前人偶）</div>
               <div class="slider-row" id="age-row" style="display:none;" title="按 MakeHuman 年龄形变 + WHO 身高中位数重建儿童体型；松开滑杆后生效，姿势保留">

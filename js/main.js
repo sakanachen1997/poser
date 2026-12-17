@@ -17,6 +17,7 @@ import { ContactTools, skinnedVertexWorld, skinVerticesWorld } from './contact.j
 import { PhotoPoseDialog } from './photo_pose_ui.js';
 import { PwaManager } from './pwa.js';
 import { PoseLibrary, makePoseThumbnail, captureLibraryPose, applyLibraryPose } from './pose_library.js';
+import { ClothSimManager } from './cloth_sim.js';
 
 function applyStressTestPose(mannequinMgr, fig, joints) {
   mannequinMgr.resetFigurePose(fig);
@@ -770,7 +771,9 @@ async function bootstrap() {
     photoPose.open();
   });
 
-  window.__poseStudio = { THREE, studioScene, mannequinMgr, propMgr, joints, history, ui, lighting, guides, projectSession, homeScreen, contact, photoPose, pwa, poseLibrary };
+  const clothSim = new ClothSimManager(studioScene, mannequinMgr, propMgr);
+  bindClothSim(clothSim, mannequinMgr, history, studioScene);
+  window.__poseStudio = { THREE, studioScene, mannequinMgr, propMgr, joints, history, ui, lighting, guides, projectSession, homeScreen, contact, photoPose, pwa, poseLibrary, clothSim };
   // ?probe=area_heatmap|weights|worst_edges -> dev diagnostics from tools/probes/ (see TROUBLESHOOTING.md);
   // the module's return value is written to <pre id="debug-out"> for headless --dump-dom runs.
   if (params.get('probe') && /^[a-z0-9_]+$/.test(params.get('probe'))) {
@@ -3861,6 +3864,26 @@ async function runSelfTest(ctx) {
       v1019.mocapPoses = `${counts.stand}/${counts.chair}/${counts.floor}/${counts.lie}`;
       v1019.mocapStretchCm = +(worstStretch * 100).toFixed(2);
       if (worstStretch > 0.06) throw new Error(`Mocap presets: skin stretch ${v1019.mocapStretchCm} cm`);
+      // v10.20 cloth: the exact CPU bake (cloth simulation input) must match what three.js skins. On the
+      // rigid chest DQS and LBS agree within millimetres, so compare it with three's own (LBS) skinning there.
+      {
+        applyPosePreset(M, fig, 'seated', ctx.joints);
+        M.updateDynamicMuscles(fig);
+        fig.rootGroup.updateMatrixWorld(true);
+        const sk = fig.skinnedMesh;
+        sk.skeleton.update();
+        const ex = M._bakeFigureMeshCPU(fig, { exact: true });
+        const chest = sk.skeleton.bones.findIndex((b) => b.name === 'spine_03');
+        const v = new THREE.Vector3();
+        let worst = 0;
+        for (let i = 0; i < ex.count; i++) {
+          if (si.getX(i) !== chest || sw.getX(i) < 0.95) continue;
+          sk.getVertexPosition(i, v);
+          worst = Math.max(worst, Math.hypot(v.x - ex.outPos[i * 3], v.y - ex.outPos[i * 3 + 1], v.z - ex.outPos[i * 3 + 2]));
+        }
+        v1019.exactBakeChestErrMm = +(worst * 1000).toFixed(1);
+        if (!(worst < 0.005)) throw new Error(`Exact CPU skinning off by ${v1019.exactBakeChestErrMm} mm on the chest (seated)`);
+      }
       // 姿势卡片：缩略图集 8 × 10，最后一张能取到
       const card = [...document.querySelectorAll('#pose-preset-grid [data-pose-id], #pose-preset-grid .thumb-card')].pop();
       if (card && !/poses_atlas\.webp/.test(card.style.backgroundImage)) throw new Error('Pose atlas sprite missing');
@@ -3926,3 +3949,82 @@ async function runSelfTest(ctx) {
 }
 
 bootstrap();
+
+
+// ---- cloth simulation (long coat, local Blender server) -------------------------------------------------
+function bindClothSim(clothSim, mannequinMgr, history, studioScene) {
+  const $ = (id) => document.getElementById(id);
+  const btn = $('btn-cloth-sim');
+  if (!btn) return;
+  const status = $('cloth-sim-status');
+  const cancel = $('btn-cloth-cancel');
+  const removeBtn = $('btn-cloth-remove');
+  let style = 'balmacaan';
+  let quality = 'normal';
+  const render = () => (studioScene.requestRender ? studioScene.requestRender() : null);
+  const refresh = () => {
+    const fig = mannequinMgr.getActiveFigure();
+    removeBtn.style.display = fig && clothSim.has(fig) ? '' : 'none';
+    if (fig && clothSim.has(fig) && clothSim.isStale(fig) && !clothSim.busy) {
+      status.textContent = '姿势或道具已改动，风衣已隐藏。改回原姿势会重新显示，或者重新模拟。';
+    }
+  };
+  document.querySelectorAll('#cloth-style-grid .card-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      style = b.dataset.clothStyle;
+      document.querySelectorAll('#cloth-style-grid .card-btn').forEach((o) => o.classList.toggle('active', o === b));
+    });
+  });
+  document.querySelectorAll('#cloth-quality-grid .card-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      quality = b.dataset.clothQuality;
+      document.querySelectorAll('#cloth-quality-grid .card-btn').forEach((o) => o.classList.toggle('active', o === b));
+    });
+  });
+  btn.addEventListener('click', async () => {
+    const fig = mannequinMgr.getActiveFigure();
+    if (!fig || clothSim.busy) return;
+    const health = await clothSim.serverAvailable();
+    if (!health) {
+      status.textContent = '连不上本地模拟服务：请在电脑上双击 start_cloth.bat（或运行 tools/cloth_server.py），再从它打开的网址使用本应用。';
+      return;
+    }
+    if (!health.blender) {
+      status.textContent = '模拟服务已启动，但没有找到 Blender。请安装 Blender 4.x，或设置 POSER_BLENDER 指向 blender.exe。';
+      return;
+    }
+    btn.disabled = true;
+    cancel.style.display = '';
+    const t0 = performance.now();
+    try {
+      const meta = await clothSim.simulate(fig, { style, quality }, (s) => {
+        const pct = Math.round((s.progress || 0) * 100);
+        status.textContent = `${s.message || s.stage || ''}${pct ? ` · ${pct}%` : ''}`;
+      });
+      const secs = Math.round((performance.now() - t0) / 1000);
+      status.textContent = `完成：${meta.clothVerts || ''} 顶点布料，用时 ${secs} 秒。改动姿势后风衣会自动隐藏。`;
+      render();
+    } catch (e) {
+      status.textContent = `模拟没有完成：${e.message || e}`;
+    } finally {
+      btn.disabled = false;
+      cancel.style.display = 'none';
+      refresh();
+    }
+  });
+  cancel.addEventListener('click', () => clothSim.cancel());
+  removeBtn.addEventListener('click', () => {
+    clothSim.remove(mannequinMgr.getActiveFigure());
+    status.textContent = '';
+    refresh();
+    render();
+  });
+  // a coat belongs to the pose it was simulated in: hide it when the figure or the furniture moves
+  const sync = () => {
+    if (!clothSim.results.size) return;
+    clothSim.syncVisibility();
+    refresh();
+  };
+  history.onChange(sync);
+  setInterval(sync, 1000);
+}
